@@ -176,14 +176,22 @@ def main() -> None:
     parser.add_argument("--root", required=True, type=Path, help="step 5 regional output root")
     parser.add_argument("--step4e", type=Path, default=None,
                         help="step 4e output root (FScut's totals beside C3's)")
-    parser.add_argument("--out", type=Path, default=None, help="default <root>/diagnose")
+    parser.add_argument("--out", type=Path, default=None,
+                        help="default <root>/diagnose (with --replicates: <root>/diagnose_r<k>...)")
+    parser.add_argument("--replicates", type=int, nargs="+", default=None,
+                        help="only these replicates' units (e.g. 0, to match a run on replicate 0)")
     args = parser.parse_args()
-    out = args.out or args.root / "diagnose"
+    tag = "" if args.replicates is None else "_r" + "_".join(str(k) for k in args.replicates)
+    out = args.out or args.root / f"diagnose{tag}"
     out.mkdir(parents=True, exist_ok=True)
     dirs = unit_dirs(args.root, "C3")
+    if args.replicates is not None:
+        dirs = [d for d in dirs if int(d.name[1:]) in set(args.replicates)]
     if not dirs:
-        raise SystemExit(f"no finished C3 units under {args.root / 'C3'}")
-    text = [f"Step 5 diagnostics: {len(dirs)} C3 units", ""]
+        raise SystemExit(f"no finished C3 units under {args.root / 'C3'}"
+                         + ("" if args.replicates is None else f" for replicates {args.replicates}"))
+    text = [f"Step 5 diagnostics: {len(dirs)} C3 units"
+            + ("" if args.replicates is None else f" (replicates {args.replicates})"), ""]
 
     t = totals(dirs, fscut_totals(args.step4e))
     with pd.option_context("display.width", 250, "display.max_columns", 40,
