@@ -475,11 +475,35 @@ def build_real_unit(region_id: str, args, *, tag: int = PILOT_TAG, replicate: in
     N_int = round_totals(mean, rep.N_A)
     shares = mean / rep.N_A
     psi = shares_to_psi(shares)
-    engine = free_share_engine(rep.area, s["H"], rep.ref["theta"], s["G"],
+    # the deviation basis g and the fit of U: the defaults are step 5's (s["G"], the cut
+    # MAP); step 5's household-size follow-up (getattr: the pilot's arguments lack them)
+    # appends size indicators to g and/or fits U with the scatter covariance held fixed
+    G, u_extra = s["G"], {}
+    if getattr(args, "augment_hhsize", False):
+        from pmedm_vb.latent.fixed_covariance import household_size_basis
+
+        cell_names = list(rep.pA.cells)
+        hh = [j for j, n in enumerate(cell_names) if n.split(":", 1)[0] == "household_size"]
+        G, added = household_size_basis(
+            G, np.asarray(s["X"]["A"].tocsc()[:, hh].todense(), float),
+            [cell_names[j].split(":", 1)[1] for j in hh], np.asarray(s["data"].weight, float))
+        u_extra["g_added_columns"] = added
+    theta0 = np.zeros(G.shape[1])
+    engine = free_share_engine(rep.area, s["H"], rep.ref["theta"], G,
                                zone_log_bases(rep.ref["logb"], rep.ref["zone"], rep.Z, s4c.MODE),
                                s["pairs"], rep.N_A, kappa)
-    fit, starts = fit_cut_U(engine, rep.theta0, tau, psi, gtol=args.map_gtol,
-                            max_iter=args.map_max_iter)
+    if getattr(args, "u_fit", "map") == "fixedcov":
+        from pmedm_vb.latent.fixed_covariance import fit_cut_U_fixed_covariance
+
+        fit, starts, rec = fit_cut_U_fixed_covariance(engine, theta0, tau, psi,
+                                                      gtol=args.map_gtol,
+                                                      max_iter=args.map_max_iter)
+        u_extra["fixedcov"] = {k_: v for k_, v in rec.items() if k_ != "outer_steps"}
+    else:
+        fit, starts = fit_cut_U(engine, theta0, tau, psi, gtol=args.map_gtol,
+                                max_iter=args.map_max_iter)
+    if getattr(args, "u_fit", "map") != "map":
+        u_extra["u_fit"] = args.u_fit
     seconds_map = time.perf_counter() - t0
     phi = dirmult_phi(rep.N_A, kappa)
     T0 = s["X"]["A"]
@@ -491,7 +515,7 @@ def build_real_unit(region_id: str, args, *, tag: int = PILOT_TAG, replicate: in
                                              max_iter=args.cond_max_iter)
         return res.r, res
 
-    p = engine.probabilities(rep.theta0, fit.U)                           # (M, Z)
+    p = engine.probabilities(theta0, fit.U)                           # (M, Z)
     t_r = time.perf_counter()
     r_hat, res = realized(p, N_int)
     seconds_realized = time.perf_counter() - t_r
@@ -501,7 +525,7 @@ def build_real_unit(region_id: str, args, *, tag: int = PILOT_TAG, replicate: in
     cols = select_columns(fun.cls, args.max_per_class)
     fsub = Functionals(G=fun.G[:, cols].tocsc(), cls=fun.cls[cols], names=fun.names[cols])
     psi_int = shares_to_psi(N_int / N_int.sum())
-    ev = engine.evaluate(rep.theta0, fit.U, psi_int, gradient=False)
+    ev = engine.evaluate(theta0, fit.U, psi_int, gradient=False)
     mean_g, var_g, negative = free_share_conditional_moments(engine, ev, fsub, T0)
     seconds_stage2 = time.perf_counter() - t_s2
 
@@ -512,14 +536,14 @@ def build_real_unit(region_id: str, args, *, tag: int = PILOT_TAG, replicate: in
     seconds_rhat = 0.0
     t_d = time.perf_counter()
     if args.param_draws > 0:
-        ev0 = engine.evaluate(rep.theta0, fit.U, fit.psi, gradient=False)
+        ev0 = engine.evaluate(theta0, fit.U, fit.psi, gradient=False)
         Rf = cholesky(cut_information(engine, ev0, fit.tau), lower=False)
         xi = rng.standard_normal((fit.U.size, args.param_draws))
         Us = (fit.U.ravel()[:, None] + solve_triangular(Rf, xi, lower=False)).T
         totals = draw_cut_totals(mean, tcov, args.param_draws, rng)
         for d in range(args.param_draws):
             Nd = round_totals(totals[d] + (rep.N_A - totals[d].sum()) / rep.Z, rep.N_A)
-            pd_ = engine.probabilities(rep.theta0, Us[d].reshape(engine.Z, engine.K))
+            pd_ = engine.probabilities(theta0, Us[d].reshape(engine.Z, engine.K))
             t_r = time.perf_counter()
             rd = realized(pd_, Nd)[0] if args.draw_rhat == "refit" else r_hat
             seconds_rhat += time.perf_counter() - t_r
@@ -540,7 +564,7 @@ def build_real_unit(region_id: str, args, *, tag: int = PILOT_TAG, replicate: in
             **s["hhsize_info"],
             "kernel_basis": s["kernel"]["basis"], "kernel_source": s["kernel"]["source"],
             "kernel_ell": s["kernel"]["ell"],
-            "kernel_check_max_abs": s["kernel"]["check_max_abs"]}
+            "kernel_check_max_abs": s["kernel"]["check_max_abs"], **u_extra}
     if parts is not None:
         parts.update(rep=rep, engine=engine, fit=fit, starts=starts, res=res, p=p, N_int=N_int,
                      totals_mean=mean, totals_cov=tcov, x=x, Sx=Sx, shares=shares, cols=cols,

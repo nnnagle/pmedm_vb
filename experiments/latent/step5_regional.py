@@ -180,6 +180,11 @@ def parse_args(argv=None):
     parser.add_argument("--reburn", type=int, default=30)
     parser.add_argument("--draws-per-chain", type=int, default=4)
     parser.add_argument("--thin", type=int, default=25)
+    parser.add_argument("--u-fit", default="map", choices=("map", "fixedcov"),
+                        help="U given the totals: the cut MAP (step 5's), or the fit with the "
+                             "scatter covariance held fixed (pmedm_vb.latent.fixed_covariance)")
+    parser.add_argument("--augment-hhsize", action="store_true",
+                        help="append household-size indicators to the deviation basis g")
     parser.add_argument("--draw-batch", type=int, default=25,
                         help="draw chains per sampler (memory; results do not depend on it)")
     parser.add_argument("--save-counts", action="store_true",
@@ -220,6 +225,8 @@ def parse_args(argv=None):
                      f"= {n_states}")
     if args.replicates is None:
         args.replicates = 1 if args.synthetic else 10
+    if args.synthetic and (args.u_fit != "map" or args.augment_hhsize):
+        parser.error("--u-fit and --augment-hhsize apply to the real units only")
     if args.workers != 1:
         parser.error("--workers: units run one at a time in one process (use --threads)")
     return args
@@ -237,6 +244,7 @@ def settings(args) -> dict:
             "draws_per_chain": args.draws_per_chain, "thin": args.thin,
             "draw_batch": args.draw_batch, "save_counts": args.save_counts,
             "threads": args.threads, "synthetic": args.synthetic,
+            "u_fit": args.u_fit, "augment_hhsize": args.augment_hhsize,
             **({"synthetic_atoms": args.synthetic_atoms, "synthetic_N": args.synthetic_N,
                 "synthetic_kappa_c": args.synthetic_kappa_c} if args.synthetic else {})}
 

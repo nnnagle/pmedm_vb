@@ -34,6 +34,25 @@
 #   python experiments/latent/collect_step5.py --root $R/latent/step5 \
 #       --step4e $R/latent/step4e --step4d $R/latent/step4d --step4c $R/latent/step4c
 #
+# Household-size follow-up (diagnose_fixed_covariance.py): replicate 0 of every
+# region with U fitted with the scatter covariance held fixed (--u-fit
+# fixedcov), with or without household-size indicators in g
+# (--augment-hhsize), each to its own output root, then collected beside the
+# cut-MAP run's same units:
+#
+#   for r in $(python3 -c 'import json; print(" ".join(x["id"] for x in
+#           json.load(open("experiments/latent/regions_tn.json"))["regions"]))'); do
+#       sbatch --job-name=s5f-$r experiments/latent/step5_regional.sbatch \
+#           ... (the data arguments above) ... --threads 16 --region $r --replicates 1 \
+#           --u-fit fixedcov --out $R/latent/step5_fixedcov
+#       sbatch --job-name=s5fa-$r experiments/latent/step5_regional.sbatch \
+#           ... (the data arguments above) ... --threads 16 --region $r --replicates 1 \
+#           --u-fit fixedcov --augment-hhsize --out $R/latent/step5_fixedcov_aug
+#   done
+#   python experiments/latent/collect_step5.py --root $R/latent/step5_fixedcov_aug \
+#       --compare-c3 $R/latent/step5 --step4e $R/latent/step4e --step4d $R/latent/step4d \
+#       --step4c $R/latent/step4c
+#
 # Resources, projected from the third pilot (r_hat arm, 16 threads): per
 # unit, 4 MAP chains x 1,000 sweeps (0.73 s per sweep in nashville_core,
 # 0.35 s in knoxville_core), 50 draw chains x 130 sweeps (about 950-1,200 s

@@ -180,6 +180,9 @@ def main() -> None:
     parser.add_argument("--step4e", required=True, type=Path, help="step 4e output root")
     parser.add_argument("--step4d", required=True, type=Path, help="step 4d output root")
     parser.add_argument("--step4c", required=True, type=Path, help="step 4c output root")
+    parser.add_argument("--compare-c3", type=Path, default=None,
+                        help="another step 5 regional root (e.g. the run with the cut MAP of U) "
+                             "whose C3 units are reported beside these, as 'C3 (other)'")
     parser.add_argument("--unmatched", action="store_true",
                         help="pool every arm's units as their own steps did (default: the "
                              "other arms on C3's units only)")
@@ -190,10 +193,13 @@ def main() -> None:
     others, n_expected = step4c_groups(args.step4c)
     groups = {ARM: dirs, "FScut": sorted(args.step4e.glob("FScut/*/r*")),
               "FS": sorted(args.step4d.glob("FS/*/r*")), **others}
+    if args.compare_c3 is not None:
+        groups = {ARM: groups[ARM], "C3 (other)": unit_dirs(args.compare_c3),
+                  **{k: v for k, v in groups.items() if k != ARM}}
+    all_groups = groups
     groups, matched = match_groups(groups, ARM)
     if args.unmatched:
-        groups = {ARM: dirs, "FScut": sorted(args.step4e.glob("FScut/*/r*")),
-                  "FS": sorted(args.step4d.glob("FS/*/r*")), **others}
+        groups = all_groups
     pooling = ("every arm's own units (--unmatched)" if args.unmatched
                else "the other arms on C3's units only (matched)")
     adopt = ("calibrated: every class within step 4c's bands (see the phase 3 decision below, "
