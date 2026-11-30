@@ -23,7 +23,9 @@
 #       --step4c $R/latent/step4c --prior-replicates 0 --threads 16
 #
 # The summary is printed to the log and written to
-# $R/latent/step5/diagnose_hhsize/summary.txt. No numba needed: the default
+# $R/latent/step5/diagnose_hhsize/summary.txt: level 1 (all units), level 2
+# (the prior at U = 0 and at U-hat, the realized MAP) and the tilt family
+# (kern30's mixing of household sizes, the span of h and g). No numba needed: the default
 # environment below works, and so does the numba environment if PMEDM_VB_ENV
 # points to it. The output directory for the log (pmedm_vb_runs/latent) must
 # exist before submitting.

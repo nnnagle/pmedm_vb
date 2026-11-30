@@ -41,7 +41,32 @@ probabilities ``p`` at the unit's saved ``Û`` (``map.npz``), and per cell:
   ``Y``; 1: at the prior; outside ``[0, 1]``: beyond either), its median
   over the cells where ``|prior - Y| > se``.
 
-Reading (derived here, not a test with a fixed rule): if the prior's large
+* ``prior0``: the same at ``U = 0`` (the reference: the support, the
+  distance weights and the fixed ``θ' h(z)``, before any table), so that
+  ``prior0`` against ``prior`` shows what the tables did to ``p`` through
+  ``U``.
+
+**Level 2, the tilt family** (statewide atoms, households only, base weights
+``q``; once per run):
+
+* *kernel mixing:* for each kernel column ``k`` of the deviation basis ``g``
+  (``kern30``; the group-quarters indicators skipped), the household-size
+  mix of the atoms under its bump, weighted ``q_i F_ik``. ``F_ik`` is the
+  raw kernel value, recovered from the standardized column as
+  ``G_ik - min_i G_ik`` (exact up to the column's smallest kernel value,
+  which is near 0, and a positive factor that cancels); then the range of
+  each size's share across the centres against its overall share. A narrow
+  range means no tilt of ``U`` moves that size without moving everything
+  near it.
+* *span:* the ``q``-weighted R² of each size's indicator on ``[1, g(z)]``,
+  on ``[1, h(z)]`` and on ``[1, h(z), g(z)]`` (least squares): how much of
+  household size the tilt family can express at all.
+
+Reading (derived here, not a test with a fixed rule): if ``prior0`` is
+already short on large sizes, the deficit comes from the base (support,
+leave-zone-out, ``θ``, ``h``, ``z``) and ``U`` does not repair it; if
+``prior0`` is near the truth and ``prior`` is short, the tables made it
+worse through ``U``. Then, if the prior's large
 sizes are below the truth and the posterior sits between ``Y`` and the
 prior, the lean is the prior's pull; if the prior is near the truth while
 the posterior (and the MAP) sit below ``Y``, the other tables pull.
@@ -145,11 +170,13 @@ def level2(dirs: list[Path], args) -> pd.DataFrame:
                                                   s4c.MODE),
                                    s["pairs"], rep.N_A, kappa)
         p = engine.probabilities(rep.theta0, mp["U"])                       # (M, Z)
+        p0 = engine.probabilities(rep.theta0, np.zeros_like(mp["U"]))      # U = 0
         X = s["X"]["A"].tocsc()
         names = np.asarray(rep.pA.cells)
         cols = np.flatnonzero(np.char.startswith(names.astype(str), f"{TABLE}:"))
         Xc = X[:, cols]
         prior = N[:, None] * np.asarray((Xc.T @ p).T)                       # (Z, cells)
+        prior0 = N[:, None] * np.asarray((Xc.T @ p0).T)
         res = solve_conditional_fixed_shares(X, p, N / N.sum(), rep.N_A,
                                              rep.N_A / dirmult_phi(rep.N_A, kappa),
                                              rep.pA.inputs.targets(), rep.sigma_dense,
@@ -161,10 +188,60 @@ def level2(dirs: list[Path], args) -> pd.DataFrame:
         for b in range(rep.Z):
             for j, c in enumerate(cols):
                 rows.append({"region": rid, "replicate": k, "zone_index": b,
-                             "functional": str(names[c]), "prior": float(prior[b, j]),
+                             "functional": str(names[c]), "prior0": float(prior0[b, j]),
+                             "prior": float(prior[b, j]),
                              "map": float(rmap[b, j])})
         logger.info("%s r%d: prior and realized MAP rebuilt", rid, k)
-    return pd.DataFrame(rows)
+    return pd.DataFrame(rows), tilt_family(s, names, cols)
+
+
+def tilt_family(s: dict, names: np.ndarray, cols: np.ndarray) -> dict:
+    """Kernel mixing and span of the household-size indicators (module
+    notes), over the statewide households with base weights ``q``."""
+    X = s["X"]["A"].tocsc()[:, cols]
+    Ind = np.asarray(X.todense(), dtype=float)                          # (M, sizes)
+    hh = Ind.sum(axis=1) > 0
+    if not np.all(Ind[hh].sum(axis=1) == 1):
+        raise SystemExit("household_size: a household is not in exactly one size category")
+    w = np.asarray(s["data"].weight, float)[hh]
+    q = w / w.sum()
+    Ind = Ind[hh]
+    labels = [str(n).split(":", 1)[1] for n in names[cols]]
+    G = np.asarray(s["G"], float)[hh]
+    H = np.asarray(s["H"], float)[hh]
+    kern = [j for j in range(G.shape[1]) if np.unique(G[:, j]).size > 2]
+    F = G[:, kern] - G[:, kern].min(axis=0, keepdims=True)              # raw kernel, up to scale
+    mass = q @ F                                                         # (centres,)
+    mix = (F * q[:, None]).T @ Ind / mass[:, None]                        # (centres, sizes)
+    overall = q @ Ind
+    ess = (q @ F) ** 2 / ((q ** 2) @ (F ** 2))                           # Kish n per centre
+    mixing = pd.DataFrame({"size": labels, "overall": overall,
+                           "centre_min": mix.min(0), "centre_q25": np.quantile(mix, 0.25, 0),
+                           "centre_median": np.median(mix, 0),
+                           "centre_q75": np.quantile(mix, 0.75, 0), "centre_max": mix.max(0)})
+    mixing["max_over_min"] = mixing["centre_max"] / mixing["centre_min"]
+    centres = pd.DataFrame(mix, columns=labels)
+    centres.insert(0, "centre_mass", mass / mass.sum())
+    centres.insert(1, "kish_n", ess)
+
+    sw = np.sqrt(q)[:, None]
+
+    def r2(B):
+        A = np.column_stack([np.ones(len(q)), B]) * sw
+        out = []
+        for j in range(Ind.shape[1]):
+            y = Ind[:, j]
+            coef, *_ = np.linalg.lstsq(A, y * sw[:, 0], rcond=None)
+            resid = y - (A @ coef) / sw[:, 0]
+            ybar = q @ y
+            out.append(1.0 - float(q @ resid ** 2) / float(q @ (y - ybar) ** 2))
+        return out
+
+    span = pd.DataFrame({"size": labels, "share": overall, "r2_g": r2(G), "r2_h": r2(H),
+                         "r2_h_and_g": r2(np.column_stack([H, G]))})
+    return {"mixing": mixing, "centres": centres, "span": span,
+            "info": {"households": int(hh.sum()), "kernel_columns": len(kern),
+                     "g_columns": int(G.shape[1]), "h_columns": int(H.shape[1])}}
 
 
 def parse_args(argv=None):
@@ -211,19 +288,31 @@ def main(argv=None) -> None:
                   "   persons in households of 7 or more: not among the functionals"), ""]
         tab1.to_csv(out / "by_size.csv")
         if args.prior:
-            lv2 = level2(dirs, args)
+            lv2, fam = level2(dirs, args)
             sub = cells.merge(lv2, on=["region", "replicate", "zone_index", "functional"],
                               how="inner")
             if len(sub) != len(lv2):
                 raise SystemExit(f"level 2: {len(lv2)} rebuilt cells, {len(sub)} matched the "
                                  "posterior's (names or zones differ)")
-            tab2 = by_size(sub, order, extra=("prior", "map"))
+            tab2 = by_size(sub, order, extra=("prior0", "prior", "map"))
             text += [f"Level 2 (replicates {args.prior_replicates}: {sub['region'].nunique()} "
                      f"regions, {len(sub)} cells): the prior mean and the realized MAP beside the "
                      "data and the posterior; toward_prior: (post - Y)/(prior - Y), median over "
                      "cells with |prior - Y| > se",
-                     tab2.round(4).to_string(), ""]
+                     tab2.round(4).to_string(), "",
+                     f"Tilt family (statewide households: {fam['info']['households']}; g: "
+                     f"{fam['info']['g_columns']} columns, {fam['info']['kernel_columns']} "
+                     f"kernels; h: {fam['info']['h_columns']} columns)",
+                     "   kernel mixing: each size's share among the atoms under each kernel "
+                     "bump (weights q F), across the centres, beside its overall share",
+                     fam["mixing"].round(4).to_string(index=False), "",
+                     "   span: q-weighted R^2 of each size's indicator on [1, g], [1, h], "
+                     "[1, h, g]",
+                     fam["span"].round(4).to_string(index=False), ""]
             tab2.to_csv(out / "by_size_level2.csv")
+            fam["mixing"].to_csv(out / "kernel_mixing.csv", index=False)
+            fam["centres"].to_csv(out / "kernel_centres.csv", index=False)
+            fam["span"].to_csv(out / "span.csv", index=False)
             sub.to_csv(out / "cells_level2.csv", index=False)
     cells.to_csv(out / "cells.csv", index=False)
     (out / "summary.txt").write_text("\n".join(text) + "\n")
