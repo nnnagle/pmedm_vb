@@ -29,6 +29,17 @@ step 4c's S and P0, and writes under ``<root>``:
   rule's ``R̂`` part (≥ 95% below 1.01 and all below 1.05); the draw chains'
   re-burn (the largest first crossing, the share of chains crossing after
   the re-burn used), the stored states' checks and compute. ``mixing.csv``.
+* **Matched units** (the default): the other arms are pooled on C3's own
+  units only (the same ``(region, replicate)`` pairs; each arm's replicate
+  ``k`` is S's replicate ``k``), so that a partial or uneven run is compared
+  like with like; ``--unmatched`` pools every arm's units as their own steps
+  did. The units matched per arm are printed.
+* **Mixing per unit:** the version 3 rule's ``R̂`` part applied to each
+  unit's MAP chains, class by class (at least 95% below 1.01 and all below
+  1.05); the units and classes failing it. **Calibration by mixing:** C3's
+  coverage of the traced functionals grouped by their ``R̂`` at the MAP
+  chains (below 1.01, 1.01–1.05, at least 1.05) and of the untraced ones,
+  by class. ``mixing_units.csv``, ``calibration_by_rhat.csv``.
 * **Decision** (§5, phase 3): agreement and calibration;
   ``decision_step5.json``, and the text appended to ``summary.txt``.
 """
@@ -37,6 +48,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 from pathlib import Path
 
 import numpy as np
@@ -53,6 +65,77 @@ C3_ONLY = ("hhsize",)
 
 def unit_dirs(root: Path) -> list[Path]:
     return sorted(d for d in root.glob(f"{ARM}/*/r*") if (d / "done.json").exists())
+
+
+def unit_key(d: Path) -> tuple[str, int]:
+    """``(region, replicate)`` of a unit directory of any arm:
+    ``<arm>/<region>/r<k>``, step 4c's ``final/S/<region>/r<k>`` and
+    ``select/S/<region>/c<c>/r<k>/t<m>``."""
+    parts = d.parts
+    i = max(j for j, x in enumerate(parts) if re.fullmatch(r"r\d+", x))
+    region = parts[i - 1]
+    if re.fullmatch(r"c[0-9.eE+-]+", region):
+        region = parts[i - 2]
+    return region, int(parts[i][1:])
+
+
+def match_groups(groups: dict, primary: str) -> tuple[dict, pd.DataFrame]:
+    """Every group but ``primary`` restricted to ``primary``'s units; and a
+    table of the units kept per arm."""
+    keys = {unit_key(d) for d in groups[primary]}
+    out, rows = {}, []
+    for label, dirs in groups.items():
+        kept = dirs if label == primary else [d for d in dirs if unit_key(d) in keys]
+        out[label] = kept
+        rows.append({"arm": label, "units_all": len(dirs), "units_matched": len(kept),
+                     "missing": len(keys - {unit_key(d) for d in kept})})
+    return out, pd.DataFrame(rows)
+
+
+def mixing_units(done: list[dict]) -> pd.DataFrame:
+    """The version 3 rule's R-hat part per unit and class (MAP chains)."""
+    rows = []
+    for u in done:
+        for r in u["mixing"]:
+            if r["cls"] in ("all", "total") or r.get("rhat_max") is None \
+                    or not np.isfinite(r["rhat_max"]):
+                continue
+            rows.append({"region": u["region"], "replicate": u["replicate"], "cls": r["cls"],
+                         "rhat_max": r["rhat_max"], "rhat_share_below": r["rhat_share_below"],
+                         "ess_bulk_per_sweep_min": r["ess_bulk_per_sweep_min"],
+                         "rule_v3": bool(r["rhat_share_below"] >= s5p.RHAT_SHARE_MIN
+                                         and r["rhat_max"] < s5p.RHAT_ALL_MAX)})
+    return pd.DataFrame(rows)
+
+
+def calibration_by_rhat(dirs: list[Path]) -> pd.DataFrame:
+    """C3's coverage by class and by the functional's R-hat at the MAP
+    chains (untraced functionals apart)."""
+    parts = []
+    for d in dirs:
+        post = pd.read_csv(d / "posterior.csv.gz", dtype={"zone": str},
+                           usecols=["zone", "cls", "functional", "cover50", "cover90"])
+        zones = list(pd.unique(post["zone"]))
+        post["zone_index"] = post["zone"].map({z: i for i, z in enumerate(zones)})
+        cells = pd.read_csv(d / "map_functionals.csv.gz",
+                            usecols=["zone_index", "functional", "rhat", "constant"])
+        parts.append(post.merge(cells, on=["zone_index", "functional"], how="left",
+                                indicator=True))
+    x = pd.concat(parts, ignore_index=True)
+    rh = x["rhat"].to_numpy(float)
+    traced = (x["_merge"] == "both").to_numpy()
+    const = x["constant"].astype("boolean").fillna(False).to_numpy(bool)
+    group = np.where(~traced, "untraced",
+                     np.where(const | np.isnan(rh), "constant",
+                              np.where(rh < s5p.RHAT_MAX, "rhat<1.01",
+                                       np.where(rh < s5p.RHAT_ALL_MAX, "1.01<=rhat<1.05",
+                                                "rhat>=1.05"))))
+    x["rhat_group"] = group
+    for col in ("cover50", "cover90"):
+        x[col] = x[col].astype(bool)
+    return (x.groupby(["cls", "rhat_group"])
+            .agg(n=("cover90", "size"), cover50=("cover50", "mean"),
+                 cover90=("cover90", "mean")).reset_index())
 
 
 def read_cells(dirs: list[Path]) -> pd.DataFrame:
@@ -97,6 +180,9 @@ def main() -> None:
     parser.add_argument("--step4e", required=True, type=Path, help="step 4e output root")
     parser.add_argument("--step4d", required=True, type=Path, help="step 4d output root")
     parser.add_argument("--step4c", required=True, type=Path, help="step 4c output root")
+    parser.add_argument("--unmatched", action="store_true",
+                        help="pool every arm's units as their own steps did (default: the "
+                             "other arms on C3's units only)")
     args = parser.parse_args()
     dirs = unit_dirs(args.root)
     if not dirs:
@@ -104,6 +190,12 @@ def main() -> None:
     others, n_expected = step4c_groups(args.step4c)
     groups = {ARM: dirs, "FScut": sorted(args.step4e.glob("FScut/*/r*")),
               "FS": sorted(args.step4d.glob("FS/*/r*")), **others}
+    groups, matched = match_groups(groups, ARM)
+    if args.unmatched:
+        groups = {ARM: dirs, "FScut": sorted(args.step4e.glob("FScut/*/r*")),
+                  "FS": sorted(args.step4d.glob("FS/*/r*")), **others}
+    pooling = ("every arm's own units (--unmatched)" if args.unmatched
+               else "the other arms on C3's units only (matched)")
     adopt = ("calibrated: every class within step 4c's bands (see the phase 3 decision below, "
              "which also needs the agreement with stage 2)")
     report(args.root, ARM, groups, n_expected,
@@ -141,6 +233,10 @@ def main() -> None:
         "checks_ok": u["checks"]["ok"], "seconds": u["seconds"], "peak_gb": u["peak_gb"],
         **{f"t_{k}": v for k, v in u["timings"].items()}} for u in done])
     reburn_used = {u["draw_chains"]["reburn"] for u in done}
+    mu = mixing_units(done)
+    unit_ok = mu.groupby(["region", "replicate"])["rule_v3"].all()
+    failing = mu[~mu["rule_v3"]].sort_values("rhat_max", ascending=False)
+    by_rhat = calibration_by_rhat(dirs)
 
     # -- the decision (§5, phase 3) --------------------------------------------
     allrow = agree_tab[agree_tab["cls"] == "all"]
@@ -176,7 +272,10 @@ def main() -> None:
 
     with pd.option_context("display.width", 250, "display.max_columns", 40,
                            "display.max_rows", 1000):
-        text = ["", "=" * 80, "Step 5, phase 3 (PLAN_latent_step5.md §5)", *lines, "",
+        text = ["", "=" * 80, "Step 5, phase 3 (PLAN_latent_step5.md §5)",
+                f"Pooling: {pooling}", *lines, "",
+                "   units per arm (matched: those of C3's (region, replicate) pairs; missing: "
+                "C3's units the arm lacks):", matched.to_string(index=False), "",
                 f"6. Agreement with stage 2 at the MAP parameters, cells pooled over {len(done)} "
                 "units (MC se from the MAP chains' bulk ESS)",
                 agree_tab.round(4).to_string(index=False), "", "   by region:",
@@ -191,6 +290,12 @@ def main() -> None:
                 f"{int((units['reburn_share_after'] > 0).sum())}; log target R-hat at the MAP "
                 f"chains max {units['log_target_rhat'].max():.4f}; suggested burn-in max "
                 f"{units['suggested_burn'].max()}",
+                f"   units passing the version 3 rule's R-hat part in every class: "
+                f"{int(unit_ok.sum())} of {len(unit_ok)}; failing (unit, class), worst first:",
+                (failing.round(4).to_string(index=False) if len(failing) else "   none"), "",
+                "8. Calibration of C3 by the functional's R-hat at the MAP chains (traced "
+                "functionals; untraced apart)",
+                by_rhat.round(4).to_string(index=False), "",
                 f"   stored-state checks (totals exact, no negative count, traced = stored): "
                 f"{int(units['checks_ok'].sum())} of {len(units)} units ok",
                 "   compute per unit (s; peak GB):",
@@ -200,8 +305,13 @@ def main() -> None:
     write_text(args.root / "summary.txt", summary + "\n".join(text) + "\n")
     write_text(args.root / "agreement.csv", agree_tab.to_csv(index=False))
     write_text(args.root / "mixing.csv", mix.to_csv(index=False))
+    write_text(args.root / "mixing_units.csv", mu.to_csv(index=False))
+    write_text(args.root / "calibration_by_rhat.csv", by_rhat.to_csv(index=False))
     write_text(args.root / "decision_step5.json", json.dumps({
         "decision": decision, "units": len(done), "expected": n_expected,
+        "pooling": "unmatched" if args.unmatched else "matched",
+        "units_per_arm": matched.to_dict(orient="records"),
+        "units_passing_rhat_rule_v3": int(unit_ok.sum()),
         "agreement": {"pass": agree_ok, "share_both_ok": share, "n": agree["n"],
                       "by_class": agree_tab.to_dict(orient="records"),
                       "by_region": by_region.to_dict(orient="records")},
