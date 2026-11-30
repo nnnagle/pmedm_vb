@@ -94,6 +94,11 @@ export PYTHONPATH=$REPO/src
 set -u
 export PMEDM_VB_DATA=${PMEDM_VB_DATA:-/lustre/isaac24/scratch/$USER/pmedm_vb_paper_data}
 export PMEDM_VB_OFFLINE=1
+# A per-job cache directory: arviz writes a once-a-day warning stamp under the user's
+# cache through a temporary file of fixed name, and jobs starting together raced on it
+# (FileNotFoundError on import); platformdirs follows XDG_CACHE_HOME.
+export XDG_CACHE_HOME=${TMPDIR:-/tmp}/pmedm_vb_cache_${SLURM_JOB_ID:-$$}
+mkdir -p "$XDG_CACHE_HOME"
 THREADS=${SLURM_CPUS_PER_TASK:-16}
 for ((i = 1; i <= $#; i++)); do
     if [ "${!i}" = "--threads" ]; then j=$((i + 1)); THREADS=${!j}; fi
