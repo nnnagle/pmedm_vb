@@ -229,6 +229,19 @@ is below 1. Statistics: as version 2, plus ``rejected`` (proposed changes
 rejected by the ratio), the acceptance and the share of null pairs
 (:meth:`NumbaSampler.pile_stats`).
 
+**Step 5b: a refreshable target** (``PLAN_latent_step5b.md`` §3(a)).
+:meth:`NumbaSampler.set_target_p` replaces ``p`` in the target alone (the
+concentrations ``α = κ s_b p_b`` held in place, which every move and
+:meth:`NumbaSampler.log_target` read), for the joint sampler of ``U`` and
+``C`` (:mod:`pmedm_vb.latent.joint_numba`), which tilts ``p`` after every
+``U`` update. The proposal structures built from ``p`` and ``r̂`` at
+construction (proposal (c)'s and (b)'s integer tables, the kernel tables
+with ``w_b = p_b``, the pile pairs' table) stay as built: they enter only
+the proposals, whose probabilities enter the Hastings factors exactly as
+sampled, so the chain stays exact and only its efficiency depends on them.
+The support must not change (asserted; a tilt of a fixed log base cannot
+change it). Nothing else changes: without a call the sampler is as before.
+
 **Gate-only variants** (deliberately wrong samplers): ``ProposalMix4(...,
 kernel_reverse_wrong=True)`` uses ``Q_e(j | i)`` in place of ``Q_e(i | j)``
 in the reverse probability; ``pile_drop_likelihood=True`` draws the pile
@@ -1728,6 +1741,26 @@ class NumbaSampler:
             ez = self.e.reshape(self.n, self.Z, self.C)
             quad = np.einsum("nzc,zc->n", ez * ez, self.dinv) - (self.zr * self.yr).sum(1)
         return lp - 0.5 * quad
+
+    def set_target_p(self, p: np.ndarray) -> None:
+        """Step 5b (module notes): replace ``p`` in the *target* only, i.e.
+        the concentrations ``α = κ s_b p_b`` (``κ = ∞``: ``log p_b``) that the
+        acceptance ratios, the pile moves' conditional and :meth:`log_target`
+        use, in place. The proposal structures (``r̂``'s and ``p``'s integer
+        tables, the kernel tables, the pile pairs' tables) stay as built:
+        Metropolis–Hastings corrects any proposal. ``p``: ``(n, Z, M)`` or
+        ``(n Z, M)``, normalized per slot; its support must be the sampler's
+        (a tilt of a fixed log base cannot change it; asserted)."""
+        p = np.asarray(p, dtype=float).reshape(self.S, self.M)
+        if not np.array_equal(p > 0, self.support):
+            raise ValueError("set_target_p: the support of p differs from the sampler's")
+        if np.abs(p.sum(1) - 1.0).max(initial=0.0) > 1e-9:
+            raise ValueError("set_target_p: p is not normalized per slot")
+        if self.finite:
+            self.prior[...] = (self.inputs.kappa * self.inputs.shares.reshape(self.S))[:, None] * p
+        else:
+            with np.errstate(divide="ignore"):
+                self.prior[...] = np.log(p)
 
     def totals_error(self) -> int:
         """Largest ``|Σ_j C_bj - N_b|`` over slots; ``-1`` if a count is
