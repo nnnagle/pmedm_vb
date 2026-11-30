@@ -62,6 +62,26 @@ probabilities ``p`` at the unit's saved ``Û`` (``map.npz``), and per cell:
   on ``[1, h(z)]`` and on ``[1, h(z), g(z)]`` (least squares): how much of
   household size the tilt family can express at all.
 
+**Level 2, random tilts** (``--random-draws`` per unit and kind, default
+50; no data): the prior's expected household-size mix under tilts ``U``
+drawn at random, against ``U = 0`` and against ``Û``: ``tau``, ``U ~ N(0,
+τ² I)`` with the unit's ``τ``; ``signflip``, ``Û`` with an independent
+random sign on every element (the fitted magnitudes, random directions).
+Derived here: under ``p_i ∝ base_i exp(u'g_i)`` with ``u ~ N(0, τ² I)``,
+``E exp(u'g_i) = exp(τ²‖g_i‖²/2)``, so atoms with a small ``‖g_i‖`` (in the
+standardized basis) lose mass to the others under tilts of any direction.
+Whether those are the atoms far from every kernel centre depends on the
+basis: such atoms share one ``g_i`` (``-mean_k/scale_k`` in every kernel
+column), whose norm can be smaller or larger than a typical atom's (a toy
+check gave larger). So the test, not the argument, decides: if random tilts
+alone take mass from large households as ``Û`` does, the geometry explains
+the lean; if not, the fitted directions (the tables) do.
+
+**Level 2, geometry** (statewide households, weights ``q``): by household
+size, the mean ``‖g_i‖``, the mean of the atom's largest kernel value (each
+kernel column scaled to a maximum of 1) and the share of atoms whose largest
+kernel value is below 0.1 (far from every centre).
+
 Reading (derived here, not a test with a fixed rule): if ``prior0`` is
 already short on large sizes, the deficit comes from the base (support,
 leave-zone-out, ``θ``, ``h``, ``z``) and ``U`` does not repair it; if
@@ -154,7 +174,7 @@ def level2(dirs: list[Path], args) -> pd.DataFrame:
     args.region, args.out = regions, args.root / "diagnose_hhsize" / "setup"
     _regions, _chosen, choice = s4d.setup(args, {"diagnostic": "step 5 hhsize, level 2"})
     s = s4c._SHARED
-    rows = []
+    rows, norm_rows = [], []
     for d in wanted:
         info = json.loads((d / "done.json").read_text())
         rid, k = info["region"], int(info["replicate"])
@@ -185,14 +205,35 @@ def level2(dirs: list[Path], args) -> pd.DataFrame:
         if not np.allclose(res.shares, mp["shares_realized"], atol=1e-8):
             logger.info("%s r%d: the realized MAP's shares differ from the run's by %.2e", rid,
                         k, float(np.abs(res.shares - mp["shares_realized"]).max()))
+        rand = {}
+        Uh = np.asarray(mp["U"], float)
+        rrng = np.random.default_rng([args.random_seed, s4c.SIM_INDEX["S"], rep.index, k])
+        for kind in ("tau", "signflip"):
+            acc = np.zeros_like(prior0)
+            norms = []
+            for _ in range(args.random_draws):
+                if kind == "tau":
+                    Ur = float(info["tau"]) * rrng.standard_normal(Uh.shape)
+                else:
+                    Ur = Uh * rrng.choice([-1.0, 1.0], size=Uh.shape)
+                norms.append(float(np.sqrt((Ur ** 2).sum(axis=1)).mean()))
+                pr = engine.probabilities(rep.theta0, Ur)
+                acc += N[:, None] * np.asarray((Xc.T @ pr).T)
+            rand[kind] = acc / args.random_draws
+            norm_rows.append({"region": rid, "replicate": k, "kind": kind,
+                              "mean_row_norm": float(np.mean(norms)),
+                              "u_hat_mean_row_norm":
+                                  float(np.sqrt((Uh ** 2).sum(axis=1)).mean())})
         for b in range(rep.Z):
             for j, c in enumerate(cols):
                 rows.append({"region": rid, "replicate": k, "zone_index": b,
                              "functional": str(names[c]), "prior0": float(prior0[b, j]),
                              "prior": float(prior[b, j]),
+                             "rand_tau": float(rand["tau"][b, j]),
+                             "rand_signflip": float(rand["signflip"][b, j]),
                              "map": float(rmap[b, j])})
-        logger.info("%s r%d: prior and realized MAP rebuilt", rid, k)
-    return pd.DataFrame(rows), tilt_family(s, names, cols)
+        logger.info("%s r%d: prior, random tilts and realized MAP rebuilt", rid, k)
+    return pd.DataFrame(rows), tilt_family(s, names, cols), pd.DataFrame(norm_rows)
 
 
 def tilt_family(s: dict, names: np.ndarray, cols: np.ndarray) -> dict:
@@ -233,13 +274,25 @@ def tilt_family(s: dict, names: np.ndarray, cols: np.ndarray) -> dict:
             y = Ind[:, j]
             coef, *_ = np.linalg.lstsq(A, y * sw[:, 0], rcond=None)
             resid = y - (A @ coef) / sw[:, 0]
-            ybar = q @ y
-            out.append(1.0 - float(q @ resid ** 2) / float(q @ (y - ybar) ** 2))
+            sst = float(q @ (y - q @ y) ** 2)
+            out.append(1.0 - float(q @ resid ** 2) / sst if sst > 0 else np.nan)
         return out
 
+    Fn = F / F.max(axis=0, keepdims=True)                               # each kernel's max 1
+    fmax = Fn.max(axis=1)
+    gnorm = np.sqrt((G ** 2).sum(axis=1))
+    size_of = Ind.argmax(axis=1)
+
+    def by_size_mean(v):
+        return [float(np.average(v[size_of == j], weights=q[size_of == j]))
+                if np.any(size_of == j) else np.nan for j in range(len(labels))]
+
+    geometry = pd.DataFrame({"size": labels, "mean_norm_g": by_size_mean(gnorm),
+                             "mean_max_kernel": by_size_mean(fmax),
+                             "share_max_kernel_below_0_1": by_size_mean(fmax < 0.1)})
     span = pd.DataFrame({"size": labels, "share": overall, "r2_g": r2(G), "r2_h": r2(H),
                          "r2_h_and_g": r2(np.column_stack([H, G]))})
-    return {"mixing": mixing, "centres": centres, "span": span,
+    return {"mixing": mixing, "centres": centres, "span": span, "geometry": geometry,
             "info": {"households": int(hh.sum()), "kernel_columns": len(kern),
                      "g_columns": int(G.shape[1]), "h_columns": int(H.shape[1])}}
 
@@ -250,6 +303,9 @@ def parse_args(argv=None):
     parser.add_argument("--root", required=True, type=Path, help="step 5 regional output root")
     parser.add_argument("--prior", action="store_true", help="level 2 (module notes)")
     parser.add_argument("--prior-replicates", type=int, nargs="+", default=[0])
+    parser.add_argument("--random-draws", type=int, default=50,
+                        help="random tilts per unit and kind (level 2)")
+    parser.add_argument("--random-seed", type=int, default=5007)
     if "--prior" in argv:
         import step4d_free_shares as s4d
 
@@ -288,13 +344,19 @@ def main(argv=None) -> None:
                   "   persons in households of 7 or more: not among the functionals"), ""]
         tab1.to_csv(out / "by_size.csv")
         if args.prior:
-            lv2, fam = level2(dirs, args)
+            lv2, fam, norms = level2(dirs, args)
             sub = cells.merge(lv2, on=["region", "replicate", "zone_index", "functional"],
                               how="inner")
             if len(sub) != len(lv2):
                 raise SystemExit(f"level 2: {len(lv2)} rebuilt cells, {len(sub)} matched the "
                                  "posterior's (names or zones differ)")
             tab2 = by_size(sub, order, extra=("prior0", "prior", "map"))
+            g = sub.groupby("functional")[["prior0", "prior", "rand_tau", "rand_signflip"]].sum()
+            rnd = pd.DataFrame({"fitted_U_over_U0": g["prior"] / g["prior0"],
+                                "random_tau_over_U0": g["rand_tau"] / g["prior0"],
+                                "random_signflip_over_U0": g["rand_signflip"] / g["prior0"]}
+                               ).reindex(order)
+            nrm = norms.groupby("kind")[["mean_row_norm", "u_hat_mean_row_norm"]].mean()
             text += [f"Level 2 (replicates {args.prior_replicates}: {sub['region'].nunique()} "
                      f"regions, {len(sub)} cells): the prior mean and the realized MAP beside the "
                      "data and the posterior; toward_prior: (post - Y)/(prior - Y), median over "
@@ -308,7 +370,18 @@ def main(argv=None) -> None:
                      fam["mixing"].round(4).to_string(index=False), "",
                      "   span: q-weighted R^2 of each size's indicator on [1, g], [1, h], "
                      "[1, h, g]",
-                     fam["span"].round(4).to_string(index=False), ""]
+                     fam["span"].round(4).to_string(index=False), "",
+                     "   geometry: by size, mean ||g_i||, mean largest kernel value (each "
+                     "kernel scaled to max 1), share of atoms with largest kernel value < 0.1",
+                     fam["geometry"].round(4).to_string(index=False), "",
+                     f"Random tilts ({args.random_draws} draws per unit and kind, no data): "
+                     "the prior's household-size sums relative to U = 0, for the fitted U-hat "
+                     "and for random U (tau: N(0, tau^2 I); signflip: U-hat with random signs)",
+                     rnd.round(4).to_string(), "",
+                     "   size of the tilts (mean over zones of ||u_b||, averaged over units):",
+                     nrm.round(4).to_string(), ""]
+            rnd.to_csv(out / "random_tilts.csv")
+            fam["geometry"].to_csv(out / "geometry.csv", index=False)
             tab2.to_csv(out / "by_size_level2.csv")
             fam["mixing"].to_csv(out / "kernel_mixing.csv", index=False)
             fam["centres"].to_csv(out / "kernel_centres.csv", index=False)
