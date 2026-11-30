@@ -53,6 +53,16 @@
 #       --compare-c3 $R/latent/step5 --step4e $R/latent/step4e --step4d $R/latent/step4d \
 #       --step4c $R/latent/step4c
 #
+# Kappa sensitivity (household-size follow-up; PLAN_latent_step5b.md version 2's
+# context): replicate 0 of every region with kappa = c n_A at another c than step
+# 4c's chosen one (--c-override; tau keeps its multiple), each c to its own root:
+#
+#   for c in 0.0625 0.5; do for r in <the 13 region ids>; do
+#       sbatch --job-name=s5c$c-$r experiments/latent/step5_regional.sbatch \
+#           ... (the data arguments above) ... --threads 16 --region $r --replicates 1 \
+#           --c-override $c --out $R/latent/step5_c$c
+#   done; done
+#
 # Resources, projected from the third pilot (r_hat arm, 16 threads): per
 # unit, 4 MAP chains x 1,000 sweeps (0.73 s per sweep in nashville_core,
 # 0.35 s in knoxville_core), 50 draw chains x 130 sweeps (about 950-1,200 s

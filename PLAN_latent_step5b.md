@@ -10,6 +10,7 @@
 > | version | date | change |
 > |---|---|---|
 > | 1 | 2026-11-30 | approved; §7 resolved as recorded there |
+> | 2 | 2026-12-01 | before any pilot result: §5's diagnosis judges the posterior's 7+ households (the hhsize functional of `C`), not the prior's under the joint posterior of `U`; the prior's is reported beside it. Why: on replicate 0 of the 13 regions, step 5 with `U` fitted with the scatter covariance fixed (and with household-size indicators) moved the prior's 7+ from 0.893 to 0.952 and 0.981 of the truth, while the posterior's 7+ bias moved only from −3.4% to −2.8% and −3.0% (`diagnose_step5.py --replicates 0`); a right prior does not make a right posterior, and the target is `C` |
 >
 > "Derived here" marks derivations made for this project, not taken from
 > the literature. "From memory" marks a literature claim not yet checked
@@ -171,9 +172,10 @@ within a sweep, which it does not.
   1.01 for at least 95% and below 1.05 for all (`U` and functionals).
   Otherwise review: several `C` sweeps per `U` update, joint moves of `U`
   and `C` along the tilt directions, or partial collapse.
-* **Diagnosis (pilot, reported, sets the direction):** the prior's
-  household sizes under the joint posterior of `U` (pooled over the two
-  regions' zones):
+* **Diagnosis (pilot, reported, sets the direction; version 2):** the
+  posterior's 7+ households, the hhsize functional of `C` summed over the
+  two regions' zones, over the truth (the prior's 7+ share under the joint
+  posterior of `U`, version 1's criterion, reported beside it):
   - 7+ within 2% of the truth: the lean is an artifact of the Gaussian
     collapse; go to the regional run;
   - 7+ still 5% or more short: the lean is the model's; review the model

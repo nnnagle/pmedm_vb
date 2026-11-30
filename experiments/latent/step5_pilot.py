@@ -463,6 +463,8 @@ def build_real_unit(region_id: str, args, *, tag: int = PILOT_TAG, replicate: in
     s = s4c._SHARED
     pick = s["choice"][f"S/{region_id}"]
     c, m = pick["c"], pick["tau_multiple"]
+    if getattr(args, "c_override", None) is not None:     # step 5's kappa sensitivity
+        c = float(args.c_override)
     k = args.replicate if replicate is None else replicate
     t0 = time.perf_counter()
     rep = s4c.Replicate("S", region_id, k)

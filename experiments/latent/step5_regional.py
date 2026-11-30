@@ -183,6 +183,9 @@ def parse_args(argv=None):
     parser.add_argument("--u-fit", default="map", choices=("map", "fixedcov"),
                         help="U given the totals: the cut MAP (step 5's), or the fit with the "
                              "scatter covariance held fixed (pmedm_vb.latent.fixed_covariance)")
+    parser.add_argument("--c-override", type=float, default=None,
+                        help="kappa = c n_A with this c in place of step 4c's chosen c (tau "
+                             "keeps its chosen multiple): a sensitivity run, to its own --out")
     parser.add_argument("--augment-hhsize", action="store_true",
                         help="append household-size indicators to the deviation basis g")
     parser.add_argument("--draw-batch", type=int, default=25,
@@ -225,8 +228,9 @@ def parse_args(argv=None):
                      f"= {n_states}")
     if args.replicates is None:
         args.replicates = 1 if args.synthetic else 10
-    if args.synthetic and (args.u_fit != "map" or args.augment_hhsize):
-        parser.error("--u-fit and --augment-hhsize apply to the real units only")
+    if args.synthetic and (args.u_fit != "map" or args.augment_hhsize
+                           or args.c_override is not None):
+        parser.error("--u-fit, --augment-hhsize and --c-override apply to the real units only")
     if args.workers != 1:
         parser.error("--workers: units run one at a time in one process (use --threads)")
     return args
@@ -245,6 +249,7 @@ def settings(args) -> dict:
             "draw_batch": args.draw_batch, "save_counts": args.save_counts,
             "threads": args.threads, "synthetic": args.synthetic,
             "u_fit": args.u_fit, "augment_hhsize": args.augment_hhsize,
+            "c_override": args.c_override,
             **({"synthetic_atoms": args.synthetic_atoms, "synthetic_N": args.synthetic_N,
                 "synthetic_kappa_c": args.synthetic_kappa_c} if args.synthetic else {})}
 
@@ -669,6 +674,8 @@ def fit_real_unit(unit_key: tuple, args) -> str:
     unit = s5p.build_real_unit(region_id, args, tag=STEP5_TAG, replicate=k, parts=parts)
     seconds_setup = time.perf_counter() - t0
     info0 = unit.info
+    if args.c_override is not None:
+        c = float(args.c_override)
     if (info0["c"], info0["tau_multiple"]) != (c, m):
         raise RuntimeError(f"{region_id} r{k}: the unit's pair differs from S's chosen pair")
     rep, fit, starts, res = parts["rep"], parts["fit"], parts["starts"], parts["res"]

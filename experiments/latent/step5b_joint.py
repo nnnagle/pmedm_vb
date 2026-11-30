@@ -970,7 +970,18 @@ def pilot_region(ju: JointUnit, args, out: Path, seed_base: list) -> dict:
                                                                     np.nan)},
                             index=[str(x) for x in unit.names[hcols]])
     ratio7 = float(prior_rows["posterior_of_U"][j7] / truth[j7])
-    diag = {"prior_7plus_posterior_mean_sum": float(prior_rows["posterior_of_U"][j7]),
+    # plan version 2: the diagnosis judges the posterior's 7+ households (the hhsize
+    # functional of C), the prior's ratio is reported beside it
+    # matched by prefix: the synthetic units' names are cut by numpy's fixed string width
+    i7 = [nm for nm in post_tab.index if nm.startswith("hhsize:7p")]
+    if len(i7) != 1:
+        raise RuntimeError(f"no single 7+ households functional among {list(post_tab.index)}")
+    p7 = post_tab.loc[i7[0]]
+    post7 = float(p7["posterior_mean"] / p7["truth"])
+    diag = {"posterior_7plus_sum": float(p7["posterior_mean"]),
+            "posterior_truth_7plus_sum": float(p7["truth"]), "ratio_posterior": post7,
+            "verdict_region_posterior": diagnosis_verdict(post7),
+            "prior_7plus_posterior_mean_sum": float(prior_rows["posterior_of_U"][j7]),
             "prior_7plus_U_hat_sum": float(prior_rows["U_hat"][j7]),
             "prior_7plus_zero_sum": float(prior_rows["zero"][j7]),
             "prior_7plus_fixedcov_sum": float(prior_rows["fixedcov"][j7]),
@@ -1102,8 +1113,10 @@ def pilot_region(ju: JointUnit, args, out: Path, seed_base: list) -> dict:
               s5p._indent(hh_tab.to_string(float_format=lambda v: f"{v:.4f}")),
               "   the posterior (the hhsize functionals of C):",
               s5p._indent(post_tab.to_string(float_format=lambda v: f"{v:.4g}")),
-              f"== diagnosis (this region alone): prior 7+ ({ju.hh_labels[j7]}) under the joint "
-              f"posterior of U over the truth {ratio7:.4f}: {diag['verdict_region']}"]
+              f"== diagnosis (this region alone; plan version 2): posterior 7+ households "
+              f"(hhsize:7plus) over the truth {post7:.4f}: {diag['verdict_region_posterior']}; "
+              f"for reference, the prior's 7+ ({ju.hh_labels[j7]}) under the joint posterior "
+              f"of U {ratio7:.4f}"]
 
     summary = {
         "region": unit.name, "u_arm": args.u_arm, "info": {**unit.info, **ju.info},
@@ -1144,26 +1157,42 @@ def pooled_diagnosis(out: Path, regions: list) -> dict | None:
     """§5's diagnosis pooled over the regions with a ``pilot.json``."""
     from pmedm_vb.progress import write_text
 
-    num = den = 0.0
-    used, per = [], {}
+    # plan version 2: the posterior's 7+ households (the hhsize functional of C), read from
+    # each pilot.json's hh_posterior table (present in pilot.json files of either version);
+    # the prior's ratio (version 1's criterion) pooled beside it
+    num = den = pnum = pden = 0.0
+    used, per, per_prior = [], {}, {}
     for r in regions:
         path = out / r / "pilot.json"
         if not path.exists():
             continue
-        d = json.loads(path.read_text())["diagnosis"]
-        num += d["prior_7plus_posterior_mean_sum"]
-        den += d["truth_7plus_sum"]
+        js_ = json.loads(path.read_text())
+        rows = [row for row in js_["hh_posterior"] if str(row.get("index")).startswith("hhsize:7p")]
+        if len(rows) != 1:
+            raise RuntimeError(f"{path}: no single 7+ households row in hh_posterior")
+        row = rows[0]
+        num += float(row["posterior_mean"])
+        den += float(row["truth"])
+        d = js_["diagnosis"]
+        pnum += d["prior_7plus_posterior_mean_sum"]
+        pden += d["truth_7plus_sum"]
         used.append(r)
-        per[r] = d["ratio"]
+        per[r] = float(row["posterior_mean"]) / float(row["truth"])
+        per_prior[r] = d["ratio"]
     if not used:
         return None
     ratio = num / den if den > 0 else float("nan")
-    res = {"regions": used, "ratio_by_region": per, "prior_7plus_sum": num, "truth_7plus_sum": den,
-           "ratio_pooled": ratio, "verdict": diagnosis_verdict(ratio),
+    pratio = pnum / pden if pden > 0 else float("nan")
+    res = {"criterion": "posterior 7+ households over the truth (plan version 2)",
+           "regions": used, "ratio_by_region": per, "posterior_7plus_sum": num,
+           "truth_7plus_sum": den, "ratio_pooled": ratio, "verdict": diagnosis_verdict(ratio),
+           "prior_ratio_by_region": per_prior, "prior_ratio_pooled": pratio,
            "complete": len(used) == len(regions)}
     write_text(out / "diagnosis.json", json.dumps(res, indent=1))
-    print(f"DIAGNOSIS (plan §5), pooled over {used}{'' if res['complete'] else ' (incomplete)'}: "
-          f"prior 7+ under the joint posterior of U over the truth {ratio:.4f}: {res['verdict']}",
+    print(f"DIAGNOSIS (plan §5, version 2), pooled over {used}"
+          f"{'' if res['complete'] else ' (incomplete)'}: posterior 7+ households over the truth "
+          f"{ratio:.4f}: {res['verdict']} (the prior's 7+ under the joint posterior of U: "
+          f"{pratio:.4f})",
           flush=True)
     return res
 
