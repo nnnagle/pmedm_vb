@@ -1,6 +1,6 @@
-# Plan, step 5b: joint MCMC for the deviations and the realized populations (draft)
+# Plan, step 5b: joint MCMC for the deviations and the realized populations
 
-> **Status: draft, for review.** Step 5b, a new step of `PLAN_latent.md`
+> **Status: fixed.** Step 5b, a new step of `PLAN_latent.md`
 > (piece C4, "full parameter MCMC", deferred in version 7; here for `U`
 > only, with `θ`, `τ` and `κ` fixed), for model version 5 in its cut form
 > (`MODEL_latent.qmd` version 5). It changes the inference, not the model.
@@ -9,7 +9,7 @@
 >
 > | version | date | change |
 > |---|---|---|
-> | 1 | 2026-11-30 | draft |
+> | 1 | 2026-11-30 | approved; §7 resolved as recorded there |
 >
 > "Derived here" marks derivations made for this project, not taken from
 > the literature. "From memory" marks a literature claim not yet checked
@@ -194,7 +194,11 @@ within a sweep, which it does not.
 * The total is set by mixing: the re-burn per draw chain will be longer
   than step 5's 30 sweeps. The pilot measures it; the budget is §5's.
 
-## 7. To resolve at approval
+## 7. Resolved at approval
+
+All approved as recommended; item 3 as `kern30` only (the augmented basis
+changes the model, and would confound the question this step answers).
+
 
 1. Phase 3 on replicate 0 of the 13 regions (13 units), the full 130 only
    after adoption.

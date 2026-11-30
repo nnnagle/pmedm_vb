@@ -14,6 +14,7 @@
 > | 5 | 2026-11-24 | step 4c failed only on zone totals, traced (arm P0) to the survey's totals used both in the prior shares and in $Y$; step 4d added (`PLAN_latent_step4d.md`, draft): the free-shares realized level of the draft model version 5 (`MODEL_latent_v5_draft.md`), one arm on simulation S |
 > | 6 | 2026-11-24 | step 4d (free shares) failed only on zone totals; its review found the model's composition pulling the totals and a totals module from the unit-type cells and $N_A$ alone calibrated; step 4e added (`PLAN_latent_step4e.md`, draft): the cut form of the draft model version 5 (`MODEL_latent_v5_draft.md` §7) |
 > | 7 | 2026-11-24 | step 5 made unconditional and redefined (`PLAN_latent_step5.md`, draft): the target is draws of the realized populations, which stage 2's Gaussian (real-valued, can go below zero) does not give, whatever step 4 finds. Piece C3 becomes an exact sampler for $C$ given the parameters, with the parameters drawn as in stage 2 (a hybrid); C4, full parameter MCMC, is deferred. Versions 1–6 had made step 5 conditional on rare groups failing, which conflated the posterior's accuracy for linear functionals with delivering the target |
+> | 8 | 2026-11-30 | step 5's regional run under-covered households by size (7+ households 6.6% low); its diagnostics traced the lean to the fit of $U$ through the Gaussian collapsed likelihood, whose scatter covariance depends on $p(U)$. Step 5b added (`PLAN_latent_step5b.md`): piece C4 narrowed to $U$, a joint MCMC of $(U, C)$ given the totals (HMC on $U \mid C$, step 5's sampler for $C \mid U, Y$), to tell an artifact of the collapse from a property of the model |
 >
 > "Derived here" marks derivations made for this project, not taken from
 > the literature.
@@ -60,7 +61,9 @@
   updates, chains batched (CPU or GPU). The target's draws come from here
   (version 7).
 * **C4. Samplers for the parameters.** Collapsed HMC, or Gibbs with C3.
-  Deferred (version 7): the parameters are drawn as in stage 2.
+  Deferred (version 7): the parameters are drawn as in stage 2. Version 8:
+  Gibbs with C3 for $U$ (HMC on $U \mid C$), $\theta$, $\tau$, $\kappa$ fixed
+  (step 5b).
 
 ### D. Validation
 
@@ -87,6 +90,7 @@ stop the work before the expensive pieces are built.
 | 4d | C2, D2 coverage under the draft model version 5 | whether free zone shares (the survey's totals used once) calibrate the zone totals without harming the other classes | yes, as step 4 |
 | 4e | as 4d, the cut form | whether totals from the unit-type cells and $N_A$ alone, with the composition fitted given them, calibrate every class | yes, as step 4 |
 | 5 | C3 | draws of the realized populations: an exact sampler for $C$ given the parameters, checked against stage 2 and calibrated on the regional run | yes |
+| 5b | C4 (for $U$), C3 | whether the household-size lean is an artifact of the Gaussian collapse or the model's; if calibrated, the inference for step 6 | yes |
 | 6 | D3 | the real application, reporting draws of $C$ (step 5) | yes |
 
 ## Adopted defaults
