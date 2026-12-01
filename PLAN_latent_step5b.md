@@ -11,6 +11,7 @@
 > |---|---|---|
 > | 1 | 2026-11-30 | approved; §7 resolved as recorded there |
 > | 2 | 2026-12-01 | before any pilot result: §5's diagnosis judges the posterior's 7+ households (the hhsize functional of `C`), not the prior's under the joint posterior of `U`; the prior's is reported beside it. Why: on replicate 0 of the 13 regions, step 5 with `U` fitted with the scatter covariance fixed (and with household-size indicators) moved the prior's 7+ from 0.893 to 0.952 and 0.981 of the truth, while the posterior's 7+ bias moved only from −3.4% to −2.8% and −3.0% (`diagnose_step5.py --replicates 0`); a right prior does not make a right posterior, and the target is `C` |
+> | 3 | 2026-12-01 | after the pilot (§8): the review of "between" sends step 5b to phase 3 with the HMC arm, settings in §8; the independence arm is dropped (no result within 12 hours); knoxville_core's narrow miss of the mixing rule is accepted at review, with longer burn-in and re-burn |
 >
 > "Derived here" marks derivations made for this project, not taken from
 > the literature. "From memory" marks a literature claim not yet checked
@@ -213,3 +214,42 @@ changes the model, and would confound the question this step answers).
    diagnosis's 2% and 5%.
 6. The step's name (5b) and its entry in `PLAN_latent.md` (piece C4,
    narrowed to `U`).
+
+## 8. The pilot
+
+knoxville_core and nashville_core, replicate 0, totals at the module's
+mean, 4 joint chains (`U` from `Û`, 0, the fixed-covariance fit, `Û` plus a
+Laplace draw), 1,000 adapting + 5,000 kept sweeps, numba on 16 threads.
+
+* **HMC arm.** Acceptance 0.81 after warm-up (target 0.8), no divergent
+  transitions after warm-up; 0.63 and 1.09 s per joint sweep (knoxville_core,
+  nashville_core; `U`'s share 0.13 and 0.20 s). `U`'s median ESS 0.051 and
+  0.064 per sweep (minimum 0.015, 0.018); every functional class 0.29–0.86.
+  **Mixing rule (§5):** nashville_core passes; knoxville_core fails narrowly,
+  on `U`'s `R̂` share (93.75% below 1.01 against 95%; maximum 1.015); its
+  log target's `R̂` drifts to 1.04 after sweep 2,000, and one warm-started
+  chain needed 123 sweeps of re-burn (start 4.3 sd below its median).
+* **Independence arm.** No result: both jobs reached the 12-hour limit
+  without finishing (the driver logs nothing during sampling, so its speed
+  was not measured). Dropped (§7 item 4: the cheaper arm that passes).
+* **`U`.** The joint posterior mean of `U` is close to the fixed-covariance
+  fit (median gap 0.10 and 0.11 posterior sd, correlation 0.986 and 0.973)
+  and further from the cut MAP `Û` (0.16 and 0.20 sd; 0.951 and 0.901): the
+  collapse's log-determinant distorts `Û`, and the estimating equation lands
+  near the exact posterior's centre. The prior's 7+ share follows: 0.999 →
+  1.079 (knoxville_core) and 0.839 → 1.118 (nashville_core) of the truth.
+* **Diagnosis (version 2):** the posterior's 7+ households over the truth,
+  pooled over the two regions, 0.979: **between** (2.1% short). By region
+  0.951 (z 0.87) and 0.994 (z 0.14); 5- and 6-person households 3.5% short
+  pooled. The posterior barely follows the prior (nashville_core: prior 7+
+  1.118, posterior 0.994), as in step 5's fixed-covariance runs.
+
+**Review.** Two units cannot settle the diagnosis; phase 3 on replicate 0
+of the 13 regions compares the joint posterior with the three C3 runs on
+the same units (cut MAP, fixed covariance, fixed covariance with size
+indicators). **Settings for phase 3:** HMC arm; cold burn-in 1,500 sweeps
+(knoxville_core's drift); 50 totals draws per unit, one joint chain each,
+warm-started, re-burn 150 sweeps (largest seen 123), 4 stored states
+thinned 20 sweeps apart (`U`'s ESS about 0.05 per sweep); point scores of
+the realized MAP at `Û`, as step 5; progress logged during sampling.
+
