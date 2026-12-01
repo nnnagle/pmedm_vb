@@ -63,6 +63,16 @@
 #           --c-override $c --out $R/latent/step5_c$c
 #   done; done
 #
+# Support mode (household-size follow-up): replicate 0 of every region with each
+# zone's own records kept in its support (--support-mode own; default lzo, step
+# 4c's leave-zone-out), to its own root:
+#
+#   for r in <the 13 region ids>; do
+#       sbatch --job-name=s5own-$r experiments/latent/step5_regional.sbatch \
+#           ... (the data arguments above) ... --threads 16 --region $r --replicates 1 \
+#           --support-mode own --out $R/latent/step5_own
+#   done
+#
 # Resources, projected from the third pilot (r_hat arm, 16 threads): per
 # unit, 4 MAP chains x 1,000 sweeps (0.73 s per sweep in nashville_core,
 # 0.35 s in knoxville_core), 50 draw chains x 130 sweeps (about 950-1,200 s

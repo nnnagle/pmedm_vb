@@ -183,6 +183,9 @@ def parse_args(argv=None):
     parser.add_argument("--u-fit", default="map", choices=("map", "fixedcov"),
                         help="U given the totals: the cut MAP (step 5's), or the fit with the "
                              "scatter covariance held fixed (pmedm_vb.latent.fixed_covariance)")
+    parser.add_argument("--support-mode", default="lzo", choices=("lzo", "own"),
+                        help="zones' supports: leave-zone-out (step 4c's, the default) or 'own' "
+                             "(each zone's own records kept): a diagnostic run, to its own --out")
     parser.add_argument("--c-override", type=float, default=None,
                         help="kappa = c n_A with this c in place of step 4c's chosen c (tau "
                              "keeps its chosen multiple): a sensitivity run, to its own --out")
@@ -229,8 +232,9 @@ def parse_args(argv=None):
     if args.replicates is None:
         args.replicates = 1 if args.synthetic else 10
     if args.synthetic and (args.u_fit != "map" or args.augment_hhsize
-                           or args.c_override is not None):
-        parser.error("--u-fit, --augment-hhsize and --c-override apply to the real units only")
+                           or args.c_override is not None or args.support_mode != "lzo"):
+        parser.error("--u-fit, --augment-hhsize, --c-override and --support-mode apply to the "
+                     "real units only")
     if args.workers != 1:
         parser.error("--workers: units run one at a time in one process (use --threads)")
     return args
@@ -249,7 +253,7 @@ def settings(args) -> dict:
             "draw_batch": args.draw_batch, "save_counts": args.save_counts,
             "threads": args.threads, "synthetic": args.synthetic,
             "u_fit": args.u_fit, "augment_hhsize": args.augment_hhsize,
-            "c_override": args.c_override,
+            "c_override": args.c_override, "support_mode": args.support_mode,
             **({"synthetic_atoms": args.synthetic_atoms, "synthetic_N": args.synthetic_N,
                 "synthetic_kappa_c": args.synthetic_kappa_c} if args.synthetic else {})}
 
@@ -831,6 +835,9 @@ def main(argv=None) -> None:
     import step4c_joint as s4c
     import step4d_free_shares as s4d
 
+    # the support mode: step 4c's leave-zone-out by default; "own" keeps each zone's own
+    # records in its support (a diagnostic run; every user of s4c.MODE reads it at call time)
+    s4c.MODE = args.support_mode
     choice = json.loads((args.step4c / "choice.json").read_text())
     regions_all = [k.split("/", 1)[1] for k in choice if k.startswith("S/")]
     wanted = args.region or regions_all
