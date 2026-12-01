@@ -12,6 +12,7 @@
 > | 1 | 2026-11-30 | approved; §7 resolved as recorded there |
 > | 2 | 2026-12-01 | before any pilot result: §5's diagnosis judges the posterior's 7+ households (the hhsize functional of `C`), not the prior's under the joint posterior of `U`; the prior's is reported beside it. Why: on replicate 0 of the 13 regions, step 5 with `U` fitted with the scatter covariance fixed (and with household-size indicators) moved the prior's 7+ from 0.893 to 0.952 and 0.981 of the truth, while the posterior's 7+ bias moved only from −3.4% to −2.8% and −3.0% (`diagnose_step5.py --replicates 0`); a right prior does not make a right posterior, and the target is `C` |
 > | 3 | 2026-12-01 | after the pilot (§8): the review of "between" sends step 5b to phase 3 with the HMC arm, settings in §8; the independence arm is dropped (no result within 12 hours); knoxville_core's narrow miss of the mixing rule is accepted at review, with longer burn-in and re-burn |
+> | 4 | 2026-12-01 | the regional run recorded (§9): the joint posterior reproduces the household-size lean, so the lean is the model's (in `C` given `U`, `Y`), not the collapse's; joint MCMC not adopted (calibration fails on households by size, no gain over C3, `U` mixes slowly); §5's branch "review the model" applies; the Laplace spread of `U` matches the joint chains' |
 >
 > "Derived here" marks derivations made for this project, not taken from
 > the literature. "From memory" marks a literature claim not yet checked
@@ -252,4 +253,77 @@ indicators). **Settings for phase 3:** HMC arm; cold burn-in 1,500 sweeps
 warm-started, re-burn 150 sweeps (largest seen 123), 4 stored states
 thinned 20 sweeps apart (`U`'s ESS about 0.05 per sweep); point scores of
 the realized MAP at `Û`, as step 5; progress logged during sampling.
+
+## 9. The regional run
+
+Replicate 0 of the 13 regions, §8's settings (HMC; cold phase 4 chains,
+1,500 + 1,000 sweeps; 50 totals draws, one joint chain each, re-burn 150,
+4 states 20 apart). Every unit's stored-state checks passed (totals exact,
+no negative count, stored equal to traced). Compute: median 60 minutes per
+unit, nashville_core 99; 14 node-hours in all; peak memory under 6 GB.
+
+* **Mixing.** No unit passes §5's `R̂` rule. `U` fails in 12 of 13 units
+  (share of coordinates with `R̂` below 1.01 from 0.17 to 0.89, maximum up
+  to 1.107; minimum ESS about 0.008 per sweep); B1 and B2 fail in about
+  half of the units (maximum `R̂` up to 1.100), through `U`; fitted, rare and
+  households by size mix well (households by size: `R̂` at most 1.006). The
+  log target's `R̂` reaches 1.10 and rises the later its window starts: the
+  cold chains move slowly along some directions of `U`. Re-burn at most 134
+  of 150 sweeps.
+* **Calibration** (90% / 50%), the same 13 units, against step 5's C3 with
+  `U` drawn around the cut MAP `Û` and around the fixed-covariance fit (with
+  and without household-size indicators in `g`; `diagnose_fixed_covariance`,
+  `--u-fit fixedcov`):
+
+  | class | joint MCMC | C3, cut MAP | C3, fixed covariance | C3, + size indicators |
+  |---|---|---|---|---|
+  | households by size | 0.836 / 0.491 | 0.845 / 0.500 | 0.841 / 0.513 | 0.853 / 0.534 |
+  | fitted | 0.871 / 0.478 | 0.871 / 0.480 | 0.873 / 0.480 | 0.875 / 0.481 |
+  | B1 | 0.873 / 0.527 | 0.874 / 0.530 | 0.874 / 0.532 | 0.874 / 0.528 |
+  | B2 | 0.817 / 0.449 | 0.814 / 0.449 | 0.818 / 0.450 | 0.816 / 0.452 |
+  | joint | 0.891 / 0.528 | 0.893 / 0.531 | 0.891 / 0.532 | 0.891 / 0.531 |
+  | rare | 0.883 / 0.540 | 0.884 / 0.548 | 0.884 / 0.547 | 0.880 / 0.551 |
+
+  §5's calibration rule fails on households by size (0.836, below 0.85); no
+  class is more than 0.02 below C3. RMS z rises for rare (9.9 against 2.2)
+  and joint (2.8 against 1.2) with coverage unchanged: a few cells whose
+  draws barely vary, consistent with the draws clustering near the four
+  cold chains' `U`.
+* **Diagnosis (version 2)** on the 13 units, by `diagnose_step5.py
+  --replicates 0` (median relative bias over zones, mean z, 90% coverage):
+
+  | size | C3, cut MAP | C3, fixed covariance | C3, + size indicators | joint MCMC |
+  |---|---|---|---|---|
+  | 1 | +0.8% / −0.34 / 0.81 | +0.8% / −0.32 / 0.79 | +0.9% / −0.34 / 0.78 | +0.6% / −0.32 / 0.78 |
+  | 2 | +0.7% / −0.31 / 0.81 | +0.8% / −0.30 / 0.78 | +0.8% / −0.24 / 0.81 | +0.9% / −0.29 / 0.79 |
+  | 6 | −2.6% / +0.46 / 0.90 | −2.6% / +0.42 / 0.90 | −3.3% / +0.35 / 0.93 | −3.2% / +0.39 / 0.88 |
+  | 7+ | −3.4% / +0.44 / 0.83 | −2.8% / +0.40 / 0.84 | −3.0% / +0.36 / 0.84 | −2.6% / +0.39 / 0.83 |
+
+  The joint posterior's 7+ households are 2.6% short: **between**. The four
+  ways of drawing `U` agree within noise.
+* **The spread of `U`** (`diagnose_u_spread.py`): the Laplace approximation's
+  sd over the joint chains' sd, per coordinate, median 1.007 around the
+  fixed-covariance fit and 1.005 around `Û` (10%–90% 0.97–1.06; every unit's
+  median 0.998–1.026, the best-mixing units included). The joint posterior
+  mean of `U` is 0.10–0.13 sd from the fixed-covariance fit and 0.13–0.20 sd
+  from `Û` (§8).
+
+**Conclusions.**
+
+1. **The household-size lean is the model's.** Every way of drawing `U`,
+   the exact joint posterior included, gives the same households-by-size
+   calibration; the lean sits in the model's conditional of `C` given `U`
+   and `Y`, not in the Gaussian collapse (which distorts `Û`, §8, but not
+   the posterior of `C`). §5's branch applies: **review the model** (`κ`
+   first, through step 5's `--c-override` runs; then the basis and the
+   support).
+2. **Joint MCMC is not adopted:** calibration fails on households by size,
+   with no gain over C3, and `U` mixes slowly (better moves, e.g.
+   interweaving, would be needed; not pursued).
+3. **Stage 3** (recommended; decided with the model review): C3 with each
+   parameter draw's `U` drawn independently from the Laplace approximation
+   around the fixed-covariance fit. Its spread matches the joint chains',
+   its centre is the nearer of the two to the joint posterior's, and it has
+   C3's cost; its realized MAP transfers about 1% worse to B1 than the cut
+   MAP's (§1).
 

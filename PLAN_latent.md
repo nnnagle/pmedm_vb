@@ -16,6 +16,7 @@
 > | 7 | 2026-11-24 | step 5 made unconditional and redefined (`PLAN_latent_step5.md`, draft): the target is draws of the realized populations, which stage 2's Gaussian (real-valued, can go below zero) does not give, whatever step 4 finds. Piece C3 becomes an exact sampler for $C$ given the parameters, with the parameters drawn as in stage 2 (a hybrid); C4, full parameter MCMC, is deferred. Versions 1–6 had made step 5 conditional on rare groups failing, which conflated the posterior's accuracy for linear functionals with delivering the target |
 > | 8 | 2026-11-30 | step 5's regional run under-covered households by size (7+ households 6.6% low); its diagnostics traced the lean to the fit of $U$ through the Gaussian collapsed likelihood, whose scatter covariance depends on $p(U)$. Step 5b added (`PLAN_latent_step5b.md`): piece C4 narrowed to $U$, a joint MCMC of $(U, C)$ given the totals (HMC on $U \mid C$, step 5's sampler for $C \mid U, Y$), to tell an artifact of the collapse from a property of the model |
 > | 9 | 2026-12-01 | open items for step 6 collected in one section ("Open items for step 6"), with the compute projection for block-group runs and its levers (batched U updates, a GPU path, restricted supports); no change to the steps |
+> | 10 | 2026-12-01 | step 5b's regional run (`PLAN_latent_step5b.md` §9): the household-size lean is the model's, not the inference's; joint MCMC not adopted; the step 6 items updated (the lean, and the recommended stage 3) |
 >
 > "Derived here" marks derivations made for this project, not taken from
 > the literature.
@@ -150,8 +151,15 @@ chains on 16 threads), not measurements.
   tract's block groups together; the sampler's per-zone covariance backend
   gives way to the low-rank one, at a higher cost per move.
 * **The household-size lean** (step 5, step 5b): the posterior under-covers
-  households by size; its cause is open until step 5b's regional run and
-  step 5's `κ` sensitivity run report.
+  households by size (90% coverage 0.84 on replicate 0 of the 13 regions;
+  7+ households about 3% short, 1- and 2-person households slightly over).
+  Step 5b found it in the model's conditional of `C` given `U` and `Y`, not
+  in how `U` is estimated or sampled; under review, `κ` first (step 5's
+  `--c-override` runs), then the basis and the support.
+* **Stage 3** (recommended by step 5b, §9): C3 with each parameter draw's
+  `U` drawn from the Laplace approximation around the fixed-covariance fit
+  (its spread matches the exact joint posterior's; its centre is nearer than
+  the cut MAP's).
 
 **Sampler and compute**
 
