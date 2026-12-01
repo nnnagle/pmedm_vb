@@ -15,6 +15,7 @@
 > | 6 | 2026-11-24 | step 4d (free shares) failed only on zone totals; its review found the model's composition pulling the totals and a totals module from the unit-type cells and $N_A$ alone calibrated; step 4e added (`PLAN_latent_step4e.md`, draft): the cut form of the draft model version 5 (`MODEL_latent_v5_draft.md` §7) |
 > | 7 | 2026-11-24 | step 5 made unconditional and redefined (`PLAN_latent_step5.md`, draft): the target is draws of the realized populations, which stage 2's Gaussian (real-valued, can go below zero) does not give, whatever step 4 finds. Piece C3 becomes an exact sampler for $C$ given the parameters, with the parameters drawn as in stage 2 (a hybrid); C4, full parameter MCMC, is deferred. Versions 1–6 had made step 5 conditional on rare groups failing, which conflated the posterior's accuracy for linear functionals with delivering the target |
 > | 8 | 2026-11-30 | step 5's regional run under-covered households by size (7+ households 6.6% low); its diagnostics traced the lean to the fit of $U$ through the Gaussian collapsed likelihood, whose scatter covariance depends on $p(U)$. Step 5b added (`PLAN_latent_step5b.md`): piece C4 narrowed to $U$, a joint MCMC of $(U, C)$ given the totals (HMC on $U \mid C$, step 5's sampler for $C \mid U, Y$), to tell an artifact of the collapse from a property of the model |
+> | 9 | 2026-12-01 | open items for step 6 collected in one section ("Open items for step 6"), with the compute projection for block-group runs and its levers (batched U updates, a GPU path, restricted supports); no change to the steps |
 >
 > "Derived here" marks derivations made for this project, not taken from
 > the literature.
@@ -131,6 +132,66 @@ stop the work before the expensive pieces are built.
    residents mostly are not in the PUMS. Comparisons with today's PMEDM
    stay fair (same advantage), but absolute accuracy and coverage are
    flattering. Hence the leave-zone-out default above.
+
+## Open items for step 6
+
+The real application at block-group scale, statewide. Collected from steps
+4e, 5 and 5b; none is decided yet. "Projected" marks estimates derived here
+from the step 5b pilot's timings (knoxville_core: 0.63 s per joint sweep, 4
+chains on 16 threads), not measurements.
+
+**Model and data**
+
+* **Group-quarters by tract:** block-group unit totals when group quarters
+  are published only by tract (the totals module, step 4e).
+* **Small or empty block groups** in the Gaussian totals module (non-positive
+  or very uncertain totals).
+* **Tract rows couple block groups:** tables published by tract tie a
+  tract's block groups together; the sampler's per-zone covariance backend
+  gives way to the low-rank one, at a higher cost per move.
+* **The household-size lean** (step 5, step 5b): the posterior under-covers
+  households by size; its cause is open until step 5b's regional run and
+  step 5's `κ` sensitivity run report.
+
+**Sampler and compute**
+
+* **Lumpiness:** a block group of about 600 households occupies at most
+  about 600 of the 155,047 records; the counts' state should be sparse, and
+  the moves' efficiency at that sparsity is unmeasured.
+* **Memory:** the kernel proposal (e) keeps tables of about 74 MB per
+  (zone, chain) slot: about 130 GB per PUMA at 70 block groups and a draw
+  batch of 25. Drop proposal (e) (the third pilot found its kernel route of
+  little value) or share its tables across a PUMA's block groups.
+* **The `U` update dominates** (projected): each block group's HMC update
+  touches every atom, about 0.125 thread-s per slot and sweep, against about
+  0.5 thread-s for a whole PUMA's `C` moves per chain. At about 70 block
+  groups per PUMA and phase 3's schedule (about 21,500 chain-sweeps), about
+  3.5 node-hours per PUMA and about 200 node-hours for Tennessee (about 55
+  PUMAs, to verify), before any loss of mixing.
+  - **Batch the `U` update** as matrix products: for a PUMA's slots
+    together, the logits `log base + G U'` and the feature means `G'p` are
+    two dense products per leapfrog step (the slots share the atoms and
+    `G`); a tuned BLAS runs these far faster than today's per-slot numba
+    loop (about 1 Gflop/s per thread). Projected: about 20–30 times faster
+    on CPU, `U` then cheaper than `C`; about 0.3–0.4 node-hours per PUMA.
+    The step 5b gate checks it unchanged.
+  - **A GPU path** for the batched `U` update, in double precision (single
+    precision would shift the target): projected a further 1.5–2 times end
+    to end, since the `C` moves stay on the CPU (sequential, branchy); the
+    transfers per sweep (occupied records out, concentrations `κ s p` back,
+    about 2 GB) are tenths of a second at most. Only if a block-group pilot
+    shows `U` still dominating, and GPU nodes are available (the campus
+    partition has none).
+  - **Restricted supports:** keeping for each PUMA only the atoms of
+    non-negligible base weight (with `γ = 0.5` per adjacency step) shrinks
+    `M`, and the `U` update's cost with it, on either platform; the weight
+    left out needs checking.
+* **Mixing at block-group scale** is the main unknown: about 2,200 `U`
+  coordinates per PUMA (against 128–192 in the regional run), much sparser
+  `C`, tract coupling. A block-group pilot measures it before any schedule
+  is set.
+* **Set-up:** the realized MAP's dense Hessian (C1's GPU path) and the MAP
+  of `U` with about 2,200 coordinates per PUMA.
 
 ## Smaller notes
 
