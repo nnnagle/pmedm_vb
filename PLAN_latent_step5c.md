@@ -9,7 +9,7 @@
 > | 1 | 2026-12-02 | approved; every item of §7 as drafted |
 > | 2 | 2026-12-02 | the build found version 1's replicate variance about 5–16× the sampling variance (PUMS factors shared by a record's sampled copies); replicate factors now generated for the sample by successive difference replication, on S-calR's own systematic 1-in-8 sample (§2); a Monte Carlo variance check added (§4); compute updated from the build's benchmark (§6) |
 > | 3 | 2026-12-02 | checked against the ACS's documentation (ch. 12, 2022): the factor formula, order 80, 4/80 and the systematic design confirmed; the Hadamard matrix's first row (all ones) no longer used, rows paired as in the chapter's example (§2) |
-> | 4 (draft) | 2026-12-02 | §8: the results on replicate 0 (stage 2 and C3 fail on fitted and rare cells, too narrow and unbiased; C3 does not mix) and a test of the covariance's rank: stage 2 on S-calR with the replicate covariance shrunk toward its diagonal |
+> | 4 | 2026-12-02 | approved;  §8: the results on replicate 0 (stage 2 and C3 fail on fitted and rare cells, too narrow and unbiased; C3 does not mix) and a test of the covariance's rank: stage 2 on S-calR with the replicate covariance shrunk toward its diagonal |
 >
 > "Derived here" marks derivations made for this project, not taken from
 > the literature. "From memory" marks a literature claim not yet checked
@@ -270,9 +270,16 @@ accepts the new arms. Checks: `λ = 0` byte-identical to `FScut_r`;
 **Compute:** two stage 2 runs, about 3.4 CPU-hours each (one job each);
 the direct check is seconds per unit.
 
-**To approve:**
+**Resolved at approval** (version 4, 2026-12-02): all as drafted.
 
 1. The hypothesis as the next question, ahead of households by size.
 2. The two arms (`λ = 0.5`, `λ = 1`) and the direct check.
 3. The totals module unchanged.
 4. The decision rules above.
+
+**Build check on fake data** (5 zones, 19 fitted cells, so `dim` = 95 and
+the factor's rank 77; mean weight about 90): the direct check averaged
+over 30 draws is 6.3 at `λ = 0`, 1.01 at `λ = 0.5`, 0.91 at `λ = 1` and 198
+for `ω²` alone. Even with `dim` barely above the rank, the unshrunk
+covariance understates the error's spread outside `L`'s span. `λ = 0`
+reproduces `FScut_r`'s covariance exactly; every `λ` keeps the diagonal.

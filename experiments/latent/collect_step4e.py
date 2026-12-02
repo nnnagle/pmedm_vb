@@ -33,8 +33,9 @@ def main() -> None:
     parser.add_argument("--root", required=True, type=Path, help="step 4e output root")
     parser.add_argument("--step4d", required=True, type=Path, help="step 4d output root")
     parser.add_argument("--step4c", required=True, type=Path, help="step 4c output root")
-    parser.add_argument("--arm", default="FScut", choices=("FScut", "FScut_r"),
-                        help="the primary arm under --root (FScut_r: step 5c's S-calR)")
+    parser.add_argument("--arm", default="FScut",
+                        help="the primary arm under --root: FScut, FScut_r (step 5c's S-calR) or "
+                             "FScut_r_s<λ> (S-calR, shrunk covariance; step 5c §8)")
     parser.add_argument("--compare-fscut", type=Path, default=None,
                         help="a step 4e root whose FScut units (S) are pooled beside --arm")
     parser.add_argument("--replicates", type=int, default=10,
@@ -43,6 +44,8 @@ def main() -> None:
                         help="pool the other arms on the primary arm's (region, replicate) "
                              "units only (collect_step5.match_groups)")
     args = parser.parse_args()
+    if not (args.arm == "FScut" or args.arm == "FScut_r" or args.arm.startswith("FScut_r_s")):
+        parser.error("--arm must be FScut, FScut_r or FScut_r_s<λ>")
     others, n_expected = step4c_groups(args.step4c)
     n_expected = n_expected // 10 * args.replicates
     groups = {args.arm: sorted(args.root.glob(f"{args.arm}/*/r*")),
@@ -59,6 +62,34 @@ def main() -> None:
            f"Step 4e: the cut form of model version 5 (draft) on simulation {simulation}",
            "calibrated: model version 5 in its cut form, with step 4c's (tau, c), is the "
            "posterior; merge the draft into MODEL_latent.qmd and go to step 6", "step 4e")
+    direct_check_summary(groups[args.arm], args.root)
+
+
+def direct_check_summary(dirs: list, root: Path) -> None:
+    """Step 5c §8's direct check (``e'Σ_λ⁻¹e / dim`` per unit, from each unit's
+    ``done.json``), printed and appended to ``<root>/summary.txt``; nothing
+    for arms that do not record it."""
+    import json
+
+    import pandas as pd
+
+    rows = []
+    for d in dirs:
+        info = json.loads((Path(d) / "done.json").read_text())
+        if "direct_check" in info:
+            rows.append({"region": info.get("region"), "replicate": info.get("replicate"),
+                         **info["direct_check"]})
+    if not rows:
+        return
+    x = pd.DataFrame(rows)
+    cols = [c for c in x.columns if c.startswith("lambda_") or c == "omega_only"]
+    text = ["", "Direct check (step 5c section 8): e' Sigma^-1 e / dim, the survey error of the "
+            "fitted cells under each covariance (about 1 if it describes the error)",
+            x.round(3).to_string(index=False),
+            "   median over units: " + ", ".join(f"{c} {x[c].median():.3f}" for c in cols)]
+    print("\n".join(text))
+    with open(root / "summary.txt", "a") as fh:
+        fh.write("\n".join(text) + "\n")
 
 
 if __name__ == "__main__":

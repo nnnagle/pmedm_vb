@@ -584,17 +584,29 @@ def draw_calibrated_replicates(problem_all: RegionProblem, truth: TruthDraw,
 class ReplicateSigma:
     """``Σ̂ + ω² I`` in the engine's form for S-calR: ``d`` = the zero-cell
     floor plus ``ω²``, the factor ``b = L`` (stacked rows × 80, rank at most
-    80; :func:`draw_calibrated_replicates`), untapered."""
+    80; :func:`draw_calibrated_replicates`), untapered.
+
+    ``shrink`` = ``λ`` (step 5c §8): ``Σ̂_λ = (1 - λ) LL' + λ diag(v)``,
+    ``v = diag(LL')`` the replicate variances, so ``d`` gains ``λ v`` and
+    ``b = √(1 - λ) L``; every row's variance is unchanged. ``λ = 0`` is the
+    replicate covariance itself; ``λ = 1`` its diagonal (``b`` then zero)."""
 
     is_tapered = False
     groups = None
 
-    def __init__(self, L: np.ndarray, floor_stacked: np.ndarray, prior_var: float):
+    def __init__(self, L: np.ndarray, floor_stacked: np.ndarray, prior_var: float,
+                 shrink: float = 0.0):
+        if not 0.0 <= shrink <= 1.0:
+            raise ValueError("shrink must be in [0, 1]")
         self.prior_var = float(prior_var)
+        self.shrink = float(shrink)
         self.d = np.asarray(floor_stacked, float) + self.prior_var
         self.b = np.ascontiguousarray(L, dtype=float)
         if self.b.ndim != 2 or self.b.shape[0] != self.d.size:
             raise ValueError("L must have one row per stacked row")
+        if self.shrink > 0.0:
+            self.d = self.d + self.shrink * np.square(self.b).sum(axis=1)
+            self.b = np.ascontiguousarray(np.sqrt(1.0 - self.shrink) * self.b)
         self.rank = int(self.b.shape[1])
 
     def diagonal(self) -> np.ndarray:

@@ -214,7 +214,8 @@ class Replicate:
             blocks = [B[:sizes[0], :sizes[0]] for B in draw.blocks]
             self.sigma = BlockSigma(blocks, draw.floor[:, :sizes[0]], self.Z, omega2)
         elif sim == "Scal_r":
-            self.sigma = ReplicateSigma(draw.factor, draw.floor[:, :sizes[0]].T.ravel(), omega2)
+            self.sigma = ReplicateSigma(draw.factor, draw.floor[:, :sizes[0]].T.ravel(), omega2,
+                                        shrink=getattr(args, "sigma_shrink", 0.0))
         else:
             self.sigma = FullSigma(draw.full, draw.floor[:, :sizes[0]].T.ravel(), omega2)
         self.sigma_dense = self.sigma.to_dense()

@@ -36,7 +36,11 @@ units are skipped. Runs offline (``PMEDM_VB_OFFLINE=1`` unless set).
 same arm on S-calR (step 4c's ``Replicate("Scal_r")``: S's seeds and S's
 chosen pair, the calibrated sample, the replicate-weight covariance of rank
 at most 80) as the arm ``FScut_r`` (``<out>/FScut_r/<region>/r<k>/``; use its
-own ``--out``). The totals module takes the covariance of the direct totals
+own ``--out``). ``--sigma-shrink λ`` (step 5c §8) shrinks S-calR's replicate
+covariance toward its diagonal, ``(1 - λ) LL' + λ diag(v)``
+(:class:`~pmedm_vb.latent.calibration.ReplicateSigma`), as the arm
+``FScut_r_s<λ>``; every unit's ``done.json`` records the direct check
+``e'Σ⁻¹e / dim`` (:func:`direct_check`). The totals module takes the covariance of the direct totals
 from the replicate factor (:func:`direct_unit_totals`); calibrated totals
 already sum to ``N_A``, and :func:`~pmedm_vb.latent.free_shares.cut_totals`'s
 guard passes them unchanged. Collected with
@@ -96,6 +100,31 @@ def direct_unit_totals(rep) -> tuple[np.ndarray, np.ndarray]:
                      "or S-calR's replicate factor")
 
 
+#: Shrinkages at which the direct check is reported (step 5c §8).
+CHECK_SHRINKS = (0.0, 0.5, 1.0)
+
+
+def direct_check(rep) -> dict:
+    """Step 5c §8's direct check: with the survey error of the fitted cells
+    ``e = Y - T'C`` (stacked: cell-major, zone fastest; ``C`` the realized
+    population), ``e'Σ_λ⁻¹e / dim`` for S-calR's covariance shrunk by each
+    ``λ`` in :data:`CHECK_SHRINKS` (``ω²`` and the floor included), and for
+    ``ω² I`` plus the floor alone. About 1 if ``Σ_λ`` describes the error."""
+    from pmedm_vb.latent.calibration import ReplicateSigma
+
+    nA = len(rep.pA.cells)
+    e = (rep.draw.Y[:, :nA] - rep.true_pop.Y[:, :nA]).T.ravel()
+    sig = rep.sigma
+    L = rep.draw.factor
+    floor = rep.draw.floor[:, :nA].T.ravel()
+    out = {"dim": int(e.size)}
+    for lam in CHECK_SHRINKS:
+        S = ReplicateSigma(L, floor, sig.prior_var, shrink=lam).to_dense()
+        out[f"lambda_{lam:g}"] = float(e @ np.linalg.solve(S, e)) / e.size
+    out["omega_only"] = float(np.sum(e * e / (floor + sig.prior_var))) / e.size
+    return out
+
+
 def totals_record(x: np.ndarray, Sx: np.ndarray, N_A: float) -> dict:
     """What the totals module saw (step 5c): the direct totals' sum against
     ``N_A``, ``1'Sx 1`` against ``trace Sx`` and whether
@@ -107,11 +136,19 @@ def totals_record(x: np.ndarray, Sx: np.ndarray, N_A: float) -> dict:
             "guard": bool(V <= CUT_TOTALS_REL_TOL * max(tr, 1e-300))}
 
 
+def arm_name(args) -> str:
+    """The arm: step 4e's ``FScut`` (S), ``FScut_r`` (S-calR), or
+    ``FScut_r_s<λ>`` (S-calR, shrunk covariance; step 5c §8)."""
+    sim = getattr(args, "simulation", "S")
+    lam = getattr(args, "sigma_shrink", 0.0)
+    return ARMS[sim] + (f"_s{lam:g}" if lam else "")
+
+
 def fit_unit(unit: tuple) -> str:
     region_id, c, m, k = unit
     s, args = _SHARED, _SHARED["args"]
     sim = getattr(args, "simulation", "S")
-    arm = ARMS[sim]
+    arm = arm_name(args)
     out = args.out / arm / region_id / f"r{k}"
     if (out / "done.json").exists():
         return f"{region_id} r{k}: done"
@@ -184,6 +221,8 @@ def fit_unit(unit: tuple) -> str:
     if sim != "S":      # S-calR: the draw's raking diagnostics and the totals module's case
         info["calibration"] = rep.draw.info
         info["totals_module"] = totals_record(x, Sx, rep.N_A)
+        info["sigma_shrink"] = float(getattr(args, "sigma_shrink", 0.0))
+        info["direct_check"] = direct_check(rep)
     write_text(out / "done.json", json.dumps(info, default=float))
     logger.info("%s %s r%d: B1 log density %.1f, totals rel. RMS module %.4f, %.0fs",
                 arm, region_id, k, b1_logdens, info["totals_rel_rms"]["map"], info["seconds"])
@@ -195,14 +234,22 @@ def main() -> None:
     s4d.common_arguments(parser)
     parser.add_argument("--simulation", default="S", choices=list(ARMS),
                         help="S (step 4e) or Scal_r (step 5c's S-calR; arm FScut_r)")
+    parser.add_argument("--sigma-shrink", type=float, default=0.0,
+                        help="Scal_r only: shrink the replicate covariance toward its diagonal, "
+                             "(1 - λ) LL' + λ diag(v), λ in [0, 1] (step 5c §8; arm FScut_r_s<λ>)")
     args = parser.parse_args()
-    arm = ARMS[args.simulation]
+    if args.sigma_shrink and args.simulation != "Scal_r":
+        parser.error("--sigma-shrink applies to --simulation Scal_r only")
+    if not 0.0 <= args.sigma_shrink <= 1.0:
+        parser.error("--sigma-shrink must be in [0, 1]")
+    arm = arm_name(args)
     totals = ("unit_type cells + N_A, Gaussian conditioning, zones independent"
               if args.simulation == "S" else
               "unit_type cells + N_A, Gaussian conditioning, covariance from the replicate "
               "factor; guard: sum already N_A -> x unchanged, covariance projected")
     regions, chosen, choice = s4d.setup(args, {
-        "arm": arm, "simulation": args.simulation, "cut_tag": CUT_TAG,
+        "arm": arm, "simulation": args.simulation, "sigma_shrink": args.sigma_shrink,
+        "cut_tag": CUT_TAG,
         "map_starts": ["zero_gn", "zero_m10"], "totals_module": totals})
     units = s4d.units_at_s_pairs(regions, chosen, choice, args.replicates)
     logger.info("%s: %d units at S's chosen pairs (simulation %s)", arm, len(units),
