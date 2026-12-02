@@ -55,9 +55,13 @@ realized population:
 4. **Tables:** every cell from the calibrated full-sample weights (`Y`) and
    from each replicate (`Y_r`).
 5. **Covariance:** the ACS's successive-difference formula,
-   `Σ̂ = (4/80) Σ_r (Y_r − Y)(Y_r − Y)'` (from memory, the ACS's published
-   variance formula; to check against the ACS design and methodology
-   documentation before building), held as the factor
+   `Σ̂ = (4/80) Σ_r (Y_r − Y)(Y_r − Y)'`, the ACS's variance from its 80
+   replicate weights, whose diagonal is the published formula (4/80 times
+   the sum of squared differences between the replicate and full-sample
+   estimates; Census Bureau, [ACS PUMS handbook 2021, ch. 5](https://census.gov/content/dam/Census/library/publications/2021/acs/acs_pums_handbook_2021_ch05.pdf);
+   [ACS variance replicate tables documentation, 2010–2014](https://august.csscr.washington.edu/~data/ACS/5-Year/2010-2014/2014ACS-VR/document/2010_2014%205-year%20%20ACS%20Variance%20Replicate%20Tables%20Documentation.pdf);
+   the off-diagonal from the same replicates, derived here), held as the
+   factor
    `L = √(4/80) [Y_1 − Y, …, Y_80 − Y]` (stacked cells × zones, rank at most
    80), plus `d` = the zero-cell floor (as S) and `ω²` (as every simulation).
    The fitted cells' `Σ̂` couples zones; the held-out cells' variances, as
@@ -140,8 +144,8 @@ here, not measured): 40–70 minutes per unit, about 10–15 node-hours for the
 
 1. S-calR as defined in §2, with replicate factors carried from the PUMS
    (a simulation device).
-2. The ACS variance formula (4/80) checked against its documentation before
-   building.
+2. The ACS variance formula (4/80), checked against the Census Bureau's
+   documentation (§2), applied to covariances.
 3. Scope: replicate 0 of the 13 regions first, stage 2 and C3.
 4. The decision rules in §5, and S-calR replacing step 4c's S-cal as the
    reference in `PLAN_latent.md` if it passes.
