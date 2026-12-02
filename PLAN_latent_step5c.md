@@ -8,6 +8,7 @@
 > |---|---|---|
 > | 1 | 2026-12-02 | approved; every item of §7 as drafted |
 > | 2 | 2026-12-02 | the build found version 1's replicate variance about 5–16× the sampling variance (PUMS factors shared by a record's sampled copies); replicate factors now generated for the sample by successive difference replication, on S-calR's own systematic 1-in-8 sample (§2); a Monte Carlo variance check added (§4); compute updated from the build's benchmark (§6) |
+> | 3 | 2026-12-02 | checked against the ACS's documentation (ch. 12, 2022): the factor formula, order 80, 4/80 and the systematic design confirmed; the Hadamard matrix's first row (all ones) no longer used, rows paired as in the chapter's example (§2) |
 >
 > "Derived here" marks derivations made for this project, not taken from
 > the literature. "From memory" marks a literature claim not yet checked
@@ -44,9 +45,11 @@ realized population:
    S's seeds: the population's units (households and group-quarters persons)
    sorted by zone, then at random within the zone, and every 8th unit taken
    from a random start. It is S-calR's own sample, not S's Bernoulli sample:
-   successive difference replication is designed for systematic samples
-   (search excerpts of the ACS Design and Methodology report, ch. 12, and
-   Ash 2014; the original, Fay & Train 1995, from memory), and on a
+   successive difference replication "was designed to be used with
+   systematic samples for which the sort order of the sample is
+   informative" ([ACS and PRCS Design and Methodology, version 3.0, 2022,
+   ch. 12](https://www2.census.gov/programs-surveys/acs/methodology/design_and_methodology/2022/acs_design_methodology_ch12_2022.pdf),
+   §12.2, citing Wolter 1984, Fay & Train 1995 and Judkins 1990), and on a
    Bernoulli sample it misses the random number sampled per zone (on fake
    data, zone totals' standard deviation about 30 from the replicates
    against about 770 by Monte Carlo; version 2).
@@ -55,16 +58,20 @@ realized population:
    persons, persons by sex × broad age (`calibration_variables`, `rake`).
 3. **Replicate weights:** successive difference replication generated for
    the sample, in its sort order: the sampled unit in position `k` gets, in
-   replicate `r`, `f_kr = 1 + 2^(-3/2) (H[k mod 80, r] − H[(k+1) mod 80, r])`,
-   `H` a Hadamard matrix of order 80 (Paley's construction from the prime
-   79), so `f_kr` is about 0.29, 1 or 1.71 (the ACS's documented values,
-   about 0.3, 1.0 and 1.7; ch. 12, search excerpts; the exact formula from
-   memory). A record's replicate base weight is `(1/π) Σ` of its sampled
-   units' factors; each replicate is raked to the same controls. With
-   orthogonal rows, `(4/80) Σ_r (Σ_k (f_kr − 1) z_k)²` equals the successive
-   difference estimator `Σ_k z_k² − Σ_k z_k z_{k+1}` (derived here; checked
-   numerically); the rows cycle every 80 units. The ACS's row-assignment
-   details are not reproduced. Version 1 carried each record's PUMS factors
+   replicate `r`, `f_kr = 1 + 2^(-1.5) a_{R1(k),r} − 2^(-1.5) a_{R2(k),r}`,
+   the ACS's formula (ch. 12, §12.2), with `a` a Hadamard matrix of order
+   80 (Paley's construction from the prime 79) whose first row (all ones)
+   is not used, as in the ACS; `f_kr` is about 0.29, 1 or 1.71 (the
+   chapter's "approximately 0.3, 1.0, 1.7"). Rows are paired consecutively,
+   `R1(k) = 2 + (k mod 79)`, `R2(k) = 2 + ((k+1) mod 79)` (rows numbered
+   from 1), as in the chapter's worked example (Table 12-1); the ACS's own
+   repeating sequence of 780 row pairs (Navarro 2001a) is not reproduced.
+   A record's replicate base weight is `(1/π) Σ` of its sampled units'
+   factors; each replicate is raked to the same controls (the ACS reruns
+   its weighting, population controls included, per replicate; ch. 12).
+   With orthogonal rows, `(4/80) Σ_r (Σ_k (f_kr − 1) z_k)²` equals the
+   successive difference estimator `Σ_k z_k² − Σ_k z_k z_{k+1}` (derived
+   here; checked numerically); the pairs cycle every 79 units. Version 1 carried each record's PUMS factors
    onto its sampled copies, which share them, so the replicate variance was
    about 5× (mean weight 21) to 16× (mean weight 90) the sampling variance.
 4. **Tables:** every cell from the calibrated full-sample weights (`Y`) and
@@ -73,7 +80,7 @@ realized population:
    `Σ̂ = (4/80) Σ_r (Y_r − Y)(Y_r − Y)'`, the ACS's variance from its 80
    replicate weights, whose diagonal is the published formula (4/80 times
    the sum of squared differences between the replicate and full-sample
-   estimates; Census Bureau, [ACS PUMS handbook 2021, ch. 5](https://census.gov/content/dam/Census/library/publications/2021/acs/acs_pums_handbook_2021_ch05.pdf);
+   estimates; 4/R with R = 80 for SDR, ch. 12 above; Census Bureau, [ACS PUMS handbook 2021, ch. 5](https://census.gov/content/dam/Census/library/publications/2021/acs/acs_pums_handbook_2021_ch05.pdf);
    [ACS variance replicate tables documentation, 2010–2014](https://august.csscr.washington.edu/~data/ACS/5-Year/2010-2014/2014ACS-VR/document/2010_2014%205-year%20%20ACS%20Variance%20Replicate%20Tables%20Documentation.pdf);
    the off-diagonal from the same replicates, derived here), held as the
    factor
@@ -183,3 +190,6 @@ All approved as drafted.
 Version 2 (approved 2026-12-02): replicate factors generated for the sample
 by successive difference replication (option 1 of the build's report), on
 S-calR's own systematic sample.
+
+Version 3 (approved 2026-12-02): the Hadamard matrix's first row unused and
+rows paired as in the ACS chapter's example, after checking §2 against it.

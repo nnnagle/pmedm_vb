@@ -450,17 +450,21 @@ class FullSigma:
 # (calibration_variables, rake). Replicate weights by successive difference
 # replication (SDR) in the same sort order: the sampled unit in position k
 # (among the sampled units) gets, in replicate r,
-#     f_kr = 1 + 2^(-3/2) (H[k mod 80, r] - H[(k+1) mod 80, r])
-# from H, a Hadamard matrix of order 80 (Paley's construction, q = 79), so
-# f_kr is 1 - 1/√2, 1 or 1 + 1/√2 (the ACS's documented values, about 0.3,
-# 1.0 and 1.7). Successive units share one row, which makes
-# (4/80) Σ_r (Σ_k (f_kr - 1) z_k)^2 the successive difference estimator
-# Σ_k z_k^2 - Σ_k z_k z_{k+1} (derived here, H's rows orthogonal; the rows
-# cycle every 80 units). A record's replicate base weight is (1/π) Σ over
-# its copies of f_kr; each replicate is raked to the same controls. The
-# construction is the published SDR (Fay & Train 1995, the ACS's method:
-# ACS Design and Methodology, ch. 12); the ACS's row-assignment details
-# are not reproduced. Tables Y (full sample) and Y_r (each replicate) over
+#     f_kr = 1 + 2^(-3/2) H[R1(k), r] - 2^(-3/2) H[R2(k), r],
+#     R1(k) = 1 + (k mod 79), R2(k) = 1 + ((k+1) mod 79)
+# from H, a Hadamard matrix of order 80 (Paley's construction, q = 79) whose
+# first row (all ones) is not used, so f_kr is 1 - 1/√2, 1 or 1 + 1/√2
+# (about 0.3, 1.0 and 1.7). The factor formula, the unused first row, the
+# order 80 and the multiplier 4/80 are the ACS's (ACS and PRCS Design and
+# Methodology, version 3.0, 2022, ch. 12, citing Fay & Train 1995); the
+# consecutive pairs (2,3), (3,4), ..., (80,2), ... follow that chapter's
+# worked example (Table 12-1); the ACS's own repeating sequence of 780 row
+# pairs (Navarro 2001a) is not reproduced. Successive units share one row,
+# which makes (4/80) Σ_r (Σ_k (f_kr - 1) z_k)^2 the successive difference
+# estimator Σ_k z_k^2 - Σ_k z_k z_{k+1} (derived here, H's rows orthogonal;
+# the pairs cycle every 79 units). A record's replicate base weight is
+# (1/π) Σ over its copies of f_kr; each replicate is raked to the same
+# controls (the ACS reruns its weighting per replicate, ch. 12). Tables Y (full sample) and Y_r (each replicate) over
 # every cell; covariance the ACS formula Σ̂ = (4/80) Σ_r (Y_r - Y)(Y_r - Y)'
 # (its diagonal the published variance formula), held for the fitted cells
 # as the factor L = √(4/80) [Y_1 - Y, ..., Y_80 - Y] (stacked: cell-major,
@@ -498,10 +502,14 @@ def hadamard_paley(q: int = SDR_REPLICATES - 1) -> np.ndarray:
 
 def sdr_factors(position: np.ndarray, H: np.ndarray) -> np.ndarray:
     """SDR replicate factors (notes above) of the units in sort positions
-    ``position``: ``1 + 2^(-3/2) (H[k mod R] - H[(k+1) mod R])``, (units × R)."""
+    ``position``: ``1 + 2^(-3/2) (H[R1(k)] - H[R2(k)])`` with ``R1(k) = 1 +
+    (k mod (R-1))``, ``R2(k) = 1 + ((k+1) mod (R-1))``, H's first row (all
+    ones) unused; (units × R)."""
     R = H.shape[0]
+    if not np.all(H[0] == 1):
+        raise ValueError("the Hadamard matrix's first row must be all ones")
     k = np.asarray(position, dtype=np.int64)
-    return 1.0 + 2.0 ** -1.5 * (H[k % R] - H[(k + 1) % R])
+    return 1.0 + 2.0 ** -1.5 * (H[1 + k % (R - 1)] - H[1 + (k + 1) % (R - 1)])
 
 
 def draw_calibrated_replicates(problem_all: RegionProblem, truth: TruthDraw,
