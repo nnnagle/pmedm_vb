@@ -1,13 +1,12 @@
-# Plan, step 5c: a calibrated simulation with replicate-weight covariance (draft)
+# Plan, step 5c: a calibrated simulation with replicate-weight covariance
 
-> **Status: draft, for review.** Step 5c of `PLAN_latent.md` (to be added at
-> approval), for model version 5 in its cut form (`MODEL_latent.qmd`
+> **Status: fixed.** Step 5c of `PLAN_latent.md` (version 12), for model version 5 in its cut form (`MODEL_latent.qmd`
 > version 5), with C3 as stage 3 (`PLAN_latent_step5.md`). Once approved,
 > change it only when the plan itself changes, and record each change below.
 >
 > | version | date | change |
 > |---|---|---|
-> | 1 | 2026-12-02 | draft |
+> | 1 | 2026-12-02 | approved; every item of §7 as drafted |
 >
 > "Derived here" marks derivations made for this project, not taken from
 > the literature. "From memory" marks a literature claim not yet checked
@@ -140,7 +139,10 @@ work; the 4 cold chains update their zones in turn, so that phase uses 4 of
 here, not measured): 40–70 minutes per unit, about 10–15 node-hours for the
 13 units, 90 for all 130.
 
-## 7. To resolve at approval
+## 7. Resolved at approval
+
+All approved as drafted.
+
 
 1. S-calR as defined in §2, with replicate factors carried from the PUMS
    (a simulation device).

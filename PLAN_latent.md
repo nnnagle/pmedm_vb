@@ -18,6 +18,7 @@
 > | 9 | 2026-12-01 | open items for step 6 collected in one section ("Open items for step 6"), with the compute projection for block-group runs and its levers (batched U updates, a GPU path, restricted supports); no change to the steps |
 > | 10 | 2026-12-01 | step 5b's regional run (`PLAN_latent_step5b.md` §9): the household-size lean is the model's, not the inference's; joint MCMC not adopted; the step 6 items updated (the lean, and the recommended stage 3) |
 > | 11 | 2026-12-02 | S-cal (calibrated weights) made a reference simulation beside S from here on; the household-size lean recorded as a known, modest limitation (`PLAN_latent_step5b.md` §10); the step 6 items updated (running the C3 sampler on S-cal) |
+> | 12 | 2026-12-02 | step 5c added (`PLAN_latent_step5c.md`): S-calR, the calibrated simulation with a covariance from 80 replicate weights (rank 80, as the ACS's), for stage 2 and C3 on the sampler's low-rank backend; it replaces step 4c's S-cal as the reference if it passes |
 >
 > "Derived here" marks derivations made for this project, not taken from
 > the literature.
@@ -94,6 +95,7 @@ stop the work before the expensive pieces are built.
 | 4e | as 4d, the cut form | whether totals from the unit-type cells and $N_A$ alone, with the composition fitted given them, calibrate every class | yes, as step 4 |
 | 5 | C3 | draws of the realized populations: an exact sampler for $C$ given the parameters, checked against stage 2 and calibrated on the regional run | yes |
 | 5b | C4 (for $U$), C3 | whether the household-size lean is an artifact of the Gaussian collapse or the model's; if calibrated, the inference for step 6 | yes |
+| 5c | C2, C3 on simulation S-calR | whether stage 2 and C3 are calibrated, households by size included, under calibrated weights with a replicate-weight covariance | yes |
 | 6 | D3 | the real application, reporting draws of $C$ (step 5) | yes |
 
 ## Adopted defaults
