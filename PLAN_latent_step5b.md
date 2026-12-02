@@ -355,7 +355,7 @@ MAP, unless noted; median relative bias of the posterior mean / mean z /
   |---|---|---|---|
   | S (Bernoulli sample, `Σ̂` from it) | −5.0% / +0.59 / 0.81 | −0.43 to +0.40 | 0.13 (0.136 / 0.084) |
   | G (Gaussian `Y`, `Σ` fixed) | −5.5% / +0.53 / 0.76 | −0.49 to +0.48 | 0.06 (0.162 / 0.138) |
-  | S-cal (S's sample, weights raked by zone to households, group-quarters persons, persons by sex × broad age) | −1.9% / +0.23 / 0.87 | −0.13 to +0.10 | 0.05 (0.119 / 0.096) |
+  | S-cal (S's sample, weights raked to region-level controls: households, group-quarters persons, persons by sex × broad age) | −1.9% / +0.23 / 0.87 | −0.13 to +0.10 | 0.05 (0.119 / 0.096) |
 
   The estimated covariance is not the cause of the household-size lean (G,
   with `Σ` fixed, leans as much as S), though it accounts for part of the

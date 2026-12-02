@@ -106,9 +106,10 @@ stop the work before the expensive pieces are built.
   test** (and available for MAP scoring): when fitting a zone, its own
   records are dropped from the support.
 * **Simulations: S and S-cal** (version 11). Every validation from here on
-  runs on S-cal (S's Bernoulli sample with weights raked by zone to
-  households, group-quarters persons and persons by sex × broad age; step
-  4c) beside S. Real ACS estimates come from calibrated weights, so S-cal is
+  runs on S-cal (S's Bernoulli sample with weights raked to region-level
+  controls: households, group-quarters persons and persons by sex × broad
+  age; step 4c) beside S; step 5c (draft) proposes its replicate-weight form,
+  S-calR. Real ACS estimates come from calibrated weights, so S-cal is
   the closer of the two to real data; S stays for comparison with steps 4–5.
   Results are reported for both, and a decision rule names which it is
   judged on.

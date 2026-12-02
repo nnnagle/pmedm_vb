@@ -1,0 +1,148 @@
+# Plan, step 5c: a calibrated simulation with replicate-weight covariance (draft)
+
+> **Status: draft, for review.** Step 5c of `PLAN_latent.md` (to be added at
+> approval), for model version 5 in its cut form (`MODEL_latent.qmd`
+> version 5), with C3 as stage 3 (`PLAN_latent_step5.md`). Once approved,
+> change it only when the plan itself changes, and record each change below.
+>
+> | version | date | change |
+> |---|---|---|
+> | 1 | 2026-12-02 | draft |
+>
+> "Derived here" marks derivations made for this project, not taken from
+> the literature. "From memory" marks a literature claim not yet checked
+> against its source.
+
+## 1. Why
+
+`PLAN_latent.md` version 11 makes a calibrated simulation a reference beside
+S, because real ACS estimates come from calibrated weights, and step 5b's
+model review (`PLAN_latent_step5b.md` §10) found the household-size lean
+mostly gone under step 4c's S-cal (stage 2: sizes 1–6 unbiased, 7+
+households 1.9% short, within the band).
+
+Step 4c's S-cal estimates its covariance by linearization: a full-rank
+matrix over cells × zones (about 700–1,000). Two problems follow:
+
+* **It is not what real data give.** The ACS publishes variances from 80
+  replicate weights (the variance replicate estimate tables), so a real
+  table covariance has rank at most 80 plus a diagonal.
+* **The C3 sampler cannot use it at reasonable cost.** Its low-rank backend
+  costs about the rank per move.
+
+This step defines **S-calR**: S-cal's calibrated sample with a covariance
+from 80 replicate weights, as the ACS computes it. It has rank at most 80,
+so the sampler's existing low-rank backend (`Σ = D + LL'`, gated in step 5's
+phase 1) runs it with no new backend. Then it re-runs stage 2 and C3 on it.
+
+## 2. Design
+
+**The draw (S-calR).** Per (region, replicate), with S's seeds and S's
+realized population:
+
+1. **Sample:** S's 1-in-8 Bernoulli sample (the same sampled units as S and
+   S-cal).
+2. **Weights:** design weights raked to region-level controls from the
+   realized population, as step 4c's S-cal: total households, group-quarters
+   persons, persons by sex × broad age (`calibration_variables`, `rake`).
+3. **Replicate weights:** each sampled record's design weight times its own
+   PUMS replicate factors `f_ir = w_ir / w_i` (`r = 1, …, 80`; housing
+   weights for households, person weights for group-quarters persons), each
+   replicate raked to the same controls. Carrying the PUMS factors onto a
+   resample of the population is a simulation device (derived here): it
+   gives the successive-difference structure of the ACS's replicates, not
+   their exact variances.
+4. **Tables:** every cell from the calibrated full-sample weights (`Y`) and
+   from each replicate (`Y_r`).
+5. **Covariance:** the ACS's successive-difference formula,
+   `Σ̂ = (4/80) Σ_r (Y_r − Y)(Y_r − Y)'` (from memory, the ACS's published
+   variance formula; to check against the ACS design and methodology
+   documentation before building), held as the factor
+   `L = √(4/80) [Y_1 − Y, …, Y_80 − Y]` (stacked cells × zones, rank at most
+   80), plus `d` = the zero-cell floor (as S) and `ω²` (as every simulation).
+   The fitted cells' `Σ̂` couples zones; the held-out cells' variances, as
+   S's, are scored only.
+
+**The totals module.** Direct zone totals from the calibrated unit-type
+cells, their covariance from `Σ̂`'s unit-type rows. Calibration fixes the
+region's households and group-quarters persons, so the direct totals sum to
+`N_A` exactly, in every replicate too, and `1'Σ_x 1 ≈ 0`: conditioning on the
+sum is then the identity. The module passes totals that already satisfy the
+constraint unchanged (a guard where `1'Σ_x 1` is below a tolerance), and
+otherwise conditions as now.
+
+**Inference.** As steps 4e and 5, at S's chosen `(τ, c)` pair per region (as
+step 4c's S-cal), fitted from scratch:
+
+* **Stage 2 (FScut):** the cut posterior with stage 2's Gaussian, as step 4e,
+  with `Σ̂` low-rank.
+* **C3:** step 5's regional run (cut MAP `Û`; 50 parameter draws, 4 states
+  each; §8c's moves), on the sampler's low-rank backend: one stream per
+  chain, a chain's zones updated in turn. The regional driver's draw batches
+  keep each draw's stream a function of the draw alone.
+
+**Scope.** Replicate 0 of the 13 regions first (13 units per arm); all 10
+replicates (130 units) if the first passes §5's checks and the decision
+needs the power.
+
+## 3. Code
+
+* `calibration.py`: `draw_calibrated_replicates` (the draw above) and a
+  `ReplicateSigma` holding `d` and `L` (the engine's form, as `FullSigma`).
+* `step4c_joint.Replicate`: the simulation `Scal_r` (S's seeds and pair).
+* `free_shares.cut_totals` (or the drivers' totals module): the guard above.
+* `step4e_cut.py` and `step5_regional.py` / `step5_pilot.build_real_unit`:
+  `--simulation S|Scal_r`; the low-rank covariance for `Scal_r`; per-chain
+  streams in the draw batches.
+* `collect_step5.py` / `diagnose_step5.py`: unchanged; S-calR's output roots
+  are compared with S's on the same units (`--compare-c3`).
+
+## 4. Checks (gate, before any regional run)
+
+* **The draw:** the factor's rank (at most 80); the replicates' raked
+  controls met; the direct totals sum to `N_A`; the diagonal of `Σ̂` against
+  step 4c's linearized S-cal variances on one region (reported, not a pass
+  condition).
+* **The totals module:** the guard passes calibrated totals unchanged;
+  otherwise identical to the current module (S unchanged).
+* **The sampler:** step 5's low-rank gate rerun (enumeration on a toy with
+  `D + LL'`); a synthetic dry run of the regional driver on the low-rank
+  backend; identical outputs for two draw-batch sizes; step 5's outputs on S
+  unchanged.
+
+## 5. Decision rules (fixed before results; thresholds as step 4c)
+
+On S-calR, replicate 0 of the 13 regions, step 4c's bands for every class,
+households by size included, for stage 2 and for C3:
+
+* **Both pass, households by size included:** S-calR becomes the reference
+  simulation for step 6's validation (`PLAN_latent.md`, replacing step 4c's
+  S-cal there); the household-size lean is recorded as specific to
+  uncalibrated survey noise.
+* **Households by size fail under S-calR too** (90% coverage below 0.85 for
+  C3): the lean is not only a property of uncalibrated simulations; the
+  model review resumes (the basis next).
+* **Another class fails:** report and review before step 6.
+
+Reported beside every result: S on the same units.
+
+## 6. Compute
+
+The draw adds 80 raked replicates per (region, replicate): seconds. Stage 2
+as step 4e (about 20 minutes per unit, projected). C3 on the low-rank
+backend: per move about the rank (80) beside the block backend's per-zone
+work; the 4 cold chains update their zones in turn, so that phase uses 4 of
+16 threads; the 50 draw chains run in parallel as now. Projected (derived
+here, not measured): 40–70 minutes per unit, about 10–15 node-hours for the
+13 units, 90 for all 130.
+
+## 7. To resolve at approval
+
+1. S-calR as defined in §2, with replicate factors carried from the PUMS
+   (a simulation device).
+2. The ACS variance formula (4/80) checked against its documentation before
+   building.
+3. Scope: replicate 0 of the 13 regions first, stage 2 and C3.
+4. The decision rules in §5, and S-calR replacing step 4c's S-cal as the
+   reference in `PLAN_latent.md` if it passes.
+5. The step's name (5c) and its entry in `PLAN_latent.md`.
