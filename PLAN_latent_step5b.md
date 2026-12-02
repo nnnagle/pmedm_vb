@@ -13,6 +13,7 @@
 > | 2 | 2026-12-01 | before any pilot result: §5's diagnosis judges the posterior's 7+ households (the hhsize functional of `C`), not the prior's under the joint posterior of `U`; the prior's is reported beside it. Why: on replicate 0 of the 13 regions, step 5 with `U` fitted with the scatter covariance fixed (and with household-size indicators) moved the prior's 7+ from 0.893 to 0.952 and 0.981 of the truth, while the posterior's 7+ bias moved only from −3.4% to −2.8% and −3.0% (`diagnose_step5.py --replicates 0`); a right prior does not make a right posterior, and the target is `C` |
 > | 3 | 2026-12-01 | after the pilot (§8): the review of "between" sends step 5b to phase 3 with the HMC arm, settings in §8; the independence arm is dropped (no result within 12 hours); knoxville_core's narrow miss of the mixing rule is accepted at review, with longer burn-in and re-burn |
 > | 4 | 2026-12-01 | the regional run recorded (§9): the joint posterior reproduces the household-size lean, so the lean is the model's (in `C` given `U`, `Y`), not the collapse's; joint MCMC not adopted (calibration fails on households by size, no gain over C3, `U` mixes slowly); §5's branch "review the model" applies; the Laplace spread of `U` matches the joint chains' |
+> | 5 | 2026-12-02 | the model review recorded (§10): the household-size lean does not respond to `κ`, to the support or to how `U` is drawn; it is tied to uncalibrated survey noise (simulations S and G) and mostly gone under calibrated weights (S-cal); recorded as a modest known limitation, S-cal made a reference simulation going forward (`PLAN_latent.md` version 11) |
 >
 > "Derived here" marks derivations made for this project, not taken from
 > the literature. "From memory" marks a literature claim not yet checked
@@ -326,4 +327,52 @@ unit, nashville_core 99; 14 node-hours in all; peak memory under 6 GB.
    its centre is the nearer of the two to the joint posterior's, and it has
    C3's cost; its realized MAP transfers about 1% worse to B1 than the cut
    MAP's (§1).
+
+## 10. The model review (households by size)
+
+§9's branch "review the model", on replicate 0 of the 13 regions (C3, cut
+MAP, unless noted; median relative bias of the posterior mean / mean z /
+90% coverage for 7+ households, and the class's 90% coverage):
+
+| run | 7+ households | households by size, 90% |
+|---|---|---|
+| chosen `c` (0.125 or 0.25), leave-zone-out | −3.4% / +0.44 / 0.83 | 0.845 |
+| `c` = 0.0625 (`--c-override`) | −3.5% / +0.45 / 0.84 | 0.856 |
+| `c` = 0.5 | −4.2% / +0.43 / 0.78 | 0.825 |
+| each zone's own records kept (`--support-mode own`) | −3.1% / +0.40 / 0.83 | 0.838 |
+
+* **`κ`:** over an eightfold range of `c` the bias does not move; only the
+  intervals' width does. `κ` governs the gap between the exact sampler and
+  stage 2's Gaussian (7+: −0.35 sd at `c` = 0.0625, about 0 at 0.5), not the
+  bias against the truth.
+* **The support:** keeping each zone's own records (from which its truth is
+  drawn) changes nothing: the lean is not a matter of substituting other
+  zones' records.
+* **The simulation** (`diagnose_sigma_bias.py`, step 4c's stage 2 posteriors,
+  130 units each; 7+ households, and the fitted class's mean z):
+
+  | simulation | 7+ households | sizes 1–6, mean z | fitted class, mean z (PIT above 0.9 / below 0.1) |
+  |---|---|---|---|
+  | S (Bernoulli sample, `Σ̂` from it) | −5.0% / +0.59 / 0.81 | −0.43 to +0.40 | 0.13 (0.136 / 0.084) |
+  | G (Gaussian `Y`, `Σ` fixed) | −5.5% / +0.53 / 0.76 | −0.49 to +0.48 | 0.06 (0.162 / 0.138) |
+  | S-cal (S's sample, weights raked by zone to households, group-quarters persons, persons by sex × broad age) | −1.9% / +0.23 / 0.87 | −0.13 to +0.10 | 0.05 (0.119 / 0.096) |
+
+  The estimated covariance is not the cause of the household-size lean (G,
+  with `Σ` fixed, leans as much as S), though it accounts for part of the
+  fitted class's lean in small cells (true counts under 300: z +0.17 in S,
+  −0.05 in G). Calibrated weights remove most of it: sizes 1–6 unbiased,
+  7+ households 1.9% short and within the band.
+
+**Conclusion.** The household-size lean comes with uncalibrated survey
+noise, households and persons tables carrying separate errors that the
+posterior must reconcile (a hypothesis; why the reconciliation falls short
+on large households is not established). Real ACS estimates come from
+calibrated weights (households and persons by age and sex controlled), so
+S-cal is the closer simulation of real data. **Recorded as a known, modest
+limitation:** under uncalibrated survey noise, large households about 3–5%
+low (z about +0.4 to +0.6, under the band by about 0.01); under calibrated
+weights about 2% (in the band). The evidence for S-cal is stage 2's, not the
+exact sampler's. **S-cal is a reference simulation from here on**
+(`PLAN_latent.md` version 11); households by size are re-checked in step
+6's validation.
 

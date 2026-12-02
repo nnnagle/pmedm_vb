@@ -17,6 +17,7 @@
 > | 8 | 2026-11-30 | step 5's regional run under-covered households by size (7+ households 6.6% low); its diagnostics traced the lean to the fit of $U$ through the Gaussian collapsed likelihood, whose scatter covariance depends on $p(U)$. Step 5b added (`PLAN_latent_step5b.md`): piece C4 narrowed to $U$, a joint MCMC of $(U, C)$ given the totals (HMC on $U \mid C$, step 5's sampler for $C \mid U, Y$), to tell an artifact of the collapse from a property of the model |
 > | 9 | 2026-12-01 | open items for step 6 collected in one section ("Open items for step 6"), with the compute projection for block-group runs and its levers (batched U updates, a GPU path, restricted supports); no change to the steps |
 > | 10 | 2026-12-01 | step 5b's regional run (`PLAN_latent_step5b.md` §9): the household-size lean is the model's, not the inference's; joint MCMC not adopted; the step 6 items updated (the lean, and the recommended stage 3) |
+> | 11 | 2026-12-02 | S-cal (calibrated weights) made a reference simulation beside S from here on; the household-size lean recorded as a known, modest limitation (`PLAN_latent_step5b.md` §10); the step 6 items updated (running the C3 sampler on S-cal) |
 >
 > "Derived here" marks derivations made for this project, not taken from
 > the literature.
@@ -104,6 +105,13 @@ stop the work before the expensive pieces are built.
 * **Leave-zone-out support is standard for the regional run's coverage
   test** (and available for MAP scoring): when fitting a zone, its own
   records are dropped from the support.
+* **Simulations: S and S-cal** (version 11). Every validation from here on
+  runs on S-cal (S's Bernoulli sample with weights raked by zone to
+  households, group-quarters persons and persons by sex × broad age; step
+  4c) beside S. Real ACS estimates come from calibrated weights, so S-cal is
+  the closer of the two to real data; S stays for comparison with steps 4–5.
+  Results are reported for both, and a decision rule names which it is
+  judged on.
 
 ## Analysis findings
 
@@ -150,12 +158,19 @@ chains on 16 threads), not measurements.
 * **Tract rows couple block groups:** tables published by tract tie a
   tract's block groups together; the sampler's per-zone covariance backend
   gives way to the low-rank one, at a higher cost per move.
-* **The household-size lean** (step 5, step 5b): the posterior under-covers
-  households by size (90% coverage 0.84 on replicate 0 of the 13 regions;
-  7+ households about 3% short, 1- and 2-person households slightly over).
-  Step 5b found it in the model's conditional of `C` given `U` and `Y`, not
-  in how `U` is estimated or sampled; under review, `κ` first (step 5's
-  `--c-override` runs), then the basis and the support.
+* **The household-size lean, a known modest limitation**
+  (`PLAN_latent_step5b.md` §9–§10): under uncalibrated survey noise
+  (simulations S and G), large households come out about 3–5% low (z about
+  +0.4 to +0.6; households by size about 0.01 under the band), whatever the
+  inference, `κ` or the support; under calibrated weights (S-cal) about 2%,
+  within the band (stage 2's evidence). Re-check households by size in step
+  6's validation.
+* **The C3 sampler on S-cal** (needed for the version 11 default): the
+  totals module requires S's per-zone covariance blocks (under S-cal the
+  calibrated households pin the zone totals nearly exactly), and S-cal's
+  covariance runs across zones (`FullSigma`), which the sampler's per-zone
+  backend does not take: the low-rank backend, as tract coupling needs
+  anyway.
 * **Stage 3** (recommended by step 5b, §9): C3 with each parameter draw's
   `U` drawn from the Laplace approximation around the fixed-covariance fit
   (its spread matches the exact joint posterior's; its centre is nearer than
