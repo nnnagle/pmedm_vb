@@ -9,6 +9,7 @@
 > | 1 | 2026-12-02 | approved; every item of §7 as drafted |
 > | 2 | 2026-12-02 | the build found version 1's replicate variance about 5–16× the sampling variance (PUMS factors shared by a record's sampled copies); replicate factors now generated for the sample by successive difference replication, on S-calR's own systematic 1-in-8 sample (§2); a Monte Carlo variance check added (§4); compute updated from the build's benchmark (§6) |
 > | 3 | 2026-12-02 | checked against the ACS's documentation (ch. 12, 2022): the factor formula, order 80, 4/80 and the systematic design confirmed; the Hadamard matrix's first row (all ones) no longer used, rows paired as in the chapter's example (§2) |
+> | 4 (draft) | 2026-12-02 | §8: the results on replicate 0 (stage 2 and C3 fail on fitted and rare cells, too narrow and unbiased; C3 does not mix) and a test of the covariance's rank: stage 2 on S-calR with the replicate covariance shrunk toward its diagonal |
 >
 > "Derived here" marks derivations made for this project, not taken from
 > the literature. "From memory" marks a literature claim not yet checked
@@ -193,3 +194,85 @@ S-calR's own systematic sample.
 
 Version 3 (approved 2026-12-02): the Hadamard matrix's first row unused and
 rows paired as in the ACS chapter's example, after checking §2 against it.
+
+## 8. Replicate 0's results and the covariance's rank (version 4, draft)
+
+**Results** (replicate 0 of the 13 regions; S's units matched):
+
+* **The replicate variances are calibrated.** The direct estimates' 90%
+  intervals cover the fitted cells' truth at 0.912 (S: 0.892).
+* **Stage 2 (FScut_r) fails on fitted and rare cells:** 90% coverage 0.708
+  and 0.769 (S's FScut: 0.874 and 0.887), PIT U-shaped (fitted: 0.191 and
+  0.209 in the end deciles), mean z about 0.05 (no bias); intervals over
+  the direct standard error 1.13 (S: 1.55). B1, B2, joint pass and match S.
+  The zone totals pass (0.931; intervals about a tenth of S's: the
+  systematic sample fixes each zone's number sampled).
+* **C3 does not mix:** R-hat up to 2.85, bulk ESS about 0.004 per sweep, no
+  unit passes; agreement with stage 2 0.128 (rule 0.9). Its calibration
+  (households by size 0.683 at 90%) is not interpretable.
+* Compute: stage 2 3.4 CPU-hours for 13 units; C3 median 1.7 hours per
+  unit, nashville_core 3.3.
+
+**Hypothesis** (derived here, not tested). `Σ = ω² I + floor + LL'`, with
+`LL'` of rank at most 80, is full rank, but outside `L`'s span (most of the
+roughly 700–1,000 stacked fitted cells × zones) its variance is only
+`ω² = (N / (n s))²` (`s = 3`): with a mean weight about 21, `ω ≈ 7`, about a
+tenth of the standard deviation of a cell of 1,000 units at 1 in 8
+(`√(7 · 1000) ≈ 85`). The truth's survey error is full rank. In those
+directions the posterior follows the noisy `Y` with about 1% of the
+variance it should have: intervals too narrow, unbiased, PIT U-shaped, as
+seen; and C3's target is nearly singular there, so its moves are rejected.
+S and S-cal carry survey variance in nearly every direction. The real
+ACS's replicate covariance has the same rank, so the answer matters for
+step 6 (`PLAN_latent.md`, B2).
+
+**Test** (stage 2 only; C3 after it, §8's rules):
+
+1. **A direct check, no fit** (every arm, and reported): with the truth's
+   survey error `e = Y − T'C` (stacked fitted cells, `C` the realized
+   population), `e'Σ⁻¹e / dim` for each covariance below. About 1 if
+   `Σ` describes the error (derived here; roughly, since `Σ̂` is itself
+   estimated); far above 1 if the hypothesis holds for `λ = 0`.
+2. **Two stage 2 arms on S-calR**, each `step4e_cut.py --simulation Scal_r`
+   with `Σ_λ = (1 − λ) LL' + λ diag(v) + floor + ω² I`, `v = diag(LL')` the
+   replicate variances (unchanged for every `λ`):
+   * `FScut_r_s0.5`: `λ = 0.5` (off-diagonals halved; still `D + LL'`,
+     the sampler's low-rank form);
+   * `FScut_r_s1`: `λ = 1` (the replicate variances alone, no
+     off-diagonals; block-diagonal).
+   Shrinking an estimated covariance toward its diagonal is standard
+   (Ledoit & Wolf 2004; Schäfer & Strimmer 2005; both from memory); a
+   data-driven `λ` is left for later.
+3. **The totals module unchanged:** the replicate covariance of the unit
+   totals, as now (they pass; only the cells' `Σ` changes).
+
+**Code:** `ReplicateSigma` takes `λ` (`d` gains `λ v`, `b = √(1 − λ) L`);
+`step4e_cut.py --sigma-shrink λ` (S-calR only; arm `FScut_r_s<λ>`); the
+check of item 1 in each unit's `done.json`; `collect_step4e.py --arm`
+accepts the new arms. Checks: `λ = 0` byte-identical to `FScut_r`;
+`diagonal()` unchanged for every `λ`.
+
+**Decision rules (fixed before results; step 4c's bands):**
+
+* **An arm passes every class** (fitted and rare included): the hypothesis
+  holds. S-calR's covariance becomes the passing `Σ_λ` (`λ = 0.5` if it
+  passes, keeping the replicates' correlations; else `λ = 1`); C3 reruns on
+  it (13 units; the block backend if `λ = 1`); §5's rules then apply,
+  households by size included. `PLAN_latent.md` records for step 6 that the
+  real covariance needs the published variances on its diagonal, not only
+  `ω²`.
+* **Neither passes, but the direct check is far above 1 at `λ = 0` and
+  near 1 for a shrunk `Σ`:** the rank is part of the problem, not all;
+  review (`ω²`, the totals module) before C3.
+* **The direct check is near 1 at `λ = 0`:** the hypothesis is wrong;
+  review.
+
+**Compute:** two stage 2 runs, about 3.4 CPU-hours each (one job each);
+the direct check is seconds per unit.
+
+**To approve:**
+
+1. The hypothesis as the next question, ahead of households by size.
+2. The two arms (`λ = 0.5`, `λ = 1`) and the direct check.
+3. The totals module unchanged.
+4. The decision rules above.
