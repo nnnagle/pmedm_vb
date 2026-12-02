@@ -227,6 +227,7 @@ import scipy.sparse as sp
 
 from pmedm_vb.latent.sampler import (
     BlockCovariance,
+    LowRankCovariance,
     ProposalMix,
     SamplerInputs,
     restrict_support,
@@ -436,6 +437,10 @@ def restrict_unit(name, T0, Y, N, p, r_hat, kappa, cov, G, cls, names, mean_g, v
 def build_real_unit(region_id: str, args, *, tag: int = PILOT_TAG, replicate: int | None = None,
                     parts: dict | None = None) -> PilotUnit:
     """Simulation S's unit, as ``step4e_cut.fit_unit`` builds it (module notes).
+    Step 5c: with ``args.simulation == "Scal_r"`` (absent: ``"S"``), S-calR's
+    unit at S's chosen pair, with S's seeds, and ``Σ`` the replicate
+    covariance ``D + LL'`` as a :class:`LowRankCovariance` (the sampler's
+    low-rank backend); otherwise S's ``BlockCovariance``.
     ``tag``: the parameter draws' seed tag (the pilot's by default);
     ``replicate``: default ``args.replicate``; ``parts``: if a dictionary, it
     is filled with the unit's intermediate objects (the replicate, engine,
@@ -461,13 +466,14 @@ def build_real_unit(region_id: str, args, *, tag: int = PILOT_TAG, replicate: in
     from pmedm_vb.latent.region_reference import zone_log_bases
 
     s = s4c._SHARED
-    pick = s["choice"][f"S/{region_id}"]
+    sim = getattr(args, "simulation", "S")
+    pick = s["choice"][f"S/{region_id}"]                 # S's pair (S-calR's too)
     c, m = pick["c"], pick["tau_multiple"]
     if getattr(args, "c_override", None) is not None:     # step 5's kappa sensitivity
         c = float(args.c_override)
     k = args.replicate if replicate is None else replicate
     t0 = time.perf_counter()
-    rep = s4c.Replicate("S", region_id, k)
+    rep = s4c.Replicate(sim, region_id, k)
     kappa = c * rep.n_A
     tau = m * s["tau_ref_g"]
     x, Sx = s4e.direct_unit_totals(rep)
@@ -551,8 +557,11 @@ def build_real_unit(region_id: str, args, *, tag: int = PILOT_TAG, replicate: in
             seconds_rhat += time.perf_counter() - t_r
             draws.append({"N": Nd, "p": pd_.T, "r_hat": rd})
     seconds_draws = time.perf_counter() - t_d
-    cov = BlockCovariance.from_factors(rep.sigma, rep.Z)
-    info = {"simulation": "S", "region": region_id, "replicate": k, "c": c, "tau_multiple": m,
+    if sim == "Scal_r":
+        cov = LowRankCovariance.from_factors(rep.sigma)
+    else:
+        cov = BlockCovariance.from_factors(rep.sigma, rep.Z)
+    info = {"simulation": sim, "region": region_id, "replicate": k, "c": c, "tau_multiple": m,
             "tau": tau, "kappa": kappa, "phi": phi, "N_A": rep.N_A, "n_A": rep.n_A,
             "Z": rep.Z, "cells_per_zone": int(T0.shape[1]),
             "totals_mean": mean.tolist(), "totals_int": N_int.tolist(),
@@ -567,6 +576,9 @@ def build_real_unit(region_id: str, args, *, tag: int = PILOT_TAG, replicate: in
             "kernel_basis": s["kernel"]["basis"], "kernel_source": s["kernel"]["source"],
             "kernel_ell": s["kernel"]["ell"],
             "kernel_check_max_abs": s["kernel"]["check_max_abs"], **u_extra}
+    if sim != "S":      # step 5c: the draw's raking diagnostics, the totals module, Σ's form
+        info.update(calibration=rep.draw.info, totals_module=s4e.totals_record(x, Sx, rep.N_A),
+                    covariance={"kind": cov.kind, "rank": int(cov.rank)})
     if parts is not None:
         parts.update(rep=rep, engine=engine, fit=fit, starts=starts, res=res, p=p, N_int=N_int,
                      totals_mean=mean, totals_cov=tcov, x=x, Sx=Sx, shares=shares, cols=cols,
@@ -686,6 +698,9 @@ def build_synthetic_unit(name: str, Z: int, args, seed: int, *, kappa_c: float =
     Y = np.zeros(C * Z)
     for b in range(Z):
         Y[rows[b]] = fitted[b] + np.linalg.cholesky(blocks[b]) @ rng.standard_normal(C)
+    if getattr(args, "synthetic_cov", "block") == "lowrank":
+        cov, Sigma, Y = synthetic_lowrank(fitted, rows, getattr(args, "synthetic_rank", 80),
+                                          [seed, Z, PILOT_TAG, 9])
     phi = dirmult_phi(N_A, kappa)
 
     def realized(pz, Nz):
@@ -710,11 +725,43 @@ def build_synthetic_unit(name: str, Z: int, args, seed: int, *, kappa_c: float =
             "functionals_traced": int(cols.size), "functionals_all": int(cls.size),
             "kernel_basis": kernel["basis"], "kernel_source": kernel["source"],
             "kernel_ell": kernel["ell"]}
+    if cov.kind == "lowrank":
+        info["covariance"] = {"kind": "lowrank", "rank": int(cov.rank)}
     if parts is not None:
         parts.update(G_all=Gfull, cls_all=cls, names_all=names, truth=truth, Sigma=Sigma,
                      cols=cols, res=res)
     return restrict_unit(name, T0, Y, N, p, r_hat, kappa, cov, Gfull[:, cols], cls[cols],
                          names[cols], mean_g, var_g, draws, info, z=z, kernel=kernel)
+
+
+def synthetic_lowrank(fitted: np.ndarray, rows: np.ndarray, rank: int, seed
+                      ) -> tuple[LowRankCovariance, np.ndarray, np.ndarray]:
+    """Step 5c's synthetic low-rank ``Σ = D + LL'`` (``--synthetic-cov
+    lowrank``), coupling zones as S-calR's replicate covariance does: ``D`` =
+    4 plus a tenth of the block form's cell variance ``7 max(f, 5)``; ``L``
+    (``rank`` columns, at most 80) the scaled successive-difference form
+    ``√(4/80) F ∘ (g - 1)`` of made-up replicate factors ``g`` around 1 (sd
+    0.3 per column and zone plus 0.1 per cell, so a column reaches every zone),
+    ``F`` the made-up fitted tables, rescaled so that ``LL'``'s diagonal is
+    nine tenths of the block form's. ``Y = fitted + D^{1/2}ξ + Lη``. Its own
+    random stream ``seed``: the rest of the unit is the block form's."""
+    rng = np.random.default_rng(seed)
+    Z, C = fitted.shape
+    R = int(min(max(rank, 1), 80))
+    v = 7.0 * np.maximum(fitted, 5.0)                                 # (Z, C)
+    d = np.empty(C * Z)
+    d[rows] = 4.0 + 0.1 * v
+    g = (1.0 + 0.3 * rng.standard_normal((R, Z))[:, :, None]
+         + 0.1 * rng.standard_normal((R, Z, C)))
+    L = np.empty((C * Z, R))
+    L[rows.ravel()] = (np.sqrt(4.0 / 80.0) * fitted[None] * (g - 1.0)).reshape(R, Z * C).T
+    scale = np.sqrt(0.9 * v.ravel() / np.maximum(np.square(L[rows.ravel()]).sum(1), 1e-12))
+    L[rows.ravel()] *= scale[:, None]
+    cov = LowRankCovariance(d, L)
+    Y = np.zeros(C * Z)
+    Y[rows] = fitted
+    Y += np.sqrt(d) * rng.standard_normal(C * Z) + L @ rng.standard_normal(R)
+    return cov, cov.dense(), Y
 
 
 def synthetic_kernel(T0: sp.csr_matrix, basis: str, seed) -> tuple[dict, np.ndarray]:

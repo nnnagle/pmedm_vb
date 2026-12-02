@@ -88,7 +88,11 @@ differs by about 1e-16 relative: the sampler's refresh computes ``e P_b``
 for all of a zone's slots in one BLAS call, a matrix-vector product when
 there is one slot, whose rounding differs; such a difference could in
 principle flip an acceptance decision, which was not seen). No change to
-the sampler's code was needed.
+the sampler's code was needed. **Low-rank backend** (step 5c, S-calR): the
+sampler binds one stream per *chain* (its zones are updated in turn, coupled
+by ``Σ``), so draw ``d``'s chain gets stream 0 of seed ``s_d``
+(:func:`~pmedm_vb.latent.sampler_numba.stream_states` with one stream): a
+function of ``(seed, unit, d)`` alone, never of the batch.
 
 **Posterior:** each stored state's functionals over *all* the functionals of
 step 4c–4e (``G'C_b``, the ``hhsize`` class appended; on the support, i.e.
@@ -109,6 +113,16 @@ timings (set-up and its parts, the ``r̂`` refits, MAP chains, draw chains),
 peak memory, the mixing and agreement summaries, the re-burn, the checks
 and the settings.
 
+**Step 5c** (``PLAN_latent_step5c.md``; ``--simulation Scal_r``): the same
+units on S-calR (step 4c's ``Replicate("Scal_r")``: S's seeds, S's chosen
+pair, the calibrated sample, the replicate-weight covariance ``D + LL'`` of
+rank at most 80; :func:`step5_pilot.build_real_unit`), run on the sampler's
+low-rank backend (:class:`~pmedm_vb.latent.sampler.LowRankCovariance`).
+Output layout unchanged (``<out>/C3/<region>/r<k>/``): give S-calR its own
+``--out``; ``settings.json`` and each unit's ``done.json`` record the
+simulation. Collected by ``collect_step5.py`` on that root
+(``--compare-c3`` S's root).
+
 **Synthetic** (``--synthetic``): the same pipeline on the pilot's made-up
 units (:func:`step5_pilot.build_synthetic_unit`, ``synthetic_z4`` and
 ``synthetic_z6``, ``--replicates`` default 1, with ``--param-draws`` made-up
@@ -123,6 +137,9 @@ the pooled mixture's mean and variance (§5's thresholds) and z-scores of
 the differences against their Monte Carlo errors (module notes of
 :func:`draws_agreement`). Not exercised: Replicate, the MAP of ``U``, the
 totals module, the scores, step 4e's posterior file layout.
+``--synthetic-cov lowrank`` (step 5c) gives the made-up units a ``Σ = D +
+LL'`` of rank ``--synthetic-rank`` (80) coupling zones
+(:func:`step5_pilot.synthetic_lowrank`), run on the low-rank backend.
 """
 
 from __future__ import annotations
@@ -203,6 +220,14 @@ def parse_args(argv=None):
     parser.add_argument("--synthetic-N", type=int, default=6000)
     parser.add_argument("--synthetic-kappa-c", type=float, default=0.25,
                         help="synthetic units: kappa = c n_A (the pilot's 0.25)")
+    parser.add_argument("--simulation", default="S", choices=("S", "Scal_r"),
+                        help="the units' simulation: S (step 5) or Scal_r (step 5c's S-calR, "
+                             "low-rank backend; to its own --out)")
+    parser.add_argument("--synthetic-cov", default="block", choices=("block", "lowrank"),
+                        help="synthetic units: Sigma block-diagonal (the default) or D + LL' "
+                             "coupling zones (step 5c's dry run of the low-rank backend)")
+    parser.add_argument("--synthetic-rank", type=int, default=80,
+                        help="--synthetic-cov lowrank: the rank of L (at most 80)")
     if "--synthetic" in argv:                          # the data arguments are not needed
         for action in parser._actions:
             if action.required and action.dest != "out":
@@ -232,9 +257,14 @@ def parse_args(argv=None):
     if args.replicates is None:
         args.replicates = 1 if args.synthetic else 10
     if args.synthetic and (args.u_fit != "map" or args.augment_hhsize
-                           or args.c_override is not None or args.support_mode != "lzo"):
-        parser.error("--u-fit, --augment-hhsize, --c-override and --support-mode apply to the "
-                     "real units only")
+                           or args.c_override is not None or args.support_mode != "lzo"
+                           or args.simulation != "S"):
+        parser.error("--u-fit, --augment-hhsize, --c-override, --support-mode and --simulation "
+                     "apply to the real units only (synthetic: --synthetic-cov)")
+    if not args.synthetic and args.synthetic_cov != "block":
+        parser.error("--synthetic-cov applies to --synthetic only")
+    if not 1 <= args.synthetic_rank <= 80:
+        parser.error("--synthetic-rank must be in 1..80")
     if args.workers != 1:
         parser.error("--workers: units run one at a time in one process (use --threads)")
     return args
@@ -254,8 +284,13 @@ def settings(args) -> dict:
             "threads": args.threads, "synthetic": args.synthetic,
             "u_fit": args.u_fit, "augment_hhsize": args.augment_hhsize,
             "c_override": args.c_override, "support_mode": args.support_mode,
+            "simulation": "synthetic" if args.synthetic else args.simulation,
+            "covariance_backend": (args.synthetic_cov if args.synthetic else
+                                   "lowrank" if args.simulation == "Scal_r" else "block"),
             **({"synthetic_atoms": args.synthetic_atoms, "synthetic_N": args.synthetic_N,
-                "synthetic_kappa_c": args.synthetic_kappa_c} if args.synthetic else {})}
+                "synthetic_kappa_c": args.synthetic_kappa_c,
+                **({"synthetic_rank": args.synthetic_rank}
+                   if args.synthetic_cov == "lowrank" else {})} if args.synthetic else {})}
 
 
 # --------------------------------------------------------------------------
@@ -382,8 +417,10 @@ def draw_chains(unit: s5p.PilotUnit, args, map_counts: np.ndarray, seed_base: li
                           pile_moves=s5p.pile_counts(spec, inputs.N),
                           pile_first=args.pile_first, pile_second=args.pile_second)
         del starts
-        # streams bound to (draw, zone), not to the slot's position in the batch
-        states = np.concatenate([stream_states(draw_seed(seed_base, d), Z) for d in idx])
+        # streams bound to the draw (and zone), not to the slot's position in the batch:
+        # block backend, one per (draw, zone) slot; low-rank backend, one per chain (step 5c)
+        per_draw = Z if unit.cov.kind == "block" else 1
+        states = np.concatenate([stream_states(draw_seed(seed_base, d), per_draw) for d in idx])
         if sm.rng.shape != states.shape or sm.rng.dtype != states.dtype:
             raise RuntimeError("the sampler's stream array is not (slots, 4) uint64")
         sm.rng = np.ascontiguousarray(states)

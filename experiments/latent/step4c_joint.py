@@ -50,6 +50,14 @@ the region, all replicates, ``--draws`` draws, fitted from scratch: the MAP at
 the chosen ``τ`` alone from ``U = 0`` (the ``all4`` set without its warm
 start), no start from S's fits.
 
+**S-calR** (step 5c, ``PLAN_latent_step5c.md``; built by :class:`Replicate`
+as simulation ``"Scal_r"`` for ``step4e_cut.py`` and ``step5_regional.py``,
+not run by this script): a systematic 1-in-8 sample of S's realized population (its own sample, not
+S's), calibrated as S-cal, with the covariance from 80 replicate weights
+generated for the sample by successive difference replication
+(:func:`~pmedm_vb.latent.calibration.draw_calibrated_replicates`, rank at
+most 80, :class:`~pmedm_vb.latent.calibration.ReplicateSigma`), S's seeds.
+
 **P0** (``--p0``, off by default; ``<out>/P0/<region>/r<k>/``): simulation
 S's data (the same ``Y`` and ``Σ̂``) with prior shares from an independent
 source: ``π⁰_b = N̂ind_b / Σ N̂ind``, ``N̂ind_b`` the zone's unit total
@@ -95,9 +103,11 @@ from pmedm_vb.latent.atoms import load_atoms
 from pmedm_vb.latent.calibration import (
     BlockSigma,
     FullSigma,
+    ReplicateSigma,
     calibration_variables,
     draw_bernoulli,
     draw_calibrated,
+    draw_calibrated_replicates,
     draw_gaussian,
     draw_truth,
     interval_stats,
@@ -131,7 +141,7 @@ SPLIT_FILE = Path(__file__).with_name("step3b_split.json")
 SCORED = ("B1", "B2")
 UNIT_FILES = ("posterior.csv.gz", "scores.csv", "rare.csv", "misfit.csv", "transfer.csv",
               "fits.csv", "starts.csv", "map.npz")
-SIM_INDEX = {"G": 0, "S": 1}     # step 4's seeds (SIMULATIONS order); S-cal and P0 use S's
+SIM_INDEX = {"G": 0, "S": 1}     # step 4's seeds (SIMULATIONS order); S-cal, S-calR and P0 use S's
 #: Tag of P0's independent sample's seed (seed, region, replicate, P0_TAG).
 P0_TAG = 4003
 #: Simulations that reuse S's data (and S's chosen pair), fitted from scratch.
@@ -175,6 +185,9 @@ class Replicate:
             draw = draw_gaussian(joint, true_pop, rng)
         elif sim in ("S", "P0"):
             draw = draw_bernoulli(joint, true_pop, rng)
+        elif sim == "Scal_r":   # step 5c: S-cal's sample, replicate-weight covariance
+            Xcal, _ = calibration_variables(data, joint.units)
+            draw = draw_calibrated_replicates(joint, true_pop, rng, Xcal, sizes[0])
         else:
             Xcal, _ = calibration_variables(data, joint.units)
             draw = draw_calibrated(joint, true_pop, rng, Xcal, sizes[0])
@@ -200,6 +213,8 @@ class Replicate:
         elif sim in ("S", "P0"):
             blocks = [B[:sizes[0], :sizes[0]] for B in draw.blocks]
             self.sigma = BlockSigma(blocks, draw.floor[:, :sizes[0]], self.Z, omega2)
+        elif sim == "Scal_r":
+            self.sigma = ReplicateSigma(draw.factor, draw.floor[:, :sizes[0]].T.ravel(), omega2)
         else:
             self.sigma = FullSigma(draw.full, draw.floor[:, :sizes[0]].T.ravel(), omega2)
         self.sigma_dense = self.sigma.to_dense()

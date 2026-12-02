@@ -42,6 +42,12 @@ step 4c's S and P0, and writes under ``<root>``:
   by class. ``mixing_units.csv``, ``calibration_by_rhat.csv``.
 * **Decision** (§5, phase 3): agreement and calibration;
   ``decision_step5.json``, and the text appended to ``summary.txt``.
+
+**Step 5c** (S-calR, ``step5_regional.py --simulation Scal_r``): run on its
+root with ``--compare-c3`` S's root; ``--step4e-r`` a root of
+``step4e_cut.py --simulation Scal_r`` pools its arm FScut_r beside;
+``--replicates`` the replicates per region of a complete run (10; 1 for a
+run on replicate 0 only).
 """
 
 from __future__ import annotations
@@ -183,6 +189,11 @@ def main() -> None:
     parser.add_argument("--compare-c3", type=Path, default=None,
                         help="another step 5 regional root (e.g. the run with the cut MAP of U) "
                              "whose C3 units are reported beside these, as 'C3 (other)'")
+    parser.add_argument("--step4e-r", type=Path, default=None,
+                        help="a step 4e root with step 5c's FScut_r units (S-calR), pooled "
+                             "beside as FScut_r")
+    parser.add_argument("--replicates", type=int, default=10,
+                        help="replicates per region of a complete run (expected units)")
     parser.add_argument("--unmatched", action="store_true",
                         help="pool every arm's units as their own steps did (default: the "
                              "other arms on C3's units only)")
@@ -191,7 +202,10 @@ def main() -> None:
     if not dirs:
         raise SystemExit(f"no finished {ARM} units under {args.root / ARM}")
     others, n_expected = step4c_groups(args.step4c)
+    n_expected = n_expected // 10 * args.replicates
     groups = {ARM: dirs, "FScut": sorted(args.step4e.glob("FScut/*/r*")),
+              **({"FScut_r": sorted(args.step4e_r.glob("FScut_r/*/r*"))}
+                 if args.step4e_r is not None else {}),
               "FS": sorted(args.step4d.glob("FS/*/r*")), **others}
     if args.compare_c3 is not None:
         groups = {ARM: groups[ARM], "C3 (other)": unit_dirs(args.compare_c3),

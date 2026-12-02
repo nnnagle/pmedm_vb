@@ -600,13 +600,41 @@ def solve_free_share_map(T: sp.spmatrix, p: np.ndarray, start_shares: np.ndarray
 # --------------------------------------------------------------------------
 
 
+#: The totals module's guard (step 5c): ``1'Sx 1`` at most this times
+#: ``trace Sx`` counts as zero (the sum of the direct totals is fixed) ...
+CUT_TOTALS_REL_TOL = 1e-10
+#: ... and then ``|1'x - N_A|`` must be at most this times ``max(N_A, 1)``.
+CUT_TOTALS_SUM_TOL = 1e-8
+
+
 def cut_totals(x: np.ndarray, Sx: np.ndarray, N_A: float) -> tuple[np.ndarray, np.ndarray]:
     """The totals module: ``N | x`` for direct totals ``x ~ N(N, Sx)``, flat
-    shares and ``Σ N = N_A`` known (Gaussian conditioning on the constraint)."""
+    shares and ``Σ N = N_A`` known (Gaussian conditioning on the constraint).
+
+    **Guard** (step 5c, ``PLAN_latent_step5c.md`` §2): calibrated totals
+    (S-calR) already sum to ``N_A`` in the sample and in every replicate, so
+    ``V = 1'Sx 1`` is zero up to rounding and the formula is ``0/0``. If
+    ``V ≤`` :data:`CUT_TOTALS_REL_TOL` ``· trace Sx`` and
+    ``|1'x - N_A| ≤`` :data:`CUT_TOTALS_SUM_TOL` ``· max(N_A, 1)``, ``x`` is
+    returned unchanged with ``P Sx P``, ``P = I - 11'/Z`` (``Sx`` projected
+    on the sum-zero subspace); with ``V`` that small but the sum off,
+    ``ValueError``. Consistent with the formula in the limit (derived here):
+    the mean's correction ``Sx1 (N_A - 1'x)/V`` has a zero numerator; for
+    ``Sx`` PSD, ``1'Sx1 = 0`` gives ``Sx1 = 0``, so the formula's covariance
+    ``Sx - Sx11'Sx/V`` and ``P Sx P`` both equal ``Sx`` there (for
+    ``Sx = A + εB`` with ``A1 = 0`` the formula's correction is
+    ``ε B11'B/1'B1``, ``O(ε)``). Otherwise the formula, unchanged."""
     x, Sx = np.asarray(x, float), np.asarray(Sx, float)
     one = np.ones(x.size)
     Sone = Sx @ one
     V = float(one @ Sone)
+    if V <= CUT_TOTALS_REL_TOL * max(float(np.trace(Sx)), 1e-300):
+        gap = abs(float(one @ x) - float(N_A))
+        if gap > CUT_TOTALS_SUM_TOL * max(abs(float(N_A)), 1.0):
+            raise ValueError(f"the direct totals' sum has no variance but misses N_A by {gap:.3g}")
+        P = np.eye(x.size) - 1.0 / x.size
+        cov = P @ Sx @ P
+        return x.copy(), 0.5 * (cov + cov.T)
     mean = x + Sone * (N_A - float(one @ x)) / V
     cov = Sx - np.outer(Sone, Sone) / V
     return mean, 0.5 * (cov + cov.T)

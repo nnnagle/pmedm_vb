@@ -7,6 +7,7 @@
 > | version | date | change |
 > |---|---|---|
 > | 1 | 2026-12-02 | approved; every item of §7 as drafted |
+> | 2 | 2026-12-02 | the build found version 1's replicate variance about 5–16× the sampling variance (PUMS factors shared by a record's sampled copies); replicate factors now generated for the sample by successive difference replication, on S-calR's own systematic 1-in-8 sample (§2); a Monte Carlo variance check added (§4); compute updated from the build's benchmark (§6) |
 >
 > "Derived here" marks derivations made for this project, not taken from
 > the literature. "From memory" marks a literature claim not yet checked
@@ -39,18 +40,33 @@ phase 1) runs it with no new backend. Then it re-runs stage 2 and C3 on it.
 **The draw (S-calR).** Per (region, replicate), with S's seeds and S's
 realized population:
 
-1. **Sample:** S's 1-in-8 Bernoulli sample (the same sampled units as S and
-   S-cal).
+1. **Sample:** a systematic 1-in-8 sample of S's realized population, with
+   S's seeds: the population's units (households and group-quarters persons)
+   sorted by zone, then at random within the zone, and every 8th unit taken
+   from a random start. It is S-calR's own sample, not S's Bernoulli sample:
+   successive difference replication is designed for systematic samples
+   (search excerpts of the ACS Design and Methodology report, ch. 12, and
+   Ash 2014; the original, Fay & Train 1995, from memory), and on a
+   Bernoulli sample it misses the random number sampled per zone (on fake
+   data, zone totals' standard deviation about 30 from the replicates
+   against about 770 by Monte Carlo; version 2).
 2. **Weights:** design weights raked to region-level controls from the
    realized population, as step 4c's S-cal: total households, group-quarters
    persons, persons by sex × broad age (`calibration_variables`, `rake`).
-3. **Replicate weights:** each sampled record's design weight times its own
-   PUMS replicate factors `f_ir = w_ir / w_i` (`r = 1, …, 80`; housing
-   weights for households, person weights for group-quarters persons), each
-   replicate raked to the same controls. Carrying the PUMS factors onto a
-   resample of the population is a simulation device (derived here): it
-   gives the successive-difference structure of the ACS's replicates, not
-   their exact variances.
+3. **Replicate weights:** successive difference replication generated for
+   the sample, in its sort order: the sampled unit in position `k` gets, in
+   replicate `r`, `f_kr = 1 + 2^(-3/2) (H[k mod 80, r] − H[(k+1) mod 80, r])`,
+   `H` a Hadamard matrix of order 80 (Paley's construction from the prime
+   79), so `f_kr` is about 0.29, 1 or 1.71 (the ACS's documented values,
+   about 0.3, 1.0 and 1.7; ch. 12, search excerpts; the exact formula from
+   memory). A record's replicate base weight is `(1/π) Σ` of its sampled
+   units' factors; each replicate is raked to the same controls. With
+   orthogonal rows, `(4/80) Σ_r (Σ_k (f_kr − 1) z_k)²` equals the successive
+   difference estimator `Σ_k z_k² − Σ_k z_k z_{k+1}` (derived here; checked
+   numerically); the rows cycle every 80 units. The ACS's row-assignment
+   details are not reproduced. Version 1 carried each record's PUMS factors
+   onto its sampled copies, which share them, so the replicate variance was
+   about 5× (mean weight 21) to 16× (mean weight 90) the sampling variance.
 4. **Tables:** every cell from the calibrated full-sample weights (`Y`) and
    from each replicate (`Y_r`).
 5. **Covariance:** the ACS's successive-difference formula,
@@ -105,7 +121,14 @@ needs the power.
 * **The draw:** the factor's rank (at most 80); the replicates' raked
   controls met; the direct totals sum to `N_A`; the diagonal of `Σ̂` against
   step 4c's linearized S-cal variances on one region (reported, not a pass
-  condition).
+  condition; the linearization assumes S's Bernoulli design).
+* **The replicate variance (version 2):** on fake data at two weight levels
+  (mean weights about 21 and 90), the replicate variance averaged over 200
+  draws over the Monte Carlo variance of S-calR's estimates over the same
+  200 systematic samples of one population, every cell: median between 1.0
+  and 1.3 (the successive difference estimator ignores the finite
+  population correction, so about `1/(1 − π) ≈ 1.14` is expected; derived
+  here).
 * **The totals module:** the guard passes calibrated totals unchanged;
   otherwise identical to the current module (S unchanged).
 * **The sampler:** step 5's low-rank gate rerun (enumeration on a toy with
@@ -127,7 +150,8 @@ households by size included, for stage 2 and for C3:
   model review resumes (the basis next).
 * **Another class fails:** report and review before step 6.
 
-Reported beside every result: S on the same units.
+Reported beside every result: S on the same regions and replicates (the same realized
+populations; S-calR's sample is its own).
 
 ## 6. Compute
 
@@ -135,9 +159,12 @@ The draw adds 80 raked replicates per (region, replicate): seconds. Stage 2
 as step 4e (about 20 minutes per unit, projected). C3 on the low-rank
 backend: per move about the rank (80) beside the block backend's per-zone
 work; the 4 cold chains update their zones in turn, so that phase uses 4 of
-16 threads; the 50 draw chains run in parallel as now. Projected (derived
-here, not measured): 40–70 minutes per unit, about 10–15 node-hours for the
-13 units, 90 for all 130.
+16 threads; the 50 draw chains run in parallel as now. Version 1 projected
+40–70 minutes per unit. The build's benchmark (fake data at
+nashville_core's size; version 2) measured the low-rank backend at about
+2.3× the block backend's cost per unit of work, projecting (derived here,
+not measured on ISAAC) 1.5–3 hours per unit, about 20–40 node-hours for the
+13 units, one job per region in parallel.
 
 ## 7. Resolved at approval
 
@@ -152,3 +179,7 @@ All approved as drafted.
 4. The decision rules in §5, and S-calR replacing step 4c's S-cal as the
    reference in `PLAN_latent.md` if it passes.
 5. The step's name (5c) and its entry in `PLAN_latent.md`.
+
+Version 2 (approved 2026-12-02): replicate factors generated for the sample
+by successive difference replication (option 1 of the build's report), on
+S-calR's own systematic sample.

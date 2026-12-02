@@ -110,11 +110,11 @@ def totals(dirs: list[Path], fscut: dict) -> pd.DataFrame:
     return pd.concat(rows, ignore_index=True) if rows else pd.DataFrame()
 
 
-def fscut_totals(step4e: Path | None) -> dict:
+def fscut_totals(step4e: Path | None, arm: str = "FScut") -> dict:
     out = {}
     if step4e is None:
         return out
-    for d in unit_dirs(step4e, "FScut"):
+    for d in unit_dirs(step4e, arm):
         info = json.loads((d / "done.json").read_text())
         post = pd.read_csv(d / "posterior.csv.gz", dtype={"zone": str},
                            usecols=["zone", "cls", "cover50", "cover90"])
@@ -176,6 +176,9 @@ def main() -> None:
     parser.add_argument("--root", required=True, type=Path, help="step 5 regional output root")
     parser.add_argument("--step4e", type=Path, default=None,
                         help="step 4e output root (FScut's totals beside C3's)")
+    parser.add_argument("--fscut-arm", default="FScut",
+                        help="the arm read under --step4e: FScut (S), or FScut_r (step 5c's "
+                             "S-calR, step4e_cut.py --simulation Scal_r)")
     parser.add_argument("--out", type=Path, default=None,
                         help="default <root>/diagnose (with --replicates: <root>/diagnose_r<k>...)")
     parser.add_argument("--replicates", type=int, nargs="+", default=None,
@@ -193,7 +196,7 @@ def main() -> None:
     text = [f"Step 5 diagnostics: {len(dirs)} C3 units"
             + ("" if args.replicates is None else f" (replicates {args.replicates})"), ""]
 
-    t = totals(dirs, fscut_totals(args.step4e))
+    t = totals(dirs, fscut_totals(args.step4e, args.fscut_arm))
     with pd.option_context("display.width", 250, "display.max_columns", 40,
                            "display.max_rows", 500):
         if t.empty:

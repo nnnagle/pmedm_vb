@@ -80,6 +80,7 @@ class SurveyDraw:
     sampled_units: np.ndarray | None = None
     full: np.ndarray | None = None      # S-cal: Σ̂ over the fitted cells, stacked, before the floor
     info: dict | None = None            # S-cal: calibration diagnostics
+    factor: np.ndarray | None = None    # S-calR: Σ̂ = LL' over the fitted cells, L stacked (rows) x 80
 
 
 @dataclass
@@ -155,8 +156,9 @@ def with_tables(problem: RegionProblem, columns: np.ndarray, draw: SurveyDraw
     Y = draw.Y[:, columns]
     sigma_v = draw.var[:, columns].T.ravel()               # stacked order
     inputs = problem.inputs
-    # Simulations S and S-cal have no replicate factor: their covariance is Σ̂.
-    sigma_l = inputs.sigma_l if draw.blocks is None and draw.full is None else None
+    # Simulations S, S-cal and S-calR have no replicate factor: their covariance is Σ̂.
+    sigma_l = (inputs.sigma_l if draw.blocks is None and draw.full is None
+               and draw.factor is None else None)
     return replace(problem, inputs=replace(inputs, Y_B=Y, sigma_v=sigma_v, sigma_l=sigma_l))
 
 
@@ -424,6 +426,168 @@ class FullSigma:
         keep = lam > rel_tol * max(float(lam.max()), 1e-300)
         self.b = V[:, keep] * np.sqrt(lam[keep])
         self.rank = int(keep.sum())
+
+    def diagonal(self) -> np.ndarray:
+        return self.d + np.square(self.b).sum(axis=1)
+
+    def to_dense(self) -> np.ndarray:
+        return np.diag(self.d) + self.b @ self.b.T
+
+
+# --------------------------------------------------------------------------
+# Step 5c: simulation S-calR, S-cal's sample with a replicate-weight
+# covariance (PLAN_latent_step5c.md §2)
+# --------------------------------------------------------------------------
+#
+# A systematic 1-in-8 sample of the realized population, S-calR's own (not
+# S's Bernoulli sample: successive difference replication is designed for
+# systematic samples and does not see a Bernoulli sample's random sizes;
+# PLAN_latent_step5c.md §2, version 2): the population's units (each
+# record's truth.counts copies, households and group-quarters persons) are
+# sorted by zone, then at random within the zone (the draw's generator),
+# and every 8th unit from a random start is taken. Weights d_i = n_i/π
+# (n_i: record i's sampled units) raked to S-cal's region-level controls
+# (calibration_variables, rake). Replicate weights by successive difference
+# replication (SDR) in the same sort order: the sampled unit in position k
+# (among the sampled units) gets, in replicate r,
+#     f_kr = 1 + 2^(-3/2) (H[k mod 80, r] - H[(k+1) mod 80, r])
+# from H, a Hadamard matrix of order 80 (Paley's construction, q = 79), so
+# f_kr is 1 - 1/√2, 1 or 1 + 1/√2 (the ACS's documented values, about 0.3,
+# 1.0 and 1.7). Successive units share one row, which makes
+# (4/80) Σ_r (Σ_k (f_kr - 1) z_k)^2 the successive difference estimator
+# Σ_k z_k^2 - Σ_k z_k z_{k+1} (derived here, H's rows orthogonal; the rows
+# cycle every 80 units). A record's replicate base weight is (1/π) Σ over
+# its copies of f_kr; each replicate is raked to the same controls. The
+# construction is the published SDR (Fay & Train 1995, the ACS's method:
+# ACS Design and Methodology, ch. 12); the ACS's row-assignment details
+# are not reproduced. Tables Y (full sample) and Y_r (each replicate) over
+# every cell; covariance the ACS formula Σ̂ = (4/80) Σ_r (Y_r - Y)(Y_r - Y)'
+# (its diagonal the published variance formula), held for the fitted cells
+# as the factor L = √(4/80) [Y_1 - Y, ..., Y_80 - Y] (stacked: cell-major,
+# zone fastest; rank at most 80); every cell's variance from the same
+# formula (the held-out cells' are scored only). Cells whose calibrated
+# estimate is zero get S's one-unit floor (1 - π)/π², as S and S-cal.
+
+#: The ACS's successive-difference factor 4/R for its R = 80 replicates.
+SDR_FACTOR = 4.0 / 80.0
+#: The number of replicates, the order of the Hadamard matrix.
+SDR_REPLICATES = 80
+
+
+def hadamard_paley(q: int = SDR_REPLICATES - 1) -> np.ndarray:
+    """A Hadamard matrix of order ``q + 1`` by Paley's first construction
+    (``q`` a prime with ``q ≡ 3 mod 4``): ``H = I + S``, ``S`` the skew
+    matrix bordering the Jacobsthal matrix ``Q[i, j] = χ(j - i)`` (``χ`` the
+    quadratic character mod ``q``). Checked: ``H H' = (q + 1) I``."""
+    if q < 3 or q % 4 != 3 or any(q % a == 0 for a in range(2, int(q ** 0.5) + 1)):
+        raise ValueError("q must be a prime with q = 3 mod 4")
+    chi = -np.ones(q, dtype=np.int64)
+    chi[0] = 0
+    chi[(np.arange(1, q) ** 2) % q] = 1
+    idx = np.arange(q)
+    Q = chi[(idx[None, :] - idx[:, None]) % q]
+    S = np.zeros((q + 1, q + 1), dtype=np.int64)
+    S[0, 1:] = 1
+    S[1:, 0] = -1
+    S[1:, 1:] = Q
+    H = np.eye(q + 1, dtype=np.int64) + S
+    if not np.array_equal(H @ H.T, (q + 1) * np.eye(q + 1, dtype=np.int64)):
+        raise RuntimeError("Paley construction failed")
+    return H.astype(float)
+
+
+def sdr_factors(position: np.ndarray, H: np.ndarray) -> np.ndarray:
+    """SDR replicate factors (notes above) of the units in sort positions
+    ``position``: ``1 + 2^(-3/2) (H[k mod R] - H[(k+1) mod R])``, (units × R)."""
+    R = H.shape[0]
+    k = np.asarray(position, dtype=np.int64)
+    return 1.0 + 2.0 ** -1.5 * (H[k % R] - H[(k + 1) % R])
+
+
+def draw_calibrated_replicates(problem_all: RegionProblem, truth: TruthDraw,
+                               rng: np.random.Generator, Xcal: np.ndarray,
+                               n_fitted: int, pi: float = PI) -> SurveyDraw:
+    """Simulation S-calR (notes above). ``Xcal``: the calibration variables of
+    the region's units (``problem_all``'s unit order); ``n_fitted``: the
+    number of fitted cells (the first columns), whose replicate factor is
+    returned in ``factor`` (stacked rows × 80)."""
+    inputs = problem_all.inputs
+    X = inputs.X_B.tocsr()
+    Z, C = inputs.Y_B.shape
+    zone = problem_all.zone_of_unit
+    step = round(1.0 / pi)
+    if not np.isclose(step * pi, 1.0):
+        raise ValueError("a systematic sample needs 1/pi to be an integer")
+    # the population's units in sort order (zone, then at random); every step-th
+    pop_rec = np.repeat(np.arange(truth.counts.size), truth.counts)
+    order = np.lexsort((rng.random(pop_rec.size), zone[pop_rec]))
+    picked = order[int(rng.integers(step))::step]              # sort order kept
+    copy_of = pop_rec[picked]                                  # sampled unit -> record
+    n = np.bincount(copy_of, minlength=truth.counts.size)
+    H = hadamard_paley()
+    R = H.shape[0]
+    s = np.flatnonzero(n > 0)
+    d = n[s] / pi
+    Xs = Xcal[s]
+    Tc = Xcal.T @ truth.counts.astype(float)
+    w, info = rake(d, Xs, Tc)
+    # SDR factors in the sampling order; the sampled units of a record summed
+    copy_rec = np.searchsorted(s, copy_of)                     # sampled unit -> position in s
+    f_copy = sdr_factors(np.arange(copy_rec.size), H)
+    F = np.zeros((s.size, R))
+    np.add.at(F, copy_rec, f_copy)                            # Σ over a record's copies
+    W = np.empty((s.size, R))
+    rep_info = []
+    for r in range(R):
+        W[:, r], ri = rake(F[:, r] / pi, Xs, Tc)
+        rep_info.append(ri)
+    Y = np.zeros((Z, C))
+    Yr = np.zeros((Z, C, R))
+    Xr = X[s]
+    for b in range(Z):
+        own = np.flatnonzero(zone[s] == b)
+        Xb = Xr[own]
+        Y[b] = np.asarray(Xb.T @ w[own]).ravel()
+        Yr[b] = np.asarray(Xb.T @ W[own])
+    D = Yr - Y[:, :, None]
+    var = SDR_FACTOR * np.square(D).sum(axis=2)
+    L = np.sqrt(SDR_FACTOR) * D[:, :n_fitted, :].transpose(1, 0, 2).reshape(n_fitted * Z, R)
+    c = (1.0 - pi) / pi ** 2
+    floor = np.where(Y == 0, c, 0.0)
+    scale = np.maximum(np.abs(Tc), 1.0)
+    gaps = np.abs(Xs.T @ W - Tc[:, None]) / scale[:, None]           # (controls, R)
+    methods = [ri["method"] for ri in rep_info]
+    g = w / d
+    values, counts = np.unique(np.round(f_copy, 4), return_counts=True)
+    info = {**info, "controls": Tc.tolist(), "achieved": (Xs.T @ w).tolist(),
+            "sampled_records": int(s.size), "sampled_units": int(copy_rec.size),
+            "population_units": int(pop_rec.size), "systematic_step": step,
+            "g_min": float(g.min()), "g_max": float(g.max()),
+            "replicates": int(R),
+            "replicate_methods": {m: methods.count(m) for m in sorted(set(methods))},
+            "replicate_iterations": [int(ri["iterations"]) for ri in rep_info],
+            "replicate_max_rel_gap": float(gaps.max()) if R else 0.0,
+            "replicate_max_rel_gaps": gaps.max(axis=0).tolist(),
+            "unit_factor_values": {f"{v:.4f}": int(k) for v, k in zip(values, counts)},
+            "factor_rank": int(np.linalg.matrix_rank(L)) if L.size else 0}
+    return SurveyDraw(Y=Y, var=var + floor, floor=floor, sampled_units=n, info=info, factor=L)
+
+
+class ReplicateSigma:
+    """``Σ̂ + ω² I`` in the engine's form for S-calR: ``d`` = the zero-cell
+    floor plus ``ω²``, the factor ``b = L`` (stacked rows × 80, rank at most
+    80; :func:`draw_calibrated_replicates`), untapered."""
+
+    is_tapered = False
+    groups = None
+
+    def __init__(self, L: np.ndarray, floor_stacked: np.ndarray, prior_var: float):
+        self.prior_var = float(prior_var)
+        self.d = np.asarray(floor_stacked, float) + self.prior_var
+        self.b = np.ascontiguousarray(L, dtype=float)
+        if self.b.ndim != 2 or self.b.shape[0] != self.d.size:
+            raise ValueError("L must have one row per stacked row")
+        self.rank = int(self.b.shape[1])
 
     def diagonal(self) -> np.ndarray:
         return self.d + np.square(self.b).sum(axis=1)
