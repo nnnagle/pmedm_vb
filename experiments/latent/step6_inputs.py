@@ -18,8 +18,11 @@ the same ``PMEDM_VB_DATA``). Each stage skips what it finds already written.
   held-out tables (``heldout_set(..., "default")`` at both levels;
   :class:`~pmedm_vb.assemble.heldout.HeldOut`) under it.
 * ``<puma>/pmedm_map.npz``: today's PMEDM, ``solve_map`` at ``α = 1``
-  (classic diagonal), zero-count variance floor, no taper (§9 items 4–5):
-  ``W`` (block groups × the PUMA's records), ``lam`` and its scalars.
+  (classic diagonal), zero-count variance floor, no taper (§9 items 4–5),
+  with ``N`` the published sum of the block-group totals ``Σ_b N_b`` (§12
+  item 1; ``build_puma``'s ``N`` is the PUMS weight total): ``W`` (block
+  groups × the PUMA's records), ``lam``, ``N`` and its scalars. A file
+  without ``N``, or with another, is refitted.
 * ``<puma>/records.npz``: per PUMA record (the problem's ``units`` order),
   its atom row and its calibration variables
   (:func:`~pmedm_vb.latent.calibration.calibration_variables`, for SBG's
@@ -35,6 +38,7 @@ the same ``PMEDM_VB_DATA``). Each stage skips what it finds already written.
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import os
 import time
@@ -162,11 +166,19 @@ def main() -> None:
                   cal_names, (Xcal.T @ problem.units["weight"].to_numpy(float)).tolist()))}
 
     map_path = puma_dir / "pmedm_map.npz"
-    if not map_path.exists():
+    N_pub = float(A.N_b.sum())
+    if map_path.exists():
+        with np.load(map_path, allow_pickle=True) as fit:
+            stale = "N" not in fit or not np.isclose(float(fit["N"]), N_pub)
+        if stale:
+            logger.info("%s: fitted with another N; refitting with N = %.1f", map_path, N_pub)
+    if not map_path.exists() or stale:
         start = time.perf_counter()
-        with stage(f"today's PMEDM: solve_map alpha {ALPHA}, floor {FLOOR}, no taper"):
-            result = solve_map(problem, alpha=ALPHA, taper=None, variance_floor=FLOOR)
-        save_npz(map_path, W=result.W, lam=result.lam, converged=result.converged,
+        with stage(f"today's PMEDM: solve_map alpha {ALPHA}, floor {FLOOR}, no taper, "
+                   f"N = {N_pub:.1f}"):
+            result = solve_map(dataclasses.replace(problem, N=N_pub), alpha=ALPHA, taper=None,
+                               variance_floor=FLOOR)
+        save_npz(map_path, W=result.W, lam=result.lam, N=N_pub, converged=result.converged,
                  n_iter=result.n_iter, objective=result.objective,
                  newton_decrement=result.newton_decrement,
                  max_abs_z=float(result.trace["max_abs_z"][-1]),
@@ -179,7 +191,8 @@ def main() -> None:
         checks["pmedm_map"] = {
             "converged": bool(fit["converged"]), "n_iter": int(fit["n_iter"]),
             "seconds": float(fit["seconds"]), "max_abs_z": float(fit["max_abs_z"]),
-            "W_shape": list(W.shape), "W_total": float(W.sum()), "N": float(problem.N),
+            "W_shape": list(W.shape), "W_total": float(W.sum()), "N": float(fit["N"]),
+            "N_pums_weights": float(problem.N),
             "W_min": float(W.min()),
             "zone_order_is_area_block_groups": bool(
                 [str(g) for g in fit["block_groups"]] == list(A.block_groups)),

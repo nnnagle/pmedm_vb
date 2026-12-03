@@ -226,7 +226,10 @@ Settled with the user before the stage 2 driver:
    and group-quarters totals equal. The totals module's conditioning on
    `Σ_b N_b = N_A` then leaves the means at `x` and projects their
    covariance onto the constraint; `N_A` is held fixed (its own uncertainty
-   is not carried).
+   is not carried). **Today's PMEDM is refitted with the same total**
+   (`N = Σ_b N_b`, `step6_inputs.py`; `build_puma`'s `N` replaced in a copy of
+   the problem, `assemble/` and `solvers/` unchanged), so both methods share
+   one total in the comparison and SBG's truth comes from that fit.
 2. **Each block group's total, `x_b`,** = its households (B25003) plus its
    share of the tract's group quarters (B26001, split by households,
    `area.py`'s rule). **Its variance** is the household total's own: SBG's
