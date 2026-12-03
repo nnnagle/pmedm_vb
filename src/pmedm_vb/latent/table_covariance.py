@@ -1,4 +1,4 @@
-"""Step 6's covariance check (``PLAN_latent_step6.md`` versions 5–6, §§13–14):
+"""Step 6's covariance check (``PLAN_latent_step6.md`` versions 5–8, §§13–16):
 the rows of a block-group problem as leaves and aggregates, the
 maximum-determinant reweighting B, and the direct and score checks.
 
@@ -38,6 +38,14 @@ error against the truth over the stacked rows, ``Σ`` given per tract
 ``a = K a_x`` (each leaf; each area's table total) the score ratio
 ``(a'Σ⁻¹e)² / (a'Σ⁻¹a)``, 1 on average where ``Σ`` carries the right
 information along ``a``, above 1 where it overstates it.
+
+**B with totals** (:func:`total_precisions`; §16). The leaves alone
+observed; per group the aggregates are each area's table total and the
+tract's (at the totals' own variances, not the leaves' summed) and, on
+request, each core tract cell (at its own variance: the tract MOE sets the
+cross-block-group covariance). A table given as *composition only* has
+``Σ_x + τUU'`` with ``τ → ∞`` (``U`` its areas' totals), precision
+``P − PU(U'PU)⁻¹U'P`` of rank ``n − |U|`` (derived here).
 """
 
 from __future__ import annotations
@@ -505,6 +513,119 @@ def reweight(rs: RowStructure, v: np.ndarray, L: np.ndarray | None, omega2: floa
 
 
 # --------------------------------------------------------------------------
+# B with totals: the leaves observed, totals and tract cells as targets (§16)
+# --------------------------------------------------------------------------
+
+
+def total_targets(rs: RowStructure, g: int, v: np.ndarray, totals: dict, tract_rows: np.ndarray
+                  ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, list, np.ndarray]:
+    """Group ``g``'s leaves and aggregates for B with totals: each block
+    group's table total and the tract's (``totals[(level, area, table)]``,
+    the total's own variance; an absent key, no target), and each of
+    ``tract_rows`` in the group (rows of ``rs`` summing block groups' leaves,
+    at ``v[row]``). An aggregate repeating a leaf or an earlier aggregate is
+    left out. Returns ``xs``, ``A``, ``v_x``, ``v_a``, the aggregates' kinds
+    and ``U`` (``xs.size × areas``: each area's total, for composition
+    only)."""
+    tract, table = rs.groups[g]
+    xs = np.flatnonzero(rs.x_group == g)
+    pos = {int(x): i for i, x in enumerate(xs)}
+    seen = {(i,) for i in range(xs.size)}
+    rows_a, v_a, kind = [], [], []
+
+    def add(idx, target, k):
+        key = tuple(sorted(int(i) for i in idx))
+        if key in seen or not np.isfinite(target):
+            return
+        seen.add(key)
+        row = np.zeros(xs.size)
+        row[list(key)] = 1.0
+        rows_a.append(row)
+        v_a.append(float(target))
+        kind.append(k)
+
+    areas = rs.x_area[xs]
+    if np.all(rs.x_level[xs] == "block group"):
+        bgs = np.unique(areas)
+        U = (areas[:, None] == bgs[None, :]).astype(float)
+        for b in bgs:
+            key = ("block group", int(b), table)
+            if key in totals:
+                add(np.flatnonzero(areas == b), totals[key], "block-group total")
+    else:
+        U = np.ones((xs.size, 1))
+    key = ("tract", int(tract), table)
+    if key in totals:
+        add(np.arange(xs.size), totals[key], "tract total")
+    for r in tract_rows:
+        idx = [pos[int(x)] for x in rs.K[r].indices]
+        add(idx, v[r], "tract cell")
+    A = np.array(rows_a) if rows_a else np.zeros((0, xs.size))
+    return xs, A, np.asarray(v, float)[rs.leaf_rows[xs]], np.array(v_a, float), kind, U
+
+
+@dataclass
+class TotalReweighting:
+    """B with totals over a problem: per group the leaves' precision."""
+
+    precision_x: list             # per group: (leaf indices, P)
+    rank: int                     # the precision's rank
+    table: pd.DataFrame           # per group: sizes, convergence, signs, stated tract total
+
+
+def total_precisions(rs: RowStructure, v: np.ndarray, totals: dict, *, tract_cells: bool,
+                     composition=(), omega2: float = 0.0, **kw) -> TotalReweighting:
+    """B with totals for every group (module notes): ``totals`` as in
+    :func:`total_targets`; ``tract_cells`` adds the core tract cells (``rs``'s
+    aggregate rows at tract level summing block groups' leaves);
+    ``composition``: tables with no information along their areas' totals;
+    ``ω²`` on each leaf, ``|a| ω²`` on an aggregate. With no totals and no
+    tract cells it is ``diag(v + ω²)`` over the leaves."""
+    by_group: dict[int, list[int]] = {}
+    if tract_cells:
+        for r in rs.aggregate_rows():
+            leaves = rs.leaf_rows[rs.K[r].indices]
+            if rs.row_level[r] == "tract" and np.all(rs.row_level[leaves] == "block group"):
+                by_group.setdefault(int(rs.x_group[rs.K[r].indices[0]]), []).append(int(r))
+    composition = set(composition)
+    precision, rec, rank = [], [], 0
+    for g, (tract, table) in enumerate(rs.groups):
+        xs, A, vx, va, kinds, U = total_targets(rs, g, v, totals,
+                                                np.array(by_group.get(g, []), int))
+        vx = vx + omega2
+        va = va + omega2 * A.sum(axis=1)
+        if A.shape[0]:
+            res = maxdet_weights(A, vx, va, **kw)
+        else:
+            res = MaxdetResult(1.0 / vx, np.zeros(0), True, 0, 0.0)
+        P = np.diag(res.mu) + A.T @ (res.nu[:, None] * A)
+        one = np.ones(xs.size)
+        try:
+            stated = float(one @ np.linalg.solve(P, one))
+        except np.linalg.LinAlgError:
+            stated = np.nan
+        comp = table in composition
+        if comp:
+            PU = P @ U
+            P = P - PU @ np.linalg.solve(U.T @ PU, PU.T)
+            P = 0.5 * (P + P.T)
+            stated = np.inf
+        r_g = xs.size - (U.shape[1] if comp else 0)
+        rank += r_g
+        precision.append((xs, P))
+        counts = {k: kinds.count(k) for k in ("block-group total", "tract total", "tract cell")}
+        rec.append({"tract": tract, "table": table, "leaves": int(xs.size),
+                    "bg_totals": counts["block-group total"], "tract_totals": counts["tract total"],
+                    "tract_cells": counts["tract cell"], "composition": comp, "rank": r_g,
+                    "converged": res.converged, "iterations": res.iterations,
+                    "max_rel_grad": res.max_rel_grad, "message": res.message,
+                    "mu_nonpositive": int((res.mu <= 0).sum()),
+                    "nu_negative": int((res.nu < 0).sum()),
+                    "stated_tract_total": stated})
+    return TotalReweighting(precision_x=precision, rank=rank, table=pd.DataFrame(rec))
+
+
+# --------------------------------------------------------------------------
 # Covariances per tract and the checks
 # --------------------------------------------------------------------------
 
@@ -517,6 +638,7 @@ class TractCovariance:
         self.rows = [np.flatnonzero(row_tract == t) for t in range(n_tracts)]
         self.blocks: list = [None] * n_tracts
         self.kind = None
+        self.rank = None
 
     @classmethod
     def diagonal(cls, d: np.ndarray, row_tract: np.ndarray, n_tracts: int, *,
@@ -545,15 +667,52 @@ class TractCovariance:
         out.kind = "dense"
         return out
 
+    @classmethod
+    def precision(cls, rs: RowStructure, precision_x: list, n_tracts: int, rank: int):
+        """``Σ⁻¹`` given per group over the leaves (``precision_x``: (leaf
+        indices, ``P``)); every other row's precision is 0. ``rank``: the
+        precision's rank (the direct check's dimension)."""
+        out = cls(rs.row_tract, n_tracts)
+        local = np.full(rs.n_rows, -1)
+        for rows in out.rows:
+            local[rows] = np.arange(rows.size)
+        parts: list[list] = [[] for _ in range(n_tracts)]
+        for xs, P in precision_x:
+            rows = rs.leaf_rows[xs]
+            t = np.unique(rs.row_tract[rows])
+            if t.size != 1:
+                raise AssertionError("a group crosses tracts")
+            parts[int(t[0])].append((local[rows], P))
+        blocks = []
+        for t, rows in enumerate(out.rows):
+            I, J, V = [], [], []
+            for loc, P in parts[t]:
+                I.append(np.repeat(loc, loc.size))
+                J.append(np.tile(loc, loc.size))
+                V.append(np.asarray(P).ravel())
+            if I:
+                blocks.append(sp.csr_matrix((np.concatenate(V), (np.concatenate(I), np.concatenate(J))),
+                                            shape=(rows.size, rows.size)))
+            else:
+                blocks.append(sp.csr_matrix((rows.size, rows.size)))
+        out.blocks = blocks
+        out.kind = "precision"
+        out.rank = int(rank)
+        return out
+
     def solve(self, t: int, X: np.ndarray) -> np.ndarray:
         """``Σ_tt⁻¹ X`` (rows of tract ``t``; a left-out row's precision is 0)."""
         blk = self.blocks[t]
+        if self.kind == "precision":
+            return np.asarray(blk @ X)
         if self.kind == "diagonal":
             inv = np.where(np.isinf(blk), 0.0, 1.0 / np.where(np.isinf(blk), 1.0, blk))
             return inv[:, None] * X if X.ndim == 2 else inv * X
         return cho_solve(blk, X)
 
     def dim(self) -> int:
+        if self.kind == "precision":
+            return self.rank
         if self.kind == "diagonal":
             return int(sum(np.isfinite(b).sum() for b in self.blocks))
         return int(sum(r.size for r in self.rows))
@@ -580,6 +739,30 @@ def directions(rs: RowStructure, keep_bg: np.ndarray | None = None) -> pd.DataFr
                     sub["x"].to_numpy()))
     for (tract, table), sub in frame.groupby(["tract", "table"]):
         rec.append(("total", "tract", table, int(tract), sub["x"].to_numpy()))
+    return pd.DataFrame(rec, columns=["family", "level", "table", "tract", "leaves"])
+
+
+def shared_directions(rs: RowStructure, pairs, keep_bg: np.ndarray | None = None) -> pd.DataFrame:
+    """Per pair of core tables ``(a, b)`` whose totals coincide, the leaves of
+    both summed, per block group and per tract (``table`` ``"a+b"``):
+    the family ``"shared total"`` (§16)."""
+    xb = rs.x_level == "block group"
+    tract_of_x = rs.row_tract[rs.leaf_rows]
+    rec = []
+    for a, b in pairs:
+        sel = xb & np.isin(rs.x_table, [a, b])
+        frame = pd.DataFrame({"x": np.flatnonzero(sel), "area": rs.x_area[sel],
+                              "tract": tract_of_x[sel], "table": rs.x_table[sel]})
+        if keep_bg is not None:
+            frame = frame[np.asarray(keep_bg, bool)[frame["area"].to_numpy()]]
+        name = f"{a}+{b}"
+        for _, sub in frame.groupby("area"):
+            if sub["table"].nunique() == 2:
+                rec.append(("shared total", "block group", name, int(sub["tract"].iloc[0]),
+                            sub["x"].to_numpy()))
+        for tract, sub in frame.groupby("tract"):
+            if sub["table"].nunique() == 2:
+                rec.append(("shared total", "tract", name, int(tract), sub["x"].to_numpy()))
     return pd.DataFrame(rec, columns=["family", "level", "table", "tract", "leaves"])
 
 
@@ -627,6 +810,7 @@ def direct_check_leaves(rw: Reweighting, e_x: np.ndarray) -> tuple[float, int]:
     return q, int(sum(xs.size for xs, _ in rw.precision_x))
 
 
-__all__ = ["MaxdetResult", "Reweighting", "RowStructure", "TractCovariance", "direct_check",
-           "direct_check_leaves", "direction_matrix", "directions", "group_targets", "maxdet_weights", "pruned_cells", "reweight",
-           "row_structure", "score_check"]
+__all__ = ["MaxdetResult", "Reweighting", "RowStructure", "TotalReweighting", "TractCovariance",
+           "direct_check", "direct_check_leaves", "direction_matrix", "directions",
+           "group_targets", "maxdet_weights", "pruned_cells", "reweight", "row_structure",
+           "score_check", "shared_directions", "total_precisions", "total_targets"]

@@ -14,6 +14,7 @@
 | 5 | 2026-12-03 | a covariance check before the stage 2 driver (§13): `λ = 1`, the tract-tapered replicate covariance (A) and a maximum-determinant table covariance (B) against SBG's survey error; the real data's tables checked for B's feasibility, replicate deviations and tract/block-group additivity |
 | 6 | 2026-12-03 | §13 amended (§14): B across both levels (tract cells as aggregates of their block groups', the hierarchy's double counting), implemented as the `all` set's rows with reweighted diagonal variances; `λ = 1` on the `all` set for reference; a score ratio added to the direct check, which alone cannot see double counting |
 | 7 | 2026-12-03 | §15: the first check's results; a second check: the core tract rows left out, each area's zeros merged (pruned cells), B over them, a per-row diagnostic and a scan for identities between tables |
+| 8 | 2026-12-03 | §16: the second check's results (the pruned cells rejected; the core tract rows left out); a third check: B with each table's totals and, as a variant, its tract cells as targets, the leaves alone observed; composition only for tables whose total another carries; a shared-total direction; the tract MOEs' content (real and SBG) |
 >
 > "Derived here" marks derivations made for this project, not taken from
 > the literature. "From memory" marks a literature claim not yet checked
@@ -401,3 +402,80 @@ variance against its leaves' sum.
 If 1 brings the score ratios near 1, the fit needs no engine change; if only
 2 does, the engine is generalized to per-area cells (each block group's rows
 its own aggregation of the base cells).
+
+## 16. The second check, and the third (version 8, 2026-12-03)
+
+**Results of the second check** (SBG, 3 replicates; the real 4701502). The
+score ratio along one direction is `χ²₁` where `Σ` is right: mean 1, median
+0.455. The log pools means, the per-table summary medians.
+
+* `default_noT_l1` (the core tables' tract rows left out): direct check
+  0.99; mean score ratios: block-group leaves 1.61 → 1.00, tract-only leaves
+  1.01, totals 3.09 → 1.82 (block group), 3.80 → 3.08 (tract). The tract
+  rows' double counting is gone; the totals remain overstated.
+* The pruned cells are rejected: `pruned_l1` 1.43, 1.20, 3.72, 7.53 and
+  `pruned_B` 20.9, 1.21, 3.08, 6.02 (same order). In SBG a zero estimate's
+  error is its cell's true count; a merged zero cell's error is its members'
+  summed, its variance one sampled unit's, `(1 − π)/π²` = 56: `e²/v` mean
+  4.07, 90th percentile 10.3 (block group). No engine change for per-area
+  cells.
+* By table (`default_noT_l1`, median ratios against 0.455): information
+  overstated along the totals of B01001 (4.23 block group, 12.3 tract),
+  B17024 (2.39), B03002 (1.42 tract); variance overstated along those of
+  B25003 (0.03), B08301 (0.07, 0.10), B19001 (0.33 block group). Removing
+  the tract rows halves B08301's tract-total information (0.20 → 0.10): the
+  default set has no totals, so a total's variance is its leaves' summed.
+  From SBG's design (derived here, not tested): the sample is systematic in
+  block-group order, so a block group's sampled households are nearly fixed
+  (B25003's owners and renters nearly cancel); a sampled household adds to
+  several person cells (B01001's leaves covary positively).
+* Zero leaves (default set): `e²/v` median 0.02, largest 129: the floor is
+  too large for most and too small for a few. Open.
+* **Identities between tables** (real data, same estimate and replicate
+  deviations): B01001 and B03002 totals (population) in 58 of 58 block
+  groups; B19001 and B25003 totals (households) in 58 of 58; B08301 and
+  C24010 totals in 36 of 58. Other pairs in at most 3 block groups each.
+  Each table's leaves carry its total, so the default set fits the
+  population twice and the households twice (three times with stage 2's
+  totals module); a per-table direction cannot see it.
+* **The tract MOEs** (the user): with the leaves' variances alone, a tract
+  cell's variance is `Σ_b Var(e_b)`; the published tract variance adds
+  `Σ_{b≠b'} Cov(e_b, e_b')`, one number per tract and cell. Given the
+  replicates it is redundant; to a `Σ` built from variances it is new.
+  Leaving the tract rows out at `λ = 1` loses it; keeping them counts the
+  estimate twice instead of using it.
+
+**The third check** (approved 2026-12-03), on SBG (3 replicates) and the
+real data. Observed: the default set's leaves (block-group leaves of the
+core tables, tract leaves of the tract-only tables), never the core tract
+rows. `Σ_x` per (tract, table) by B (§13), the leaves' targets their own
+variances, the aggregates':
+
+1. `noT_Btotal`: each block group's table total and each tract's, each at
+   the total's own variance (the `all` set's total row, not the leaves'
+   floors summed).
+2. `noT_Btract`: as 1, and each core tract cell (the sum of its block
+   groups' cells) at the published tract variance: the tract MOEs set the
+   cross-block-group covariance.
+3. `_dedup` of each: composition only (`Σ_x + τ UU'`, `τ → ∞`, `U` the
+   area totals; precision `P − PU(U'PU)⁻¹U'P`) for B03002 (its total is
+   B01001's) and B19001 (B25003's; in stage 2 B25003's total moves to the
+   totals module and B25003 becomes composition only as well).
+4. `default_noT_l1` for reference; each arm with and without `ω²`.
+
+Measures: the direct check (dimension: the precision's rank) and the score
+ratios by family, as before, plus a **shared-total** direction per block
+group and tract (B01001 + B03002 leaves; B19001 + B25003), and per tract and
+table each arm's stated tract-total variance against the tract total's own.
+On the real data and SBG: each core tract cell's variance against its block
+groups' summed, and each table total's against its leaves' summed, by table
+and level (does SBG's covariance resemble the ACS's); B with totals and
+tract cells on the real variances: convergence and signs. Tables whose
+default leaves do not sum to the published total are reported and left
+without total targets.
+
+If `noT_Btract_dedup` keeps the leaves near 1 and brings the totals, the
+shared totals and the tract cells near calibration, it is stage 2's `Σ`; if
+the tract cells break B (as in `all_B`), `noT_Btotal_dedup`, with what the
+real ratio says it loses. Either way the realized MAP is extended to dense
+per-tract `Σ` blocks (today it refuses all but a diagonal).
