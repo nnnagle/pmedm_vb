@@ -13,6 +13,7 @@
 | 4 | 2026-12-03 | the build's open choices (§12): `N_A` the published sum of the block-group totals; each total's variance its own (not its leaves' summed); tract functionals as sums of the block groups' allocations, drawn jointly within a tract; step 4c's classes at block-group scale |
 | 5 | 2026-12-03 | a covariance check before the stage 2 driver (§13): `λ = 1`, the tract-tapered replicate covariance (A) and a maximum-determinant table covariance (B) against SBG's survey error; the real data's tables checked for B's feasibility, replicate deviations and tract/block-group additivity |
 | 6 | 2026-12-03 | §13 amended (§14): B across both levels (tract cells as aggregates of their block groups', the hierarchy's double counting), implemented as the `all` set's rows with reweighted diagonal variances; `λ = 1` on the `all` set for reference; a score ratio added to the direct check, which alone cannot see double counting |
+| 7 | 2026-12-03 | §15: the first check's results; a second check: the core tract rows left out, each area's zeros merged (pruned cells), B over them, a per-row diagnostic and a scan for identities between tables |
 >
 > "Derived here" marks derivations made for this project, not taken from
 > the literature. "From memory" marks a literature claim not yet checked
@@ -353,3 +354,50 @@ the stacked form and over the leaves, which must agree.
 replicates: convergence, `ν < 0` and `μ < 0` counts, the reweighted
 variances against the published by table and level, and each total's
 variance against its leaves' sum.
+
+## 15. The first check, and the second (version 7, 2026-12-03)
+
+**Results of the first check** (SBG, 3 replicates; the real 4701502).
+
+* The tract rows of the six core tables equal the sums of their block
+  groups' rows exactly, in the estimate and in every replicate; every
+  subtotal equals the sum of its leaves likewise.
+* `λ = 1` on the default set: `e'Σ⁻¹e / dim` = 1.01 (the variances are
+  right); score ratios (without `ω²`): leaves of the tract-only tables 1.01,
+  block-group leaves 1.61, table totals 3.09 (block group) and 3.80 (tract):
+  the information is overstated where rows duplicate (the tract rows) and
+  along totals.
+* A: at `α` = 0.01 the direct check is 37, the score ratios 58–134; it does
+  not improve on `λ = 1` at any `α`.
+* B (the `all` set reweighted): direct check 3.0 (stacked and over the
+  leaves alike), score ratios 8.1 (block-group leaves), 5.1 and 3.5
+  (totals). On the real replicates 4,023 of 8,079 aggregates have `ν < 0`
+  and 30 leaves `μ ≤ 0`; not usable as built.
+* Within-table covariance differs in sign by table (aggregate variance over
+  its leaves' sum, real data, medians): B01001 1.26 (block group), B19001
+  0.66, B25003 0.77 (tract), B17024 0.84.
+* **Zero cells** (the user): a zero leaf and a zero subtotal carry the same
+  modelled variance although the subtotal is the leaves' sum, a known
+  inconsistency of the published MOEs. Merging each area's zeros in a table
+  into one cell (`assemble/rollup.py`'s `"prunedleaves"`, today's PMEDM's
+  roll-up) removes it: a set of zero cells says only that no sampled unit
+  fell in their union (derived here). It does not address overlapping
+  tables.
+
+**The second check** (approved 2026-12-03), on the same SBG replicates:
+
+1. `default_noT_l1`: the default set at `λ = 1` without the core tables'
+   tract rows (their information is the block groups'; under a diagonal
+   `Σ` the block groups carry each tract total at `Σ_b v_b`).
+2. The pruned cells (each area's leaves by `"prunedleaves"` on its own
+   estimates, the core tract rows left out): `λ = 1` over the cells, and B
+   with each area's nonzero subtotals as aggregates; on the real replicates
+   too.
+3. Per row, `e²/v` by set, kind (leaf, merged zero cell, subtotal, tract
+   aggregate), table and whether the estimate is zero; on the real data, a
+   scan for lines of different tables with the same estimate and replicate
+   deviations.
+
+If 1 brings the score ratios near 1, the fit needs no engine change; if only
+2 does, the engine is generalized to per-area cells (each block group's rows
+its own aggregation of the base cells).

@@ -32,13 +32,31 @@ Writes under ``<out>/<puma>/``:
   their ratio (B's in the stacked form and over the leaves);
 * ``sbg_scores.csv``: per replicate, arm, family (leaf, total), level and
   table, the directions' count, mean and median score ratio;
-* ``sbg_B_groups.csv``: B's groups per replicate;
+* ``sbg_B_groups.csv``: B's groups per replicate (the `all` set's and the
+  pruned cells');
+* ``sbg_z2.csv``: per set (default, all, pruned), level, table, kind (leaf,
+  block-group subtotal, tract from block groups, tract subtotal; cell, zero
+  cell, subtotal) and whether the estimate is zero, the rows' ``e²/v``:
+  count, mean, median, 90th percentile, largest;
+* ``real_identities.csv``: lines of different tables with the same estimate
+  and the same replicate deviations in an area (the same estimate published
+  twice), per pair the areas where they coincide;
+* ``real_pruned_B_groups.csv``, ``real_pruned_B_rows.csv``: B on the
+  published replicates over the pruned cells;
 * ``summary.json``.
+
+**Pruned cells** (§15): each area's leaves partitioned by the roll-up
+``"prunedleaves"`` (``assemble/rollup.py``, run on that area's own
+estimates: every nonzero leaf, the merged zero cells) with the core tables'
+tract rows left out; the aggregates are each area's nonzero subtotals
+(:func:`~pmedm_vb.latent.table_covariance.pruned_cells`).
 
 **Arms** (``ω²`` from ``area.py``'s rule; each arm with and without it):
 ``default_l1`` (``diag v``), ``default_A<α>`` (``diag(v − (1−α)s) +
-(1−α)(4/80) LL'`` within each tract), ``all_l1``, ``all_B`` (B's diagonal
-form, kept where some ``μ`` or ``ν`` is negative and reported so).
+(1−α)(4/80) LL'`` within each tract), ``default_noT_l1`` (``diag v``, the
+core tables' tract rows left out), ``all_l1``, ``all_B`` (B's diagonal
+form, kept where some ``μ`` or ``ν`` is negative and reported so),
+``pruned_l1`` (``diag v`` over the pruned cells), ``pruned_B``.
 """
 
 from __future__ import annotations
