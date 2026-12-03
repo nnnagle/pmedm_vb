@@ -326,3 +326,28 @@ not rerun on more replicates.
    truth used α = 0.01 only (§4.5). If that holds here (derived here, a
    prediction): against the survey's estimates `λ = 0` does better on B1
    and B2 than `λ = 1`; against the truth, as above, no difference.
+
+**The diagnostic's result** (2026-12-03; replicate 0, 13 units per arm; 90%
+coverage; `|z|90` the median over units of the 90th percentile of
+`|y − mean| / se`, `y` the survey's estimate):
+
+| arm | B1 vs truth | B1 vs survey | B1 `|z|90` | B2 vs truth | B2 vs survey | B2 `|z|90` | fitted `|z|90` |
+|---|---|---|---|---|---|---|---|
+| `λ = 0` | 0.888 | 0.885 | 5.66 | 0.822 | 0.822 | 6.79 | 0.86 |
+| `λ = 0.5` | 0.890 | 0.888 | 5.73 | 0.826 | 0.823 | 6.84 | 0.64 |
+| `λ = 1` | 0.891 | 0.887 | 5.74 | 0.827 | 0.824 | 6.82 | 0.46 |
+| S's FScut | 0.892 | 0.888 | 5.81 | 0.826 | 0.828 | 7.22 | 0.59 |
+
+* The prediction is not borne out: against the survey's own estimates too,
+  the held-out tables are the same at every `λ` (`|z|90` 1–1.5% lower at
+  `λ = 0`, coverage within 0.003).
+* The held-out predictions are 5.7–6.8 survey standard errors off at the
+  90th percentile, against 1.34–1.61 published standard errors in the
+  paper's block groups. Here the zones are PUMAs (`region_area`), where
+  survey errors are small beside the model's error; a shared-noise gain of
+  order one standard error would be swamped (derived here, a reading, not
+  tested). The question needs block-group zones (step 6).
+* The survey's own error against the truth, `|y − truth| / se` at the 90th
+  percentile: 1.53–1.59 for S-calR, about the `1.645/√1.14 ≈ 1.54` the
+  build's fake-data check implies (the replicate variance about 1.14× the
+  sampling variance); 1.61–1.69 for S.
