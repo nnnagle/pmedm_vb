@@ -11,6 +11,7 @@
 > | 2 | 2026-12-03 | §6 corrected (the build's scope, no change of design): model version 4–5's likelihood, conditioning, cut fit and realized MAP refuse tract rows and are extended, not reused as they stand |
 > | 3 | 2026-12-03 | the fitted set is the default (collapsed) constraint tables, not steps 1–2's `all` set, whose subtotals a diagonal `Σ` would double-count; statewide contributions rebuilt for it (§3) |
 | 4 | 2026-12-03 | the build's open choices (§12): `N_A` the published sum of the block-group totals; each total's variance its own (not its leaves' summed); tract functionals as sums of the block groups' allocations, drawn jointly within a tract; step 4c's classes at block-group scale |
+| 5 | 2026-12-03 | a covariance check before the stage 2 driver (§13): `λ = 1`, the tract-tapered replicate covariance (A) and a maximum-determinant table covariance (B) against SBG's survey error; the real data's tables checked for B's feasibility, replicate deviations and tract/block-group additivity |
 >
 > "Derived here" marks derivations made for this project, not taken from
 > the literature. "From memory" marks a literature claim not yet checked
@@ -250,3 +251,50 @@ Settled with the user before the stage 2 driver:
 4. **Classes:** step 4c's at block-group scale: fitted (the default set's
    cells), B1 and B2 (§9 item 3), rare, joint, households by size, the
    block-group totals.
+
+## 13. The covariance check (version 5, 2026-12-03)
+
+**Why.** `λ = 1`'s diagonal `Σ` counts correlated estimates as independent
+evidence: the leaves of a table whose total is known more precisely than
+their variances' sum implies (a negative covariance overstates the
+information about the table's composition, about twofold for two cells;
+derived here), tables that overlap, and a tract cell beside the same cell of
+its block groups. Two corrections are checked before the stage 2 driver
+(a third, replacing a leaf by the table's total, is dropped: it skews the
+altered leaf).
+
+* **A. Tract-tapered replicate covariance:** `Σ = D + (1 − α)(4/80) LL'`, the
+  low-rank term kept between rows of one tract (its rows and its block
+  groups'), `Sigma`'s `groups` and today's PMEDM's `taper="tract"`. At
+  PUMA scale a small `α` did not suit the primal problem (it did the dual's,
+  with a separate regularizing term); this asks whether it does at
+  block-group scale.
+* **B. Maximum-determinant table covariance** (derived here; the
+  determinant-maximization setting of Vandenberghe, Boyd and Wu 1998, from
+  memory): per area and table, with leaves of variances `v` and the table's
+  published aggregates (total, subtotals; rows `a_j` of `A`) of variances
+  `v_A`, `Σ_t` maximizes `log det` subject to `diag Σ_t = v` and
+  `a_j'Σ_t a_j = v_A,j`. Its optimality conditions give
+  `Σ_t⁻¹ = diag(μ) + A' diag(ν) A`: the leaves and the aggregates as
+  independent observations of variances `1/μ`, `1/ν`, chosen so the implied
+  variances are the published ones (the `all` set with a diagonal `Σ` is
+  this form with `μ = 1/v`, `ν = 1/v_A`, hence its double counting). Solved
+  by Newton on the convex dual
+  `−log det(diag μ + A'diag(ν)A) + μ'v + ν'v_A`. It leaves the overlaps
+  between tables; it may be infeasible where published variances are
+  rounded or modelled (zero cells).
+
+**The check** (no fitting): `e'Σ⁻¹e / dim`, `e` the survey error against the
+truth (step 5c §8's direct check), overall, by level and by table (each
+table's marginal block of `Σ`), with and without `ω² I`.
+
+1. **SBG**, 3 replicates: `λ = 1`; A at `α ∈ {0.01, 0.1, 0.25, 0.5, 1}`; B
+   with the aggregates' variances from the replicates. `draw_survey`
+   returns its replicate deviations.
+2. **The real data** (4701502, cached tables only): whether each `all`-set
+   subtotal is a sum of default leaves; the share of (area, table) pairs for
+   which B is feasible; whether replicate deviations exist for every default
+   table at both levels; whether the tract estimates equal the sums of their
+   block groups' for the cells published at both levels.
+3. **Decision:** `Σ` for stage 2 chosen from 1–2 and brought to the user
+   before the driver.
