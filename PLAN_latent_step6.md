@@ -16,6 +16,7 @@
 | 7 | 2026-12-03 | §15: the first check's results; a second check: the core tract rows left out, each area's zeros merged (pruned cells), B over them, a per-row diagnostic and a scan for identities between tables |
 | 8 | 2026-12-03 | §16: the second check's results (the pruned cells rejected; the core tract rows left out); a third check: B with each table's totals and, as a variant, its tract cells as targets, the leaves alone observed; composition only for tables whose total another carries; a shared-total direction; the tract MOEs' content (real and SBG) |
 | 9 | 2026-12-03 | §17: the third check's results (totals fix the household tables and the tract totals; tract cells rejected; B01001 still overstated); a fourth check: variances from an independent survey, B01001's sex subtotals, the signed score |
+| 10 | 2026-12-03 | §18: the fourth check's results (the overstatement is the variances' dependence on their own estimates; the sex subtotals dropped; `Σ`'s structure `noT_Btotal_dedup`); a fifth check: a generalized variance function evaluated at the estimates and at the truth |
 >
 > "Derived here" marks derivations made for this project, not taken from
 > the literature. "From memory" marks a literature claim not yet checked
@@ -536,3 +537,74 @@ that survey's error:
    variances: read only if 1 does not explain it. Built in the same run.
 3. The signed score `a'Σ⁻¹e / √(a'Σ⁻¹a)` per direction, its mean by table:
    0 where the weighted errors are centred.
+
+## 18. The fourth check, and the fifth (version 10, 2026-12-03)
+
+**Results of the fourth check** (SBG, 3 replicates; the first survey of
+each the third check's, its arms reproduced to the printed digits). Median
+score ratios against 0.455; `z` the signed score.
+
+* With the variances of an independent survey of the same truth
+  (`noT_Btotal_dedup_indep`), B01001's total 0.43 (block group), 0.38
+  (tract), mean `z` 0.00, 0.03; the B01001 + B03002 shared total the same;
+  B17024 0.39. With the survey's own variances: 3.92, 10.17, mean `z`
+  −2.04, −3.07. Every table's mean `z` within ±0.13 with independent
+  variances; −3.7 to +0.2 with its own.
+* The overstatement along the totals is the variances' dependence on their
+  own estimates: a cell estimated below its truth gets a small variance and
+  a large weight, the weighted errors are biased low. Not covariance.
+* B01001's sex subtotals (23 default leaves each, exact) change nothing
+  (3.92 → 4.06, 10.17 → 9.82; 0.43 → 0.47, 0.38 → 0.45 independent):
+  dropped.
+* With independent variances the leaves' mean ratio is 0.92, the totals'
+  0.63–0.95, the direct check 0.89: variance somewhat overstated (B08301
+  0.13, B25003 0.27). Totals still matter: B25003's total 0.27 against 0.03
+  at `λ = 1`.
+* `Σ`'s structure: `noT_Btotal_dedup`. The published MOEs come from the
+  sample that gives the estimates, so the real data behave as the arms with
+  their own variances.
+
+**Literature** (looked up 2026-12-03). Generalized variance functions
+(GVFs) model an estimate's variance as a function of the estimate; a common
+form relates the relative variance to its inverse, `v = aY + bY²` (Wolter,
+*Introduction to Variance Estimation*, as cited by Cho 2013, BLS; Wolter
+not read). The ACS publishes table MOEs from successive difference
+replicates and gives design factors for PUMS users (ACS PUMS handbook 2021,
+ch. 5). Fay–Herriot models commonly smooth the direct variances (You 2021,
+*Survey Methodology* 47(2)); counts and their variances are also modelled
+jointly (BLS / arXiv 2210.14366). That an outlying direct estimate from a
+small sample also has a small estimated variance is stated in a University
+of Washington technical report (no. 583, 2011; seen through a search
+summary, not read). No formal derivation of the resulting bias of
+inverse-variance weighting was found; the evidence here is SBG's.
+
+**The variance function.** Per table, level and series (the default
+leaves; the table totals): `f(Y) = aY + bY²`, `a, b ≥ 0`, by nonnegative
+least squares of `v̂/Ŷ` on `(1, Ŷ)` over the series' nonzero estimates.
+
+**The fifth check** (approved 2026-12-03), on the same SBG replicates and
+first survey, `noT_Btotal_dedup` with and without `ω²`, the variances (and
+B's targets) from:
+
+1. `own`: survey 1's replicate variances (reference; the fourth check's);
+2. `indep`: survey 2's (reference);
+3. `gvf_est` (option 2): `f` fitted to survey 1's pairs at survey 1's
+   estimates; a zero estimate keeps its floor (one sampled unit's
+   variance);
+4. `gvf_truth` (option 1's ceiling): the same `f` at `max(truth, 1)`.
+
+Also, for SBG's survey 1 and for the published real data, `a`, `b` and the
+fit's spread (median `|log(v̂/f(Ŷ))|`) per table, level and series.
+
+**Rule** (at `ω² = 0`). Calibrated: every table's mean `z` within ±0.2 for
+the totals and the shared totals, and the pooled median ratios within
+0.3–0.6. If `gvf_est` is calibrated: option 2, a fixed `Σ` in stage 2. If
+only `gvf_truth`: option 1, stage 2 alternating the fit and `f` at the
+fitted mean, the driver comparing the realized fit with this ceiling. If
+neither: the form is revisited (per-table design effects, zeros) and
+brought back to the user.
+
+Directions without information (a composition-only table's own totals,
+`a'Σ⁻¹a` at rounding level) are left out of the summaries and the rule;
+in §§16–17 they entered the pooled total medians as zeros (B03002 and
+B19001 under `_dedup`), lowering them.
