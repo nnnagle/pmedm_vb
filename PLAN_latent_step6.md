@@ -12,6 +12,7 @@
 > | 3 | 2026-12-03 | the fitted set is the default (collapsed) constraint tables, not steps 1–2's `all` set, whose subtotals a diagonal `Σ` would double-count; statewide contributions rebuilt for it (§3) |
 | 4 | 2026-12-03 | the build's open choices (§12): `N_A` the published sum of the block-group totals; each total's variance its own (not its leaves' summed); tract functionals as sums of the block groups' allocations, drawn jointly within a tract; step 4c's classes at block-group scale |
 | 5 | 2026-12-03 | a covariance check before the stage 2 driver (§13): `λ = 1`, the tract-tapered replicate covariance (A) and a maximum-determinant table covariance (B) against SBG's survey error; the real data's tables checked for B's feasibility, replicate deviations and tract/block-group additivity |
+| 6 | 2026-12-03 | §13 amended (§14): B across both levels (tract cells as aggregates of their block groups', the hierarchy's double counting), implemented as the `all` set's rows with reweighted diagonal variances; `λ = 1` on the `all` set for reference; a score ratio added to the direct check, which alone cannot see double counting |
 >
 > "Derived here" marks derivations made for this project, not taken from
 > the literature. "From memory" marks a literature claim not yet checked
@@ -298,3 +299,57 @@ table's marginal block of `Σ`), with and without `ω² I`.
    block groups' for the cells published at both levels.
 3. **Decision:** `Σ` for stage 2 chosen from 1–2 and brought to the user
    before the driver.
+
+## 14. The covariance check, amended (version 6, 2026-12-03)
+
+**The nesting.** `constraints.default_tables` and `assemble/hierarchy.py`
+record that a tract's estimate is the sum of its block groups' estimates,
+replicate by replicate, for the six core tables; at `λ = 1` each core tract
+total is counted twice. `hierarchy.py` removes the duplicate in the dual
+(today's PMEDM, `hierarchy="tract"`). Item 2 of §13 checks the additivity on
+4701502.
+
+**B across levels** (derived here). Per tract and table, the variables are
+the leaves `x`: the block groups' leaf cells of a core table, the tract's of
+a tract-only table. Every other row is an aggregate `a_j'x`: a block group's
+subtotal, a tract cell of a core table (its block groups' cell summed), a
+tract subtotal. The maximum-determinant `Σ_x` (§13) matches every leaf's and
+every aggregate's variance. Published subtotals that are not the sums of
+their children (`TreeLine.additive` false, `B23001`'s 65-and-over groups),
+and those above them, are left out; an aggregate equal to a leaf or to
+another aggregate is kept once.
+
+**The diagonal form** (derived here). With `y = Kx` the rows (leaves and
+aggregates) and `Σ_s = diag(1/μ on leaf rows, 1/ν on aggregate rows)`,
+`K'Σ_s⁻¹K = Σ_x⁻¹`, and by Woodbury `K'(Σ_s + KCK')⁻¹K = (Σ_x + C)⁻¹` with
+determinants differing by a constant, for any `C`. So the `all` set's rows
+with the diagonal `Σ_s` give the proper likelihood up to a constant, the
+model's realization included, wherever `Y`, the mean and the realization
+respect the aggregation (the tract cells share the block-group cells' base
+columns; a subtotal's column is its leaves'). B is then `λ = 1`'s code path
+with other variances. It fails where `ν_j < 0` (or `μ_k < 0`): the parts of
+an aggregate correlated positively. Targets: from
+`Σ_0 = diag(v − s) + (4/80) LL'` (`v` the floored variance, `s` its
+replicate part), which matches every leaf and aggregate and makes B feasible
+wherever `Σ_0` is nonsingular; with `ω²`, `ω²` on each leaf (`|a| ω²` on an
+aggregate).
+
+**Measures.** For each `Σ`, with `e` the survey error against the truth:
+`e'Σ⁻¹e / dim` (§13), and the **score ratio**
+`(a'Σ⁻¹e)² / (a'Σ⁻¹a)` over directions `a = K a_x`: each leaf, and each
+area's table total. It averages 1 where `Σ` carries the right information
+in that direction, above 1 where it overstates it. The direct check alone
+cannot see double counting: for a diagonal `Σ` with the right variances
+`E[e'Σ⁻¹e] = tr(Σ⁻¹Σ_true) = dim` whatever the correlations (derived here).
+By table, level and family; with and without `ω²`.
+
+**Arms** on SBG (3 replicates, one survey per replicate, every set estimated
+from it): default set at `λ = 1`; A on the default set at
+`α ∈ {0.01, 0.1, 0.25, 0.5, 1}`; the `all` set at `λ = 1` (the unweighted
+double counting); B (the `all` set reweighted), its direct check computed in
+the stacked form and over the leaves, which must agree.
+
+**The real data** (§13 item 2) adds B's reweighting on the published
+replicates: convergence, `ν < 0` and `μ < 0` counts, the reweighted
+variances against the published by table and level, and each total's
+variance against its leaves' sum.
