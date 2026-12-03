@@ -11,7 +11,7 @@
 > | 3 | 2026-12-02 | checked against the ACS's documentation (ch. 12, 2022): the factor formula, order 80, 4/80 and the systematic design confirmed; the Hadamard matrix's first row (all ones) no longer used, rows paired as in the chapter's example (§2) |
 > | 4 | 2026-12-02 | approved; §8: the results on replicate 0 (stage 2 and C3 fail on fitted and rare cells, too narrow and unbiased; C3 does not mix) and a test of the covariance's rank: stage 2 on S-calR with the replicate covariance shrunk toward its diagonal |
 > | 5 | 2026-12-03 | §9: the §8 arms' results; reviewed (rule 2 of §8): `λ = 1` adopted as S-calR's covariance; C3 reruns on it (block backend); a diagnostic scores stage 2 against the survey's own estimates as well as the truth |
-> | 6 | 2026-12-03 | §10: C3 at `λ = 1` on replicate 0: mixes, calibrated in every class but households by size (90% 0.830); §5's second rule applies, the model review resumes (the basis next) |
+> | 6 | 2026-12-03 | §10: C3 at `λ = 1` on replicate 0: mixes, calibrated in every class but households by size (90% 0.830); §5's second rule applies, the model review resumes (the basis next); by size, the failure is households of 1 and 2 persons, unbiased and too narrow (hypothesis: the diagonal `Σ` double-counts household size and household type's living-alone cells); for review |
 >
 > "Derived here" marks derivations made for this project, not taken from
 > the literature. "From memory" marks a literature claim not yet checked
@@ -398,5 +398,39 @@ simulation (§5's first rule needs both to pass). The model review resumes,
 the basis next; its plan is to be drafted. A possible reading, not tested:
 under S-calR the pinned zone totals narrow the household counts' intervals,
 so a bias of the size seen under S now falls outside them more often.
-`diagnose_step5.py` on these units (bias by household size) is to be added
-here.
+
+**By household size** (`diagnose_step5.py`, the 13 units; 58 zones each;
+90% / 50% coverage, mean z, median relative bias of the posterior mean;
+S's C3 on the same units from `PLAN_latent_step5b.md` §9 where recorded):
+
+| size | C3, S-calR `λ = 1` | C3, S |
+|---|---|---|
+| 1 | 0.638 / 0.276; z +0.00; +0.1% | 0.81; z −0.34; +0.8% |
+| 2 | 0.724 / 0.328; z −0.10; 0.0% | 0.81; z −0.31; +0.7% |
+| 3 | 0.828 / 0.414; z −0.02; −0.2% | — |
+| 4 | 0.897 / 0.466; z +0.18; −0.3% | — |
+| 5 | 0.914 / 0.414; z −0.02; +0.3% | — |
+| 6 | 0.879 / 0.483; z +0.14; −0.4% | 0.90; z +0.46; −2.6% |
+| 7+ | 0.897 / 0.466; z +0.32; −3.8% | 0.83; z +0.44; −3.4% |
+| persons in 7+ | 0.862 / 0.466; z +0.36; −4.0% | — |
+
+The class fails on households of 1 and 2 persons, which are unbiased (mean
+z about 0, bias at most 0.1%) and covered far too narrowly, PIT heavy in both
+tails (size 1: 0.259 above 0.9, 0.190 below 0.1). That is not the
+large-household lean, which persists at about S's size (7+ households 3.8%
+short, z +0.32) but is covered within the band. Sampler and stage 2 agree on
+these functionals (mean difference about 0.01–0.06 stage 2 sd), so the
+narrowness is the model's at `λ = 1`, not C3's. The zone totals: C3 0.948 /
+0.466, the module itself 0.931 / 0.586 (expected from 50 draws 0.908 /
+0.537).
+
+**A hypothesis** (derived here, not tested): household size (sizes 1 to 7+)
+and household type are both in set A, and household type's two "living
+alone" cells (`HHT` 4 and 6) sum to the 1-person households, so in a
+simulated sample the two estimates are the same weighted count. At `λ = 1`
+`Σ` is diagonal and counts them as two independent measurements of one
+quantity, so the posterior is too sure of it; size 2 and the rest follow
+through the pinned zone total. S's `Σ̂` (the sample's own covariance within
+a zone) carries that dependence exactly, and so did `λ = 0`, at the cost of
+§8's rank problem. If so, the failure belongs to `λ = 1`'s diagonal, not to
+the model's basis, and the real ACS covariance has the same issue (step 6).
