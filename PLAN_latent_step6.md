@@ -199,3 +199,18 @@ Not yet projected. The scale is about one region of the regional run (57
 zones against 4–6, but `N_P` about a fifth of a region's), so stage 2 at
 minutes to an hour per replicate and C3 at tens of minutes per replicate are
 plausible (derived here, not measured); the build's benchmark sets it.
+
+## 11. The inputs (2026-12-03)
+
+`step6_inputs.py` on 4701502 (default set): every check passes. 24 tracts,
+59 block groups, 7,960 rows (135 tract cells, 80 block-group cells, each
+block-group cell's column equal to the tract cell's of the same name); the
+held-out tables 104 cells at each level; `T`'s rows equal `X` and the
+held-out `X` for the PUMA's records; `Σ_b N_b` = 43,089 against `N` =
+43,375 (0.993); one block group with `N_b = 0` (470930058103); group
+quarters 680 published by tract against 966 by PUMS weights. Today's
+PMEDM (`α` = 1, zero-count floor) converged in 8 iterations (max `|z|`
+9.10). Its block-group totals differ from `N_b` by −20% to +23% (median
++3.7%) and it places 11.9 units on the block group with `N_b = 0`; SBG takes
+`N_b` for the totals and `W` only for each block group's composition (§4),
+so neither enters the truth.
