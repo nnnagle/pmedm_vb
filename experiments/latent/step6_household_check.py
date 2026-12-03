@@ -28,6 +28,13 @@ total dropped; the direct check adds ``Σ e²/v`` over the block groups.
 **The real data**: ``f`` at the published estimates, clipped, B25003
 composition only (the clipping report).
 
+**With vacancy** (``--vacancy``; §21): the surveys from
+:func:`~pmedm_vb.latent.block_groups.draw_survey_vacancy`, block group ``b``'s
+vacant units the published B25002 count rounded (``step6_vacancy_inputs.py``'s
+``vacancy.npz``); ``household_gvf.csv`` and the log compare the variance
+functions of the household totals (B25003's) and of the vacant counts, real
+against each SBG survey.
+
 Writes under ``<out>/<puma>/`` the files ``step6_clip_check.py`` writes,
 with ``sbg_household.csv`` (per replicate, arm, ``ω²`` and block group:
 the estimate, truth, variance, ``z``).
@@ -67,6 +74,12 @@ FAMILIES = ("total", "shared total", "household total")
 RESPONSE = 2.0 / 3.0
 
 
+def gvf_row(f) -> dict:
+    """A variance function's coefficients (``None`` if unfitted)."""
+    return {"n": None if f is None else f.n, "a": None if f is None else f.a,
+            "b": None if f is None else f.b, "spread": None if f is None else f.spread}
+
+
 def household_scores(e: np.ndarray, v: np.ndarray, tracts: np.ndarray) -> pd.DataFrame:
     """The household module's directions: each block group's ``e/√v`` and
     each tract's ``Σe/√Σv`` (block groups with ``v > 0``)."""
@@ -92,6 +105,8 @@ def main() -> None:
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--replicates", type=int, default=3)
     parser.add_argument("--seed", type=int, default=20261203)
+    parser.add_argument("--vacancy", action="store_true",
+                        help="SBG with vacant units (§21; needs vacancy.npz)")
     args = parser.parse_args()
     os.environ.setdefault(OFFLINE_ENV, "1")
 
@@ -101,7 +116,11 @@ def main() -> None:
     from pmedm_vb.assemble.prior import prior_variance
     from pmedm_vb.embed.config import load_config
     from pmedm_vb.latent.area import block_group_units
-    from pmedm_vb.latent.block_groups import draw_survey, draw_truth_allocation
+    from pmedm_vb.latent.block_groups import (
+        draw_survey,
+        draw_survey_vacancy,
+        draw_truth_allocation,
+    )
     from pmedm_vb.latent.table_covariance import (
         TractCovariance,
         direct_check,
@@ -112,6 +131,7 @@ def main() -> None:
         shared_directions,
         total_precisions,
     )
+    from pmedm_vb.latent.variance_function import fit_variance_function
 
     t_start = time.perf_counter()
     config = load_config(args.config)
@@ -184,6 +204,30 @@ def main() -> None:
         """The default rows and the totals of a table pair (estimates or variances)."""
         return stacked(Y_T[:, :jT], Y_B[:, :jB]), stacked(Y_T[:, jT:], Y_B[:, jB:])
 
+    gvf_rows = [{"source": "real", "series": f"{HOUSEHOLDS} {lv}", **gvf_row(fits_real.get(
+        (HOUSEHOLDS, lv, "totals")))} for lv in ("block group", "tract")]
+    if args.vacancy:
+        with np.load(src / "vacancy.npz") as vz:
+            vac = {k: vz[k] for k in vz.files}
+        bg_ids = pdef.block_groups["block_group_geoid"].astype(str).to_numpy()
+        if not np.array_equal(vac["bg_geoid"].astype(str), bg_ids):
+            raise SystemExit("vacancy.npz's block groups are not the problem's")
+        V_b = np.rint(np.maximum(vac["bg_vacant_est"], 0.0)).astype(np.int64)
+        summary["vacant_units"] = int(V_b.sum())
+        gvf_rows += [{"source": "real", "series": f"vacant {lv}", **gvf_row(
+            fit_variance_function(vac[f"{p}_vacant_est"], vac[f"{p}_vacant_var"]))}
+            for lv, p in (("block group", "bg"), ("tract", "tract"))]
+
+        def survey(truth, rng):
+            return draw_survey_vacancy(truth, V_b, X_B, X_T, Xcal, bg_tract, nT, rng,
+                                       response=RESPONSE)
+    else:
+        def survey(truth, rng):
+            return draw_survey(truth, X_B, X_T, Xcal, bg_tract, nT, rng, response=RESPONSE)
+    info_keys = ("population_units", "selected_units", "sampled_units", "g_min", "g_max")
+    if args.vacancy:
+        info_keys += ("selected_vacant", "noninterview_cells", "framed_tracts", "tracts",
+                      "households_estimate", "households_true")
     hh_bg = np.flatnonzero(keep_bg)
     hh_keys = [("block group", int(b), HOUSEHOLDS) for b in hh_bg]
     hh_tract = np.asarray(bg_tract)[hh_bg]
@@ -193,14 +237,16 @@ def main() -> None:
         rng2 = np.random.default_rng([args.seed, SEED_TAG, rep, SECOND_TAG])
         with stage(f"SBG replicate {rep}"):
             truth = draw_truth_allocation(W, N_int, rng)
-            first = draw_survey(truth, X_B, X_T, Xcal, bg_tract, nT, rng, response=RESPONSE)
-            second = draw_survey(truth, X_B, X_T, Xcal, bg_tract, nT, rng2,
-                                 response=RESPONSE)
+            first = survey(truth, rng)
+            second = survey(truth, rng2)
             true_B, true_T = truth.tables(X_B, X_T, bg_tract, nT)
         for k, sv in (("first", first), ("second", second)):
-            surveys.append({"replicate": rep, "survey": k, **{
-                f: sv.info[f] for f in ("population_units", "selected_units", "sampled_units",
-                                        "g_min", "g_max")}})
+            surveys.append({"replicate": rep, "survey": k, **{f: sv.info[f] for f in info_keys}})
+            if args.vacancy:
+                gvf_rows += [{"source": f"SBG {rep} {k}", "series": f"vacant {lv}", **gvf_row(
+                    fit_variance_function(y, v))}
+                    for lv, y, v in (("block group", sv.vacant_B, sv.vacant_var_B),
+                                     ("tract", sv.vacant_T, sv.vacant_var_T))]
         Y, Y_all = parts(first.Y_T, first.Y_B)
         v1, v1_all = parts(first.var_T, first.var_B)
         v2, v2_all = parts(second.var_T, second.var_B)
@@ -210,6 +256,9 @@ def main() -> None:
         _, var2 = totals_of(rs, names_all, root, Y_all, v2_all, nT, B)
         t_est, _ = totals_of(rs, names_all, root, T_all, T_all, nT, B)
         fits = fit_series(rs, Y, v1, est, var1)
+        gvf_rows += [{"source": f"SBG {rep} first", "series": f"{HOUSEHOLDS} {lv}",
+                      **gvf_row(fits.get((HOUSEHOLDS, lv, "totals")))}
+                     for lv in ("block group", "tract")]
         unfitted |= {k for k, f in fits.items() if f is None}
         sources = {
             "own": (v1, var1),
@@ -270,6 +319,10 @@ def main() -> None:
     pooled = scores[scores["table"] == "(all)"].groupby(
         ["arm", "omega2", "family", "level"])[["mean_ratio", "median_ratio", "mean_z"]].mean(
         ).reset_index()
+    gvf = pd.DataFrame(gvf_rows)
+    write_text(out / "household_gvf.csv", gvf.to_csv(index=False))
+    summary["vacancy"] = bool(args.vacancy)
+    summary["household_gvf"] = gvf_rows
     summary["response"] = RESPONSE
     summary["surveys"] = surveys
     summary["unfitted_series"] = sorted("/".join(k) for k in unfitted)
@@ -287,6 +340,11 @@ def main() -> None:
     pd.set_option("display.max_rows", 300)
     logger.info("surveys (response %.3f):\n%s", RESPONSE,
                 pd.DataFrame(surveys).round(3).to_string(index=False))
+    logger.info("variance functions f(Y) = aY + bY² of the household totals and vacant "
+                "counts, real against SBG:\n%s",
+                gvf.pivot_table(index="series", columns="source", values="a").round(2).to_string())
+    logger.info("their b:\n%s", gvf.pivot_table(index="series", columns="source",
+                                                 values="b").round(5).to_string())
     logger.info("direct check (mean over replicates):\n%s",
                 direct.groupby(["arm", "omega2"])["ratio"].mean().unstack().round(3).to_string())
     for col in ("mean_ratio", "median_ratio", "mean_z"):

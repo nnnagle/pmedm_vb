@@ -37,6 +37,31 @@ and block groups for zones):
 The replicate deviations are returned only on request (``deviations=True``;
 ``PLAN_latent_step6.md`` §14's covariance check): the fit at ``λ = 1`` uses
 the variances alone.
+
+**With vacancy** (:func:`draw_survey_vacancy`; ``PLAN_latent_step6.md``
+§21, after the ACS's housing-unit weighting, Design and Methodology 2024,
+ch. 11–12):
+
+* the frame adds block group ``b``'s ``V_b`` vacant units to its
+  households and group-quarters persons, in the same sort; a systematic
+  1-in-``1/π`` sample over all of them;
+* households and group-quarters persons respond with probability ``ρ``
+  (missing at random); vacant units are always identified;
+* noninterview adjustment: households in tract cells (tracts in order, a
+  tract with nonresponses and fewer than ``min_responses`` responding
+  households joined to the next, the last such to the previous), responding
+  households times the cell's selected over responding weight,
+  nonrespondents 0, vacant units 1; group-quarters persons in one cell;
+* tract frame counts: in a tract with at least ``frame_min`` housing
+  units, the responding households' and vacant units' weights
+  ratio-adjusted to its housing units;
+* raking at the PUMA to housing units, group-quarters persons and persons
+  by sex × broad age (the truth's), and households to their own estimate
+  after the frame counts;
+* replicate factors for every selected unit in sampling order, the base
+  weights ``f/π`` taken through every step again with the full sample's
+  cells; a zero estimate's floor ``(1 - πρ)/(πρ)²``; vacant units' counts
+  estimated alongside.
 """
 
 from __future__ import annotations
@@ -111,6 +136,10 @@ class BlockGroupSurvey:
     info: dict
     dev_B: np.ndarray | None = None    # (B, J_B, R) replicate estimates minus Y_B
     dev_T: np.ndarray | None = None    # (n_tracts, J_T, R)
+    vacant_B: np.ndarray | None = None      # (B,) estimated vacant units (with vacancy)
+    vacant_var_B: np.ndarray | None = None
+    vacant_T: np.ndarray | None = None      # (n_tracts,)
+    vacant_var_T: np.ndarray | None = None
 
 
 def systematic_sample(truth: AllocationTruth, bg_tract: np.ndarray,
@@ -215,3 +244,175 @@ def draw_survey(truth: AllocationTruth, X_bg: sp.spmatrix, X_tract: sp.spmatrix,
         dev = {"dev_B": EB[:, :, 1:] - Y_B[:, :, None], "dev_T": ET[:, :, 1:] - Y_T[:, :, None]}
     return BlockGroupSurvey(Y_B=Y_B, var_B=var_B, floor_B=floor_B, Y_T=Y_T, var_T=var_T,
                             floor_T=floor_T, sampled=sampled, info=info, **dev)
+
+
+# --------------------------------------------------------------------------
+# With vacancy (PLAN_latent_step6.md §21)
+# --------------------------------------------------------------------------
+
+#: The ACS's noninterview cell minimum and its tract frame-count threshold
+#: (Design and Methodology 2024, ch. 11 §11.9 and §11.11).
+MIN_RESPONSES = 10
+FRAME_MIN = 300
+
+
+def frame_sample(truth: AllocationTruth, vacant: np.ndarray, bg_tract: np.ndarray,
+                 rng: np.random.Generator, pi: float = PI
+                 ) -> tuple[np.ndarray, np.ndarray, int]:
+    """The selected units in sampling order over households, group-quarters
+    persons and vacant units: their block group and record (``-1`` a vacant
+    unit), and the frame's size."""
+    step = round(1.0 / pi)
+    if not np.isclose(step * pi, 1.0):
+        raise ValueError("a systematic sample needs 1/pi to be an integer")
+    M = truth.counts.shape[1]
+    flat = truth.counts.ravel()
+    cell = np.repeat(np.arange(flat.size), flat)
+    bg, rec = np.divmod(cell, M)
+    vbg = np.repeat(np.arange(vacant.size), vacant)
+    bg = np.concatenate([bg, vbg])
+    rec = np.concatenate([rec, np.full(vbg.size, -1, dtype=rec.dtype)])
+    order = np.lexsort((rng.random(bg.size), bg, np.asarray(bg_tract)[bg]))
+    picked = order[int(rng.integers(step))::step]
+    return bg[picked], rec[picked], int(bg.size)
+
+
+def noninterview_cells(tract: np.ndarray, responds: np.ndarray, n_tracts: int,
+                       min_responses: int = MIN_RESPONSES) -> np.ndarray:
+    """Each tract's noninterview cell (module notes) from its selected
+    households (``tract``, ``responds``); ``-1`` for a tract without one."""
+    r = np.bincount(tract[responds], minlength=n_tracts)
+    m = np.bincount(tract[~responds], minlength=n_tracts)
+    cells, current, cr, cm = [], [], 0, 0
+    for t in np.flatnonzero(r + m > 0):
+        current.append(t)
+        cr, cm = cr + r[t], cm + m[t]
+        if cr >= min_responses or cm == 0:
+            cells.append(current)
+            current, cr, cm = [], 0, 0
+    if current:
+        if not cells:
+            raise ValueError("no noninterview cell reaches its minimum")
+        cells[-1].extend(current)
+    out = np.full(n_tracts, -1, dtype=np.int64)
+    for c, ts in enumerate(cells):
+        out[ts] = c
+    if any(r[ts].sum() == 0 for ts in cells):
+        raise ValueError("a noninterview cell has no responding household")
+    return out
+
+
+def draw_survey_vacancy(truth: AllocationTruth, vacant: np.ndarray, X_bg: sp.spmatrix,
+                        X_tract: sp.spmatrix, Xcal: np.ndarray, bg_tract: np.ndarray,
+                        n_tracts: int, rng: np.random.Generator, pi: float = PI, *,
+                        response: float = 1.0, min_responses: int = MIN_RESPONSES,
+                        frame_min: int = FRAME_MIN) -> BlockGroupSurvey:
+    """SBG's survey with vacancy (module notes). ``vacant``: vacant units per
+    block group; ``Xcal``'s first two columns flag households and
+    group-quarters persons (:func:`~pmedm_vb.latent.calibration.calibration_variables`);
+    the rest as :func:`draw_survey`."""
+    X_bg, X_tract = sp.csr_matrix(X_bg, dtype=float), sp.csr_matrix(X_tract, dtype=float)
+    B, M = truth.counts.shape
+    bg_tract = np.asarray(bg_tract)
+    vacant = np.asarray(vacant, dtype=np.int64)
+    Xcal = np.asarray(Xcal, float)
+    if X_bg.shape[0] != M or X_tract.shape[0] != M or Xcal.shape[0] != M:
+        raise ValueError("contributions and calibration variables need one row per record")
+    if vacant.shape != (B,) or (vacant < 0).any():
+        raise ValueError("vacant must be one non-negative count per block group")
+    if not 0.0 < response <= 1.0:
+        raise ValueError("response must be in (0, 1]")
+    s_bg, s_rec, population = frame_sample(truth, vacant, bg_tract, rng, pi)
+    selected = s_rec.size
+    is_vac = s_rec < 0
+    rec_ok = np.where(is_vac, 0, s_rec)
+    is_hh = ~is_vac & (Xcal[rec_ok, 0] > 0)
+    is_gq = ~is_vac & ~is_hh
+    responds = is_vac.copy()
+    if response < 1.0:
+        responds[~is_vac] = rng.random(int((~is_vac).sum())) < response
+    else:
+        responds[~is_vac] = True
+    s_tract = bg_tract[s_bg]
+    cell_of_tract = noninterview_cells(s_tract[is_hh], responds[is_hh], n_tracts, min_responses)
+    hh_cell = cell_of_tract[s_tract]
+    n_cells = int(cell_of_tract.max()) + 1
+    hu_true = np.bincount(bg_tract, weights=truth.counts @ (Xcal[:, 0] > 0).astype(float)
+                          + vacant, minlength=n_tracts)
+    framed = hu_true >= frame_min
+    keep = responds
+    hu = keep & (is_hh | is_vac)
+    Xk = np.column_stack([(is_hh | is_vac).astype(float), Xcal[rec_ok]])[keep]
+    Xk[is_vac[keep], 1:] = 0.0                            # [housing unit, Xcal]
+    true_tot = Xcal.T @ truth.counts.sum(axis=0).astype(float)
+    T = np.concatenate([[hu_true.sum()], true_tot])       # households replaced per call
+    resp_hh, non_hh = is_hh & responds, is_hh & ~responds
+    resp_gq = is_gq & responds
+
+    def weights(base: np.ndarray) -> tuple[np.ndarray, dict]:
+        w = base.copy()
+        num = np.bincount(hh_cell[is_hh], weights=base[is_hh], minlength=n_cells)
+        den = np.bincount(hh_cell[resp_hh], weights=base[resp_hh], minlength=n_cells)
+        w[resp_hh] *= (num / den)[hh_cell[resp_hh]]
+        w[non_hh] = 0.0
+        if is_gq.any():
+            if not resp_gq.any():
+                raise ValueError("no responding group-quarters person")
+            w[resp_gq] *= base[is_gq].sum() / base[resp_gq].sum()
+            w[is_gq & ~responds] = 0.0
+        tot = np.bincount(s_tract[hu], weights=w[hu], minlength=n_tracts)
+        adj = np.where(framed & (tot > 0), hu_true / np.where(tot > 0, tot, 1.0), 1.0)
+        w[hu] *= adj[s_tract[hu]]
+        Tc = T.copy()
+        Tc[1] = w[resp_hh].sum()
+        out, ri = rake(w[keep], Xk, Tc)
+        return out, ri
+
+    d = np.full(selected, 1.0 / pi)
+    w, info = weights(d)
+    H = hadamard_paley()
+    R = H.shape[0]
+    f = sdr_factors(np.arange(selected), H)
+    Wr = np.empty((int(keep.sum()), R))
+    rep = []
+    for r in range(R):
+        Wr[:, r], ri = weights(f[:, r] / pi)
+        rep.append(ri)
+    weights_all = np.column_stack([w, Wr])                   # (kept, 1 + R)
+    k_bg, k_rec, k_tract, k_vac = s_bg[keep], s_rec[keep], s_tract[keep], is_vac[keep]
+    occ = ~k_vac
+    EB = _estimate(X_bg[k_rec[occ]], k_bg[occ], B, weights_all[occ])
+    ET = _estimate(X_tract[k_rec[occ]], k_tract[occ], n_tracts, weights_all[occ])
+    VB = np.zeros((B, 1 + R))
+    VT = np.zeros((n_tracts, 1 + R))
+    np.add.at(VB, k_bg[k_vac], weights_all[k_vac])
+    np.add.at(VT, k_tract[k_vac], weights_all[k_vac])
+    eff = pi * response
+    unit_var = (1.0 - eff) / eff ** 2
+
+    def moments(E):
+        Y = E[..., 0]
+        var = SDR_FACTOR * np.square(E[..., 1:] - Y[..., None]).sum(axis=-1)
+        floor = np.where(Y == 0, unit_var, 0.0)
+        return Y, var + floor, floor
+
+    Y_B, var_B, floor_B = moments(EB)
+    Y_T, var_T, floor_T = moments(ET)
+    vac_B, vac_var_B, _ = moments(VB)
+    vac_T, vac_var_T, _ = moments(VT)
+    sampled = np.zeros((B, M), dtype=np.int64)
+    np.add.at(sampled, (k_bg[occ], k_rec[occ]), 1)
+    d_k = d[keep]
+    methods = [ri["method"] for ri in rep]
+    info = {**info, "population_units": population, "selected_units": int(selected),
+            "selected_vacant": int(is_vac.sum()), "sampled_units": int(occ.sum()),
+            "response": float(response), "systematic_step": round(1.0 / pi),
+            "replicates": int(R), "noninterview_cells": n_cells,
+            "framed_tracts": int(framed.sum()), "tracts": int(n_tracts),
+            "replicate_methods": {m: methods.count(m) for m in sorted(set(methods))},
+            "g_min": float((w / d_k)[occ].min()), "g_max": float((w / d_k)[occ].max()),
+            "households_estimate": float(w[resp_hh[keep]].sum()),
+            "households_true": float(true_tot[0]), "housing_units_true": float(hu_true.sum())}
+    return BlockGroupSurvey(Y_B=Y_B, var_B=var_B, floor_B=floor_B, Y_T=Y_T, var_T=var_T,
+                            floor_T=floor_T, sampled=sampled, info=info, vacant_B=vac_B,
+                            vacant_var_B=vac_var_B, vacant_T=vac_T, vacant_var_T=vac_var_T)

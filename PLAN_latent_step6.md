@@ -20,7 +20,7 @@
 | 11 | 2026-12-03 | §19: the fifth check's results (option 2 rejected; option 1's ceiling calibrated except B25003, whose targets under the variance function are infeasible); a sixth check: B's total targets clipped into their feasible range |
 | 12 | 2026-12-03 | §20: the sixth check's results (the bias removed everywhere; B25003 overstated after clipping; clipping barely binds on the real data); a seventh check in stage 2's structure (B25003 composition only, a household totals module); SBG's implicit stratification kept, vacancy to be drafted |
 | 13 | 2026-12-03 | §20: the seventh check's surveys with nonresponse missing at random (response 2/3), the replicate factors on the selected units' positions |
-| 14 | 2026-12-03 | §21: the seventh check's results (option 1 adopted); the ACS's housing-unit weighting and replication (Design and Methodology 2024, ch. 11–12); SBG's revision with vacant housing units, a tract noninterview adjustment, tract frame counts and households controlled to their own estimate (draft) |
+| 14 | 2026-12-03 | §21: the seventh check's results (option 1 adopted); the ACS's housing-unit weighting and replication (Design and Methodology 2024, ch. 11–12); SBG's revision with vacant housing units, a tract noninterview adjustment, tract frame counts and households controlled to their own estimate (approved) |
 >
 > "Derived here" marks derivations made for this project, not taken from
 > the literature. "From memory" marks a literature claim not yet checked
@@ -736,7 +736,7 @@ for nonresponse is not verified here. `draw_survey` takes `response`
 (default 1, which reproduces the earlier checks); only the seventh check
 uses `2/3`.
 
-## 21. The seventh check, and SBG with vacancy (version 14, 2026-12-03; draft)
+## 21. The seventh check, and SBG with vacancy (version 14, 2026-12-03)
 
 **Results of the seventh check** (SBG at response 2/3, 3 replicates;
 `ω² = 0`). Response 66–67% of the selected units; the raking's `g` in
@@ -848,5 +848,21 @@ standard error in place of SBG's floor (bears on B08301's zeros); the
 administrative-record calibration; CAPI subsampling (the user's choice,
 §20).
 
-**Then**: rerun the seventh check under the revised SBG (`step6_inputs`
-rerun with B25002 fetched on a login node), the rule as before.
+**Then**: rerun the seventh check under the revised SBG, the rule as before.
+
+**Approved** by the user (2026-12-03), as drafted. Built as
+`draw_survey_vacancy` (`latent/block_groups.py`; `draw_survey` unchanged),
+`step6_vacancy_inputs.py` (B25002 for the PUMA's block groups and tracts,
+run on a login node, written beside `step6_inputs`' outputs) and
+`step6_household_check.py --vacancy` (with the household totals' and vacant
+counts' variance functions, real against SBG). Every selected unit carries
+its replicate factor, so §20's positions are no longer needed: the
+nonrespondents enter each replicate's noninterview adjustment.
+
+Toy check (scratch, 200 surveys of one fixed population; 12 block groups in
+4 tracts, about 13% vacant, response 2/3): estimates unbiased; the
+household totals' Monte Carlo variance over the mean replicate variance
+0.81–1.04 by block group, 0.79–1.03 by tract; the vacant counts' 0.74–1.09.
+Household `a`: 3.3–5.4 by block group, 0.7–1.7 by tract (with §20's survey
+on the same population, 3.4–4.8 and 3.0–3.6: the tract noninterview
+adjustment removes the response's part at tract level, as expected).
