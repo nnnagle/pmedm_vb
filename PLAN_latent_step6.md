@@ -10,6 +10,7 @@
 > | 1 | 2026-12-03 | approved; every item of §9 as drafted (item 4: `α` = 1; item 5: today's PMEDM's MAP only, draws left for later) |
 > | 2 | 2026-12-03 | §6 corrected (the build's scope, no change of design): model version 4–5's likelihood, conditioning, cut fit and realized MAP refuse tract rows and are extended, not reused as they stand |
 > | 3 | 2026-12-03 | the fitted set is the default (collapsed) constraint tables, not steps 1–2's `all` set, whose subtotals a diagonal `Σ` would double-count; statewide contributions rebuilt for it (§3) |
+| 4 | 2026-12-03 | the build's open choices (§12): `N_A` the published sum of the block-group totals; each total's variance its own (not its leaves' summed); tract functionals as sums of the block groups' allocations, drawn jointly within a tract; step 4c's classes at block-group scale |
 >
 > "Derived here" marks derivations made for this project, not taken from
 > the literature. "From memory" marks a literature claim not yet checked
@@ -214,3 +215,35 @@ PMEDM (`α` = 1, zero-count floor) converged in 8 iterations (max `|z|`
 +3.7%) and it places 11.9 units on the block group with `N_b = 0`; SBG takes
 `N_b` for the totals and `W` only for each block group's composition (§4),
 so neither enters the truth.
+
+## 12. The build's choices (version 4, 2026-12-03)
+
+Settled with the user before the stage 2 driver:
+
+1. **`N_A`** is the published sum of the block-group totals `Σ_b x_b`
+   (43,089 on 4701502's real data), not the PUMS weight total (43,375).
+   For SBG it is the truth's `Σ_b N_b`, which the raked survey's household
+   and group-quarters totals equal. The totals module's conditioning on
+   `Σ_b N_b = N_A` then leaves the means at `x` and projects their
+   covariance onto the constraint; `N_A` is held fixed (its own uncertainty
+   is not carried).
+2. **Each block group's total, `x_b`,** = its households (B25003) plus its
+   share of the tract's group quarters (B26001, split by households,
+   `area.py`'s rule). **Its variance** is the household total's own: SBG's
+   from the 80 replicates of the total; the real data's from the published
+   B25003_001 margin of error (`(MOE/1.645)²`). It is not the sum of the
+   leaves' variances, which leaves out their covariance. Group quarters:
+   `share_b²` times the tract's variance, with covariance `share_b share_b'`
+   between block groups of a tract. The driver reports, per block group,
+   the total's variance against the leaves' sum (the real data's from the
+   cached tables, no API call).
+3. **Tract functionals** (the tract-only held-out tables, and tract cells
+   generally) are the sums of the block groups' allocations. A tract's block
+   groups are drawn jointly, per functional, with their conditional
+   covariance given `Y` (derived here:
+   `Cov(f_b, f_b' | Y, s) = δ_bb' c_b Var_{p_b}(g) − c_b c_b' κ_b'E'D_b'[S⁻¹]_tt D_b'E κ_b'`;
+   checked against dense conditioning on the toy before use). A tract's
+   value in each draw is the sum of its block groups' drawn values.
+4. **Classes:** step 4c's at block-group scale: fitted (the default set's
+   cells), B1 and B2 (§9 item 3), rare, joint, households by size, the
+   block-group totals.
