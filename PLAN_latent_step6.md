@@ -20,6 +20,7 @@
 | 11 | 2026-12-03 | §19: the fifth check's results (option 2 rejected; option 1's ceiling calibrated except B25003, whose targets under the variance function are infeasible); a sixth check: B's total targets clipped into their feasible range |
 | 12 | 2026-12-03 | §20: the sixth check's results (the bias removed everywhere; B25003 overstated after clipping; clipping barely binds on the real data); a seventh check in stage 2's structure (B25003 composition only, a household totals module); SBG's implicit stratification kept, vacancy to be drafted |
 | 13 | 2026-12-03 | §20: the seventh check's surveys with nonresponse missing at random (response 2/3), the replicate factors on the selected units' positions |
+| 14 | 2026-12-03 | §21: the seventh check's results (option 1 adopted); the ACS's housing-unit weighting and replication (Design and Methodology 2024, ch. 11–12); SBG's revision with vacant housing units, a tract noninterview adjustment, tract frame counts and households controlled to their own estimate (draft) |
 >
 > "Derived here" marks derivations made for this project, not taken from
 > the literature. "From memory" marks a literature claim not yet checked
@@ -734,3 +735,118 @@ count). How the ACS assigns replicate factors to nonrespondents and adjusts
 for nonresponse is not verified here. `draw_survey` takes `response`
 (default 1, which reproduces the earlier checks); only the seventh check
 uses `2/3`.
+
+## 21. The seventh check, and SBG with vacancy (version 14, 2026-12-03; draft)
+
+**Results of the seventh check** (SBG at response 2/3, 3 replicates;
+`ω² = 0`). Response 66–67% of the selected units; the raking's `g` in
+0.77–1.23.
+
+* `gvf_truth`: every table's mean `z` within ±0.17 (C24010's tract total);
+  the household totals' 0.01 (block group), −0.01 (tract); pooled medians
+  0.23–0.50. Not calibrated under §18's rule, on the low side only: the
+  block-group table totals 0.23 (B01001 0.36, C24010 0.29, B08301 0.13; B25003
+  no longer among them) and the household totals by tract 0.28 (mean ratio
+  0.98).
+* `indep` fails the same way (0.25, 0.29): the low medians are SBG's
+  replicate variances', not the variance function's. `own` keeps B01001's
+  bias (`z` −2.34, −3.58).
+* Direct check 0.84 (`gvf_truth`), 0.90 (`indep`), 0.93 (`own`).
+* Clipping: 36 of 177 B25003 block-group totals under `gvf_truth`
+  (composition only, so outside the scores); on the real data 4 of 59, at
+  most 1.14; B converges in 211 of 216 groups.
+* The household totals by tract (mean ratio near 1, median 0.28 in every
+  arm): the variance right on average but not tract by tract; why, not
+  established. One candidate (derived here, not tested): block groups'
+  household errors negatively correlated within a tract under the
+  systematic sample, so a tract's sum varies less than `Σv` says.
+
+**Decision** (the user, 2026-12-03): option 1 adopted — `Σ` from the
+variance function at the fitted mean, clipped, B25003 composition only and
+the household totals module. The median shortfall is conservative and
+shared by `indep`; B08301's zero floors and the tract household sums are
+looked at again after the revision below.
+
+**The ACS's housing-unit weighting** (ACS and PRCS Design and Methodology,
+version 4.0, 20 December 2024, ch. 11 §11.7–11.11 and ch. 12; read for this
+section):
+
+* Noninterview adjustment (§11.9): cells are building type (single versus
+  multi-unit) by tract, a cell with fewer than 10 interviews collapsed with
+  the next tract; interviewed occupied units take the cell's factor,
+  noninterviews 0, vacant units 1 ("it is assumed that all vacant units and
+  deletes are properly identified in the field").
+* 5-year model-assisted step (§11.11), after the noninterview adjustment:
+  at tract level, generalized regression calibrates the weights so that the
+  weighted housing units (interviews and field-determined ineligible units,
+  vacant included) match the frame's counts, in tracts with at least 300
+  housing-unit addresses, and, where the model passes, weighted
+  administrative-record persons (age × sex, race/ethnicity) match their
+  universe counts.
+* Housing-unit control (§11.10): total housing units (occupied and vacant)
+  per subcounty area (5-year: areas of at least 2,500 persons) to the
+  Population Estimates Program's.
+* Person weighting (§11.10): a three-way raking — household population per
+  subcounty area; householders and partners, with "the estimate of
+  households ... controlled to the estimate of occupied HUs" (the survey's
+  own); race/Hispanic origin × sex × age (up to 156 cells) per weighting
+  area. Households have no outside control.
+* Replication (ch. 12): factors for every sampled housing unit in sort
+  order; "the weighting adjustment process is repeated independently 80
+  times", noninterview adjustment and controls included, with the full
+  sample's collapsing. 5-year factors carry a tract-level finite population
+  correction `√(1 − n/N)` on the deviation. A zero count's standard error is
+  `√(K × average weight)`, 5-year `K` in {4, 8, 10, 14, 18, 22} by the
+  area's population.
+
+So (derived here) a published household count is the survey's own estimate
+of occupied units: in a tract passing the frame criterion, the frame's
+housing units less the estimated vacant ones, so its error is the vacant
+estimate's; within the tract, block groups' counts move freely. SBG controls
+households at the PUMA and has no vacant units, hence its near-fixed
+household totals (`a` 0.28 against the real 10.5).
+
+**SBG revised** (proposed; the rest of §4's design and §20's response
+kept):
+
+1. Vacant units: block group `b`'s `V_b` = the published B25002 vacant
+   estimate, rounded (2020–2024 5-year; replicate files published for
+   Tennessee at block group and tract, checked). The frame is the `N_b`
+   households, the `V_b` vacant units and the group-quarters persons, sorted
+   by tract, block group, at random.
+2. Sample 1-in-8 systematic over the frame. Households and group-quarters
+   persons respond with probability `ρ = 2/3` (§20); vacant units are always
+   identified (the ACS's assumption).
+3. Noninterview adjustment per tract (SBG has no building type): the
+   responding households' weights times (responding + nonresponding
+   households' weight) / (responding households' weight); a tract with
+   fewer than 10 responding households collapsed with the next, the last
+   with the previous (the ACS's footnote rule). Vacant units factor 1.
+4. Tract frame counts: per tract with at least 300 housing units, the
+   housing units' weights (responding households and vacant) ratio-adjusted
+   to the tract's true housing units. The administrative-record part is
+   left out.
+5. Raking at the PUMA: housing units (true count), group-quarters persons
+   and persons by sex × broad age as now; households to their own estimate
+   after step 4 (the ACS's householders = occupied units), in place of the
+   true household count.
+6. Replicates: factors on every selected unit's position (§20), steps 3–5
+   rerun per replicate with the full sample's collapsing.
+7. A diagnostic: B25002's vacant count simulated alongside, its SBG variance
+   function against the real data's; and the household totals' `a` in SBG
+   against the real 10.5.
+
+Rough expectation (derived here, not tested): a block group's household
+count gains the vacant count's variance, about `8r` per household (`r` the
+vacancy rate), and the response's, about `1/(πρ) − 1/π = 4`; at tract level
+the noninterview adjustment removes the response's part. Still short of
+10.5 if `r` is near 0.1: what else drives the real `a` is not established.
+
+**Not adopted** (for the user): the 5-year finite population correction
+(would scale SBG's variances by about `1 − 1/8`); the ACS's zero-count
+standard error in place of SBG's floor (bears on B08301's zeros); the
+administrative-record calibration; CAPI subsampling (the user's choice,
+§20).
+
+**Then**: rerun the seventh check under the revised SBG (`step6_inputs`
+rerun with B25002 fetched on a login node), the rule as before.
