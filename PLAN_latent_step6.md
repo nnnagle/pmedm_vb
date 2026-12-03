@@ -8,6 +8,7 @@
 > | version | date | change |
 > |---|---|---|
 > | 1 | 2026-12-03 | approved; every item of §9 as drafted (item 4: `α` = 1; item 5: today's PMEDM's MAP only, draws left for later) |
+> | 2 | 2026-12-03 | §6 corrected (the build's scope, no change of design): model version 4–5's likelihood, conditioning, cut fit and realized MAP refuse tract rows and are extended, not reused as they stand |
 >
 > "Derived here" marks derivations made for this project, not taken from
 > the literature. "From memory" marks a literature claim not yet checked
@@ -126,7 +127,15 @@ unchanged).
   `calibration.draw_calibrated_replicates`, generalized to block-group and
   tract rows (step 5c's code is per zone).
 * **The stage 2 driver** at block-group scale: step 4e's cut form on
-  `area.py`'s inputs (step 2's engine already takes the nesting).
+  `area.py`'s inputs. Only step 2's engine (model version 2,
+  `collapsed.py`) takes the nesting; model version 4–5's likelihood
+  (`overdispersed.PairLikelihood`), its conditional moments, the cut form's
+  fit and posterior (`free_shares.py`) and the realized MAP assume a zone
+  per tract and refuse tract rows. They are extended to tracts holding
+  several block groups (per-tract blocks of `B̃`, the gradient's and the
+  conditioning's `[S⁻¹]` restricted to `D_b`'s rows, as `collapsed.py` does;
+  derived in the build and checked against the regional layout, which must
+  stay byte-identical).
 * **C3 with tract rows** (derived here, to be checked in the build): under
   a diagonal `Σ`, a move within block group `b` changes the residuals of
   `b`'s rows and its tract's rows only, so the energy change stays local; the
