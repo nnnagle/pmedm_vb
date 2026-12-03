@@ -10,6 +10,7 @@
 > | 2 | 2026-12-02 | the build found version 1's replicate variance about 5–16× the sampling variance (PUMS factors shared by a record's sampled copies); replicate factors now generated for the sample by successive difference replication, on S-calR's own systematic 1-in-8 sample (§2); a Monte Carlo variance check added (§4); compute updated from the build's benchmark (§6) |
 > | 3 | 2026-12-02 | checked against the ACS's documentation (ch. 12, 2022): the factor formula, order 80, 4/80 and the systematic design confirmed; the Hadamard matrix's first row (all ones) no longer used, rows paired as in the chapter's example (§2) |
 > | 4 | 2026-12-02 | approved; §8: the results on replicate 0 (stage 2 and C3 fail on fitted and rare cells, too narrow and unbiased; C3 does not mix) and a test of the covariance's rank: stage 2 on S-calR with the replicate covariance shrunk toward its diagonal |
+> | 5 | 2026-12-03 | §9: the §8 arms' results; reviewed (rule 2 of §8): `λ = 1` adopted as S-calR's covariance; C3 reruns on it (block backend); a diagnostic scores stage 2 against the survey's own estimates as well as the truth |
 >
 > "Derived here" marks derivations made for this project, not taken from
 > the literature. "From memory" marks a literature claim not yet checked
@@ -283,3 +284,45 @@ over 30 draws is 6.3 at `λ = 0`, 1.01 at `λ = 0.5`, 0.91 at `λ = 1` and 198
 for `ω²` alone. Even with `dim` barely above the rank, the unshrunk
 covariance understates the error's spread outside `L`'s span. `λ = 0`
 reproduces `FScut_r`'s covariance exactly; every `λ` keeps the diagonal.
+
+## 9. The shrinkage arms' results and the review (version 5)
+
+**Results** (replicate 0 of the 13 regions; 90% / 50% coverage; bands
+0.85–0.95 and 0.42–0.58; direct check: median over units of `e'Σ⁻¹e/dim`):
+
+| class | `λ = 0` | `λ = 0.5` | `λ = 1` | S's FScut |
+|---|---|---|---|---|
+| fitted | 0.708 / 0.342 | 0.829 / 0.436 | 0.858 / 0.466 | 0.874 / 0.480 |
+| rare | 0.769 / 0.484 | 0.860 / 0.552 | 0.889 / 0.582 | 0.887 / 0.564 |
+| total (58) | 0.931 / 0.586 | same | same | 0.828 / 0.448 |
+| B1, B2, joint | pass | pass | pass | pass |
+| direct check | 509 | 1.59 | 0.94 | — |
+
+The direct check confirms the hypothesis (`ω²` alone: 807). `λ = 1`'s
+fitted cells pass (PIT end deciles 0.107 and 0.133); its two fails are 50%
+coverage above the band, on the conservative side: rare cells 0.582 (870
+cells; binomial standard error about 0.017, ignoring correlation) and the
+zone totals 0.586 (58 totals; about 0.066), the latter from the totals
+module, the same in every arm. `λ = 0.5` stays too narrow on fitted cells.
+
+**Review** (§8's rule 2, "neither passes every class"; decided with the
+user, 2026-12-03): the hypothesis holds; `λ = 1` is S-calR's covariance
+from here on; its two misses are read as noise on the conservative side,
+not rerun on more replicates.
+
+**Next:**
+
+1. **C3 on S-calR at `λ = 1`** (13 units, replicate 0): `Σ` is then
+   block-diagonal, so C3 runs on the block backend (as S;
+   `step5_regional.py --sigma-shrink 1`). §5's decision rules then apply,
+   households by size included.
+2. **A diagnostic** (`diagnose_survey_scoring.py`, files only): the three
+   arms and S's FScut scored against the survey's own estimates as well as
+   the truth, per class. The paper on the Bayesian PMEDM found the
+   correlations improve held-out tables against *published* estimates
+   (coverage 0.85 at α = 0.01 against 0.72 at α = 1, its §5.1 and §6.3) and
+   raised that the gain may reflect "which households happened to be
+   sampled, which the held-out estimates share"; its simulation against the
+   truth used α = 0.01 only (§4.5). If that holds here (derived here, a
+   prediction): against the survey's estimates `λ = 0` does better on B1
+   and B2 than `λ = 1`; against the truth, as above, no difference.

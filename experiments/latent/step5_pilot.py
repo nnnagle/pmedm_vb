@@ -440,7 +440,8 @@ def build_real_unit(region_id: str, args, *, tag: int = PILOT_TAG, replicate: in
     Step 5c: with ``args.simulation == "Scal_r"`` (absent: ``"S"``), S-calR's
     unit at S's chosen pair, with S's seeds, and ``Σ`` the replicate
     covariance ``D + LL'`` as a :class:`LowRankCovariance` (the sampler's
-    low-rank backend); otherwise S's ``BlockCovariance``.
+    low-rank backend); with ``args.sigma_shrink == 1`` (step 5c §9) its
+    diagonal, as a ``BlockCovariance``; otherwise S's ``BlockCovariance``.
     ``tag``: the parameter draws' seed tag (the pilot's by default);
     ``replicate``: default ``args.replicate``; ``parts``: if a dictionary, it
     is filled with the unit's intermediate objects (the replicate, engine,
@@ -557,9 +558,10 @@ def build_real_unit(region_id: str, args, *, tag: int = PILOT_TAG, replicate: in
             seconds_rhat += time.perf_counter() - t_r
             draws.append({"N": Nd, "p": pd_.T, "r_hat": rd})
     seconds_draws = time.perf_counter() - t_d
-    if sim == "Scal_r":
+    shrink = float(getattr(args, "sigma_shrink", 0.0))
+    if sim == "Scal_r" and shrink < 1.0:
         cov = LowRankCovariance.from_factors(rep.sigma)
-    else:
+    else:   # S, or S-calR shrunk to its diagonal (step 5c §9): zone blocks
         cov = BlockCovariance.from_factors(rep.sigma, rep.Z)
     info = {"simulation": sim, "region": region_id, "replicate": k, "c": c, "tau_multiple": m,
             "tau": tau, "kappa": kappa, "phi": phi, "N_A": rep.N_A, "n_A": rep.n_A,
@@ -578,7 +580,9 @@ def build_real_unit(region_id: str, args, *, tag: int = PILOT_TAG, replicate: in
             "kernel_check_max_abs": s["kernel"]["check_max_abs"], **u_extra}
     if sim != "S":      # step 5c: the draw's raking diagnostics, the totals module, Σ's form
         info.update(calibration=rep.draw.info, totals_module=s4e.totals_record(x, Sx, rep.N_A),
-                    covariance={"kind": cov.kind, "rank": int(cov.rank)})
+                    sigma_shrink=shrink,
+                    covariance={"kind": cov.kind,
+                                "rank": int(getattr(cov, "rank", 0))})
     if parts is not None:
         parts.update(rep=rep, engine=engine, fit=fit, starts=starts, res=res, p=p, N_int=N_int,
                      totals_mean=mean, totals_cov=tcov, x=x, Sx=Sx, shares=shares, cols=cols,

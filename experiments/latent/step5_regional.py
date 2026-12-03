@@ -118,8 +118,11 @@ units on S-calR (step 4c's ``Replicate("Scal_r")``: S's seeds, S's chosen
 pair, the calibrated sample, the replicate-weight covariance ``D + LL'`` of
 rank at most 80; :func:`step5_pilot.build_real_unit`), run on the sampler's
 low-rank backend (:class:`~pmedm_vb.latent.sampler.LowRankCovariance`).
-Output layout unchanged (``<out>/C3/<region>/r<k>/``): give S-calR its own
-``--out``; ``settings.json`` and each unit's ``done.json`` record the
+``--sigma-shrink λ`` (step 5c §9) shrinks the replicate covariance toward
+its diagonal, ``(1 - λ) LL' + λ diag(v)``; at ``λ = 1`` it is block-diagonal
+and runs on the block backend (one stream per (draw, zone) slot, as S).
+Output layout unchanged (``<out>/C3/<region>/r<k>/``): give S-calR (and each
+``λ``) its own ``--out``; ``settings.json`` and each unit's ``done.json`` record the
 simulation. Collected by ``collect_step5.py`` on that root
 (``--compare-c3`` S's root).
 
@@ -223,6 +226,10 @@ def parse_args(argv=None):
     parser.add_argument("--simulation", default="S", choices=("S", "Scal_r"),
                         help="the units' simulation: S (step 5) or Scal_r (step 5c's S-calR, "
                              "low-rank backend; to its own --out)")
+    parser.add_argument("--sigma-shrink", type=float, default=0.0,
+                        help="Scal_r only: shrink the replicate covariance toward its diagonal, "
+                             "(1 - λ) LL' + λ diag(v), λ in [0, 1]; λ = 1 runs on the block "
+                             "backend (step 5c §9)")
     parser.add_argument("--synthetic-cov", default="block", choices=("block", "lowrank"),
                         help="synthetic units: Sigma block-diagonal (the default) or D + LL' "
                              "coupling zones (step 5c's dry run of the low-rank backend)")
@@ -261,6 +268,10 @@ def parse_args(argv=None):
                            or args.simulation != "S"):
         parser.error("--u-fit, --augment-hhsize, --c-override, --support-mode and --simulation "
                      "apply to the real units only (synthetic: --synthetic-cov)")
+    if args.sigma_shrink and args.simulation != "Scal_r":
+        parser.error("--sigma-shrink applies to --simulation Scal_r only")
+    if not 0.0 <= args.sigma_shrink <= 1.0:
+        parser.error("--sigma-shrink must be in [0, 1]")
     if not args.synthetic and args.synthetic_cov != "block":
         parser.error("--synthetic-cov applies to --synthetic only")
     if not 1 <= args.synthetic_rank <= 80:
@@ -285,8 +296,10 @@ def settings(args) -> dict:
             "u_fit": args.u_fit, "augment_hhsize": args.augment_hhsize,
             "c_override": args.c_override, "support_mode": args.support_mode,
             "simulation": "synthetic" if args.synthetic else args.simulation,
+            "sigma_shrink": args.sigma_shrink,
             "covariance_backend": (args.synthetic_cov if args.synthetic else
-                                   "lowrank" if args.simulation == "Scal_r" else "block"),
+                                   "lowrank" if args.simulation == "Scal_r"
+                                   and args.sigma_shrink < 1.0 else "block"),
             **({"synthetic_atoms": args.synthetic_atoms, "synthetic_N": args.synthetic_N,
                 "synthetic_kappa_c": args.synthetic_kappa_c,
                 **({"synthetic_rank": args.synthetic_rank}

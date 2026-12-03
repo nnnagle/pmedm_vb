@@ -19,6 +19,7 @@
 > | 10 | 2026-12-01 | step 5b's regional run (`PLAN_latent_step5b.md` §9): the household-size lean is the model's, not the inference's; joint MCMC not adopted; the step 6 items updated (the lean, and the recommended stage 3) |
 > | 11 | 2026-12-02 | S-cal (calibrated weights) made a reference simulation beside S from here on; the household-size lean recorded as a known, modest limitation (`PLAN_latent_step5b.md` §10); the step 6 items updated (running the C3 sampler on S-cal) |
 > | 12 | 2026-12-02 | step 5c added (`PLAN_latent_step5c.md`): S-calR, the calibrated simulation with a covariance from 80 replicate weights (rank 80, as the ACS's), for stage 2 and C3 on the sampler's low-rank backend; it replaces step 4c's S-cal as the reference if it passes |
+> | 13 | 2026-12-03 | step 5c's finding recorded in the step 6 items: the replicate covariance's rank (shrinkage toward its diagonal) |
 >
 > "Derived here" marks derivations made for this project, not taken from
 > the literature.
@@ -174,6 +175,16 @@ chains on 16 threads), not measurements.
   covariance runs across zones (`FullSigma`), which the sampler's per-zone
   backend does not take: the low-rank backend, as tract coupling needs
   anyway.
+* **The replicate covariance's rank** (`PLAN_latent_step5c.md` §8–§9): with
+  80 replicates against roughly 700–1,000 fitted cells, the replicate
+  covariance plus `ω²` left most directions with about 1% of the survey
+  variance; stage 2 then covered the fitted cells' truth at 0.708 (90%) and
+  C3 did not mix. Shrunk to its diagonal (`λ = 1`; the earlier pipeline's
+  `Sigma(α)` at `α = 1`) the fitted cells passed. Simulation G's `α = 0.01`
+  hides this, since its data are drawn from that covariance. For step 6:
+  `α` near 1 (or chosen from the data), not 0.01; whether the exact nesting
+  of tract and block-group rows (zero in every replicate) should be kept
+  while the rest is shrunk is open.
 * **Stage 3** (recommended by step 5b, §9): C3 with each parameter draw's
   `U` drawn from the Laplace approximation around the fixed-covariance fit
   (its spread matches the exact joint posterior's; its centre is nearer than
