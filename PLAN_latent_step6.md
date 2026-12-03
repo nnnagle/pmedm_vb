@@ -9,6 +9,7 @@
 > |---|---|---|
 > | 1 | 2026-12-03 | approved; every item of §9 as drafted (item 4: `α` = 1; item 5: today's PMEDM's MAP only, draws left for later) |
 > | 2 | 2026-12-03 | §6 corrected (the build's scope, no change of design): model version 4–5's likelihood, conditioning, cut fit and realized MAP refuse tract rows and are extended, not reused as they stand |
+> | 3 | 2026-12-03 | the fitted set is the default (collapsed) constraint tables, not steps 1–2's `all` set, whose subtotals a diagonal `Σ` would double-count; statewide contributions rebuilt for it (§3) |
 >
 > "Derived here" marks derivations made for this project, not taken from
 > the literature. "From memory" marks a literature claim not yet checked
@@ -65,11 +66,19 @@ the zones:
   with `N_b = 0` are left out, as in step 2.
 * **Covariance:** `Σ = diag(v) + floor + ω² I` (`λ = 1`, step 5c), `v` the
   replicate variances of every published row, tract and block group.
-* **Tables:** the fitted set is `build_puma`'s constraint tables at both
-  levels (the real PMEDM's; not the regional run's set A). Held out:
-  `heldout_tables` (B25044, C17002, C24030, B12001, B15002, B25040 and the
-  race-by-poverty tables), split into B1 (choosing `(τ, c)`) and B2 (scoring)
-  (§9 item 3).
+* **Tables:** the fitted set is `build_puma`'s **default** constraint
+  tables at both levels (`constraint_tables(area, "default")`: collapsed
+  leaves, run_map.py's default; not the regional run's set A), for the latent
+  model and today's PMEDM alike. Not the `all` set that steps 1–2 built
+  4701502's inputs from: its totals and subtotals are exact sums of their
+  leaves, which `λ = 1`'s diagonal `Σ` would count again (the pinned
+  double-counting, `PLAN_latent.md`). Step 1's statewide contributions are
+  rebuilt for the default set (`build_contributions(..., "default")`, one
+  job; its held-out cells with it). Overlaps between different tables (household
+  size against household type's living-alone cells) remain, as pinned. Held
+  out: `heldout_tables` (B25044, C17002, C24030, B12001, B15002, B25040 and
+  the race-by-poverty tables, tract only), split into B1 (choosing `(τ, c)`)
+  and B2 (scoring) (§9 item 3).
 * **Inference:** stage 2 (FScut) first; then C3, with moves in a block group
   updating its own rows and its tract's (§6).
 
