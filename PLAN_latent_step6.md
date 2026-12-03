@@ -17,6 +17,7 @@
 | 8 | 2026-12-03 | §16: the second check's results (the pruned cells rejected; the core tract rows left out); a third check: B with each table's totals and, as a variant, its tract cells as targets, the leaves alone observed; composition only for tables whose total another carries; a shared-total direction; the tract MOEs' content (real and SBG) |
 | 9 | 2026-12-03 | §17: the third check's results (totals fix the household tables and the tract totals; tract cells rejected; B01001 still overstated); a fourth check: variances from an independent survey, B01001's sex subtotals, the signed score |
 | 10 | 2026-12-03 | §18: the fourth check's results (the overstatement is the variances' dependence on their own estimates; the sex subtotals dropped; `Σ`'s structure `noT_Btotal_dedup`); a fifth check: a generalized variance function evaluated at the estimates and at the truth |
+| 11 | 2026-12-03 | §19: the fifth check's results (option 2 rejected; option 1's ceiling calibrated except B25003, whose targets under the variance function are infeasible); a sixth check: B's total targets clipped into their feasible range |
 >
 > "Derived here" marks derivations made for this project, not taken from
 > the literature. "From memory" marks a literature claim not yet checked
@@ -608,3 +609,61 @@ Directions without information (a composition-only table's own totals,
 `a'Σ⁻¹a` at rounding level) are left out of the summaries and the rule;
 in §§16–17 they entered the pooled total medians as zeros (B03002 and
 B19001 under `_dedup`), lowering them.
+
+## 19. The fifth check, and the sixth (version 11, 2026-12-03)
+
+**Results of the fifth check** (SBG, 3 replicates; `ω² = 0`; directions
+without information left out).
+
+* Option 2 is rejected: `gvf_est` leaves B01001's total at mean `z` −2.03
+  (block group), −3.07 (tract), medians 3.99, 9.71, as `own` (−2.04,
+  −3.07). The fitted functions are nearly linear (SBG's `b` ≈ 0): a cell
+  estimated low still gets a small variance; the bias enters through `Ŷ`.
+* Option 1's ceiling (`gvf_truth`): B01001's total mean `z` 0.04, 0.10,
+  medians 0.49, 0.28; every table but B25003 within |mean `z`| ≤ 0.15
+  (C24010's tract total the largest); pooled medians 0.37, 0.41 (leaves),
+  0.50, 0.50 (totals).
+* B25003 breaks B under both variance-function arms: 68–69 of its 72
+  groups do not converge (relative gradient ~10⁹), every other table's
+  65–72 converge (gradient ≤ 2·10⁻⁷). SBG's function for the household
+  totals has `a` = 0.28 against 4.07 for B25003's leaves; with two leaves
+  a total's variance cannot fall below `(√v_owner − √v_renter)²`, and
+  `f`'s does (derived here). The B19001 + B25003 shared total's failure is
+  B25003's. Read as an SBG artifact (block groups' household counts nearly
+  fixed by the systematic sample in block-group order and the raking to the
+  PUMA's households); real `a` 10.5 against 16.9.
+* B08301 stays overstated in variance under every arm (totals 0.11–0.20):
+  many zero leaves at the one-unit floor. Open.
+* Variance functions, real against SBG (leaves, block group, `a`): B01001
+  7.98 against 7.97; the other tables' real `a` two to four times SBG's;
+  real `b` > 0 throughout, SBG's ≈ 0; household totals 10.5 against 0.28
+  (block group), 3.87 against 0.20 (tract). The published variances scatter
+  about `f` with median `|log(v̂/f)|` 0.3–0.5.
+
+**Clipping** (derived here). For an aggregate over parts with variances
+`v_j`, the feasible range of its variance is `[L, U]`,
+`L = (max(0, √v_max − Σ_others √v_j))²`, `U = (Σ √v_j)²`. Each table
+total's target (`ω²` included) is clipped into `[1.05 L, 0.95 U]`
+(corrected in the build from the approved `[L + 0.05(U − L),
+U − 0.05(U − L)]`: `U` grows as the square of the number of leaves, so
+`0.05 U` alone exceeds a feasible own variance, B01001's for one): a block
+group's against its leaves; a
+tract's against its block groups' (clipped) totals, or its leaves where a
+block group has several leaves and no total target, or for a tract-only
+table. That this makes the targets jointly feasible is not proven;
+convergence is reported. The leaves keep their variances; in stage 2 the
+clip is part of each variance update.
+
+**The sixth check** (approved 2026-12-03), on the same replicates and
+surveys, `noT_Btotal_dedup` with and without `ω²`, every arm clipped:
+`own`, `indep` (references; how often the clip binds), `gvf_truth_clip`.
+On the real data, `f` fitted to the published pairs at the published
+estimates (a zero estimate keeps its floored variance), clipped: per table
+and level the targets clipped and the median factor moved, and B's
+convergence.
+
+**Rule.** If `gvf_truth_clip` meets §18's rule, option 1 is adopted and the
+stage 2 driver's design (variances re-evaluated at the fitted mean and
+clipped, `Σ` structured as `noT_Btotal_dedup`) is brought to the user;
+otherwise it comes back to the user. SBG's household precision remains the
+user's decision.

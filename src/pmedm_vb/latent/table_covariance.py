@@ -573,6 +573,55 @@ def total_targets(rs: RowStructure, g: int, v: np.ndarray, totals: dict, tract_r
     return xs, A, np.asarray(v, float)[rs.leaf_rows[xs]], np.array(v_a, float), kind, U
 
 
+def feasible_range(parts: np.ndarray) -> tuple[float, float]:
+    """The variances an aggregate of parts with variances ``parts`` can have
+    under some covariance (§19, derived here): ``[L, U]``,
+    ``L = (max(0, √v_max − Σ_others √v))²``, ``U = (Σ √v)²``."""
+    r = np.sqrt(np.asarray(parts, float))
+    top, total = float(r.max()), float(r.sum())
+    return max(0.0, top - (total - top)) ** 2, total ** 2
+
+
+def clip_totals(A: np.ndarray, vx: np.ndarray, va: np.ndarray, kinds: list,
+                leaf_area: np.ndarray, margin: float) -> tuple[np.ndarray, list]:
+    """The table totals' targets clipped into ``[L(1 + m), U(1 − m)]``
+    (§19, as corrected): a block group's against its
+    leaves; a tract's against its block groups' clipped totals (a block group
+    with one leaf: that leaf), else against its leaves. Other aggregates are
+    left alone. Returns the targets and per clipped total (kind, area,
+    target, clipped, L, U)."""
+    va = np.asarray(va, float).copy()
+    rec, part = [], {}
+
+    def clip(j, parts, kind, area):
+        L, U = feasible_range(parts)
+        lo, hi = L * (1.0 + margin), U * (1.0 - margin)
+        new = min(max(va[j], lo), hi)
+        if new != va[j]:
+            rec.append((kind, area, float(va[j]), float(new), L, U))
+        va[j] = new
+        return new
+
+    for j, k in enumerate(kinds):
+        if k == "block-group total":
+            idx = A[j] > 0
+            b = int(np.unique(leaf_area[idx])[0])
+            part[b] = clip(j, vx[idx], k, b)
+    for j, k in enumerate(kinds):
+        if k != "tract total":
+            continue
+        idx = A[j] > 0
+        parts = []
+        if kinds.count("block-group total") or np.unique(leaf_area[idx]).size > 1:
+            for b in np.unique(leaf_area[idx]):
+                m = idx & (leaf_area == b)
+                parts.append(part.get(int(b), vx[m][0] if m.sum() == 1 else None))
+        if not parts or any(x is None for x in parts):
+            parts = vx[idx]
+        clip(j, np.asarray(parts, float), k, -1)
+    return va, rec
+
+
 @dataclass
 class TotalReweighting:
     """B with totals over a problem: per group the leaves' precision."""
@@ -580,18 +629,20 @@ class TotalReweighting:
     precision_x: list             # per group: (leaf indices, P)
     rank: int                     # the precision's rank
     table: pd.DataFrame           # per group: sizes, convergence, signs, stated tract total
+    clips: pd.DataFrame = field(default=None)   # per clipped total (with ``clip``)
 
 
 def total_precisions(rs: RowStructure, v: np.ndarray, totals: dict, *, tract_cells: bool,
                      composition=(), omega2: float = 0.0, extra: dict | None = None,
-                     **kw) -> TotalReweighting:
+                     clip: float | None = None, **kw) -> TotalReweighting:
     """B with totals for every group (module notes): ``totals`` as in
     :func:`total_targets`; ``tract_cells`` adds the core tract cells (``rs``'s
     aggregate rows at tract level summing block groups' leaves);
     ``composition``: tables with no information along their areas' totals;
     ``ω²`` on each leaf, ``|a| ω²`` on an aggregate. With no totals and no
     tract cells it is ``diag(v + ω²)`` over the leaves. ``extra``: further
-    subtotals (:func:`total_targets`)."""
+    subtotals (:func:`total_targets`). ``clip``: the margin ``m`` of
+    :func:`clip_totals`, applied to the targets with ``ω²``."""
     by_group: dict[int, list[int]] = {}
     if tract_cells:
         for r in rs.aggregate_rows():
@@ -599,12 +650,17 @@ def total_precisions(rs: RowStructure, v: np.ndarray, totals: dict, *, tract_cel
             if rs.row_level[r] == "tract" and np.all(rs.row_level[leaves] == "block group"):
                 by_group.setdefault(int(rs.x_group[rs.K[r].indices[0]]), []).append(int(r))
     composition = set(composition)
-    precision, rec, rank = [], [], 0
+    precision, rec, rank, clips = [], [], 0, []
     for g, (tract, table) in enumerate(rs.groups):
         xs, A, vx, va, kinds, U = total_targets(rs, g, v, totals,
                                                 np.array(by_group.get(g, []), int), extra)
         vx = vx + omega2
         va = va + omega2 * A.sum(axis=1)
+        n_clipped = 0
+        if clip is not None and A.shape[0]:
+            va, crec = clip_totals(A, vx, va, kinds, rs.x_area[xs], clip)
+            n_clipped = len(crec)
+            clips += [(tract, table, *c) for c in crec]
         if A.shape[0]:
             res = maxdet_weights(A, vx, va, **kw)
         else:
@@ -634,8 +690,11 @@ def total_precisions(rs: RowStructure, v: np.ndarray, totals: dict, *, tract_cel
                     "max_rel_grad": res.max_rel_grad, "message": res.message,
                     "mu_nonpositive": int((res.mu <= 0).sum()),
                     "nu_negative": int((res.nu < 0).sum()),
-                    "stated_tract_total": stated})
-    return TotalReweighting(precision_x=precision, rank=rank, table=pd.DataFrame(rec))
+                    "stated_tract_total": stated, "clipped": n_clipped})
+    clip_frame = pd.DataFrame(clips, columns=["tract", "table", "kind", "area", "target",
+                                              "clipped", "L", "U"])
+    return TotalReweighting(precision_x=precision, rank=rank, table=pd.DataFrame(rec),
+                            clips=clip_frame)
 
 
 # --------------------------------------------------------------------------
@@ -827,7 +886,25 @@ def direct_check_leaves(rw: Reweighting, e_x: np.ndarray) -> tuple[float, int]:
     return q, int(sum(xs.size for xs, _ in rw.precision_x))
 
 
-__all__ = ["MaxdetResult", "Reweighting", "RowStructure", "TotalReweighting", "TractCovariance",
-           "direct_check", "direct_check_leaves", "direction_matrix", "directions",
-           "group_targets", "maxdet_weights", "pruned_cells", "reweight", "row_structure",
-           "score_check", "shared_directions", "total_precisions", "total_targets"]
+__all__ = [
+    "MaxdetResult",
+    "Reweighting",
+    "RowStructure",
+    "TotalReweighting",
+    "TractCovariance",
+    "clip_totals",
+    "direct_check",
+    "direct_check_leaves",
+    "direction_matrix",
+    "directions",
+    "feasible_range",
+    "group_targets",
+    "maxdet_weights",
+    "pruned_cells",
+    "reweight",
+    "row_structure",
+    "score_check",
+    "shared_directions",
+    "total_precisions",
+    "total_targets",
+]
