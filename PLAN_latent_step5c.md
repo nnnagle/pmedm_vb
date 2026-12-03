@@ -434,3 +434,7 @@ through the pinned zone total. S's `Σ̂` (the sample's own covariance within
 a zone) carries that dependence exactly, and so did `λ = 0`, at the cost of
 §8's rank problem. If so, the failure belongs to `λ = 1`'s diagonal, not to
 the model's basis, and the real ACS covariance has the same issue (step 6).
+
+**Review** (decided with the user, 2026-12-03): the hypothesis is pinned for
+later (`PLAN_latent.md`, the step 6 items), not tested now; §5's second rule
+stands, and the model review goes on to the basis.

@@ -20,6 +20,7 @@
 > | 11 | 2026-12-02 | S-cal (calibrated weights) made a reference simulation beside S from here on; the household-size lean recorded as a known, modest limitation (`PLAN_latent_step5b.md` §10); the step 6 items updated (running the C3 sampler on S-cal) |
 > | 12 | 2026-12-02 | step 5c added (`PLAN_latent_step5c.md`): S-calR, the calibrated simulation with a covariance from 80 replicate weights (rank 80, as the ACS's), for stage 2 and C3 on the sampler's low-rank backend; it replaces step 4c's S-cal as the reference if it passes |
 > | 13 | 2026-12-03 | step 5c's finding recorded in the step 6 items: the replicate covariance's rank (shrinkage toward its diagonal) |
+> | 14 | 2026-12-03 | step 5c's C3 result recorded in the step 6 items (pinned, not tested): a diagonal covariance may double-count tables that measure the same households; step 5c's §5 rule sends the model review on to the basis |
 >
 > "Derived here" marks derivations made for this project, not taken from
 > the literature.
@@ -185,6 +186,16 @@ chains on 16 threads), not measurements.
   `α` near 1 (or chosen from the data), not 0.01; whether the exact nesting
   of tract and block-group rows (zero in every replicate) should be kept
   while the rest is shrunk is open.
+* **Overlapping tables under a diagonal covariance** (pinned;
+  `PLAN_latent_step5c.md` §10; a hypothesis, not tested). On S-calR at
+  `λ = 1`, C3 covered households of 1 and 2 persons at 0.64 and 0.72 (90%),
+  unbiased and too narrow. Household size and household type's two
+  living-alone cells, both fitted, are the same weighted count of the
+  1-person households; a diagonal `Σ` takes them as two independent
+  measurements. The same applies to real tables that overlap (and to the
+  tract/block-group nesting above). The test, when taken up: stage 2 at
+  `λ = 1` with the redundant cells merged or dropped; or keep the exact
+  linear dependencies while shrinking the rest.
 * **Stage 3** (recommended by step 5b, §9): C3 with each parameter draw's
   `U` drawn from the Laplace approximation around the fixed-covariance fit
   (its spread matches the exact joint posterior's; its centre is nearer than
