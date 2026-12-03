@@ -91,6 +91,17 @@ def heldout_checks(contributions, heldout, rows: np.ndarray) -> dict:
     return out
 
 
+def _bg_totals(W_b: np.ndarray, N_b: np.ndarray, geoids: list[str]) -> dict:
+    """``W``'s block-group totals against the area's ``N_b``: relative gaps
+    where ``N_b > 0``, units where ``N_b = 0``."""
+    pos = N_b > 0
+    rel = (W_b[pos] - N_b[pos]) / N_b[pos]
+    q = np.quantile(rel, [0.0, 0.1, 0.5, 0.9, 1.0]) if rel.size else []
+    return {"W_bg_totals_rel_gap_quantiles_0_10_50_90_100": [float(x) for x in q],
+            "W_units_on_N_b_zero": {g: float(w) for g, w, p in zip(geoids, W_b, pos) if not p},
+            "W_total_minus_N_b_sum": float(W_b.sum() - N_b.sum())}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--config", required=True, type=Path)
@@ -173,8 +184,7 @@ def main() -> None:
             "zone_order_is_area_block_groups": bool(
                 [str(g) for g in fit["block_groups"]] == list(A.block_groups)),
             "W_rows_match_area": W.shape == (A.B, len(serial)),
-            "W_bg_totals_vs_N_b_max_rel": float(np.max(
-                np.abs(W.sum(axis=1) - A.N_b) / np.maximum(A.N_b, 1.0)))}
+            **_bg_totals(W.sum(axis=1), A.N_b, list(A.block_groups))}
     write_text(puma_dir / "checks.json", json.dumps(checks, indent=1, default=str))
     logger.info("checks:\n%s", json.dumps(checks, indent=1, default=str))
     bad = [k for k, ok in (
