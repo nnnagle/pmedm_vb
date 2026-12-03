@@ -113,11 +113,12 @@ def total_variances(fits: dict, at: dict, fallback: dict, estimate: dict | None)
     return out
 
 
-def calibration(scores: pd.DataFrame) -> pd.DataFrame:
+def calibration(scores: pd.DataFrame, families=("total", "shared total")) -> pd.DataFrame:
     """§18's rule per arm at ``ω² = 0``: the largest |mean z| over the
-    tables' totals and shared totals, the pooled median ratios' range."""
+    tables' totals and shared totals (``families``), the pooled median
+    ratios' range."""
     s0 = scores[scores["omega2"] == 0.0]
-    tab = s0[(s0["table"] != "(all)") & s0["family"].isin(["total", "shared total"])]
+    tab = s0[(s0["table"] != "(all)") & s0["family"].isin(list(families))]
     zmax = tab.groupby(["arm", "family", "level", "table"])["mean_z"].mean().abs() \
         .groupby("arm").max()
     pooled = s0[s0["table"] == "(all)"].groupby(["arm", "family", "level"])["median_ratio"].mean()

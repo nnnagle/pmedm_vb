@@ -18,6 +18,7 @@
 | 9 | 2026-12-03 | §17: the third check's results (totals fix the household tables and the tract totals; tract cells rejected; B01001 still overstated); a fourth check: variances from an independent survey, B01001's sex subtotals, the signed score |
 | 10 | 2026-12-03 | §18: the fourth check's results (the overstatement is the variances' dependence on their own estimates; the sex subtotals dropped; `Σ`'s structure `noT_Btotal_dedup`); a fifth check: a generalized variance function evaluated at the estimates and at the truth |
 | 11 | 2026-12-03 | §19: the fifth check's results (option 2 rejected; option 1's ceiling calibrated except B25003, whose targets under the variance function are infeasible); a sixth check: B's total targets clipped into their feasible range |
+| 12 | 2026-12-03 | §20: the sixth check's results (the bias removed everywhere; B25003 overstated after clipping; clipping barely binds on the real data); a seventh check in stage 2's structure (B25003 composition only, a household totals module); SBG's implicit stratification kept, vacancy to be drafted |
 >
 > "Derived here" marks derivations made for this project, not taken from
 > the literature. "From memory" marks a literature claim not yet checked
@@ -667,3 +668,49 @@ stage 2 driver's design (variances re-evaluated at the fitted mean and
 clipped, `Σ` structured as `noT_Btotal_dedup`) is brought to the user;
 otherwise it comes back to the user. SBG's household precision remains the
 user's decision.
+
+## 20. The sixth check, and the seventh (version 12, 2026-12-03)
+
+**Results of the sixth check** (SBG, 3 replicates; `ω² = 0`; clip margin
+`[1.05 L, 0.95 U]`).
+
+* `gvf_truth_clip`: every table's mean `z` within ±0.15 (C24010's tract
+  total 0.15; B01001 0.04, 0.10); pooled medians 0.37, 0.41 (leaves), 0.43,
+  0.43 (totals); the shared totals 1.00, 0.85, from B19001 + B25003 (3.52,
+  3.86; B25003's total the same; B01001 + B03002 0.49, 0.28). Not
+  calibrated under §18's rule: B25003's information is overstated after
+  clipping (why, not established).
+* Clipping binds on B25003 only in SBG (132 of 177 block-group totals,
+  median factor 4.8, largest 12.2; one B03002 total); never under `own` or
+  `indep`. On the real data (`f` at the published estimates) 4 of 59
+  B25003 block-group totals, by at most 1.14; B converges in 210 of 216
+  groups, every group within `5·10⁻⁸`.
+
+**SBG's household totals** (discussion with the user). The implicit
+stratification of a systematic sample in geographic order is the ACS's own
+(addresses arranged in each county by sampling-rate stratum and geography,
+selected systematically; ACS Design and Methodology 2010, ch. 4), and
+successive difference replication is built for it (Ash 2014, *Survey
+Methodology* 40(1)); it stays. What SBG lacks is vacancy: the ACS samples
+addresses, so a block group's sampled occupied units vary. Nonresponse
+subsampling is left out by the user's choice. Vacancy will be drafted (§21)
+after reading the ACS weighting chapter for the controls; rough estimate
+(derived here): vacancy alone gives household totals `a ≈ 8r` (`r` the
+vacancy rate), short of the real 10.5.
+
+**The seventh check** (approved 2026-12-03), stage 2's structure, on the
+same replicates and surveys:
+
+* `Σ`: `noT_Btotal_dedup` with B25003 composition only too (B03002, B19001,
+  B25003); the other tables' totals clipped as in §19.
+* The totals module: per block group one observation of the household total
+  (B25003's total), its error independent of the tables', its variance the
+  arm's (`own`: survey 1's replicate variance; `indep`: survey 2's;
+  `gvf_truth`: `f` for B25003's totals at `max(truth, 1)`), `+ ω²`.
+* Scores: a family *household total*, `e/√v` per block group and
+  `Σe/√Σv` per tract; the B19001 + B25003 shared total dropped; the direct
+  check adds `Σ e²/v` over the block groups.
+* Arms `own`, `indep`, `gvf_truth`, with and without `ω²`. Rule: §18's,
+  the household family among the totals. If `gvf_truth` is calibrated,
+  option 1 is adopted and the stage 2 driver's design is brought to the
+  user; otherwise back to the user. Rerun after SBG's vacancy change.
