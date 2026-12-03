@@ -252,6 +252,120 @@ def row_structure(tract_names: list[str], bg_names: list[str], bg_tract: np.ndar
 
 
 # --------------------------------------------------------------------------
+# Pruned cells: each area's zeros merged (step 6 §15)
+# --------------------------------------------------------------------------
+
+
+def pruned_cells(rs: RowStructure, Y: np.ndarray, v: np.ndarray, L: np.ndarray | None,
+                 tract_names: list[str], bg_names: list[str], n_tracts: int, partition
+                 ) -> tuple[RowStructure, sp.csr_matrix, np.ndarray, np.ndarray | None]:
+    """The rows of an all-cell problem with each area's zeros merged, as a new
+    layout: the *cells* (each area's partition of its leaves, ``partition``
+    the roll-up ``"prunedleaves"``: every nonzero leaf, the merged zero cells)
+    are its leaves, and each area's nonzero subtotals that are unions of
+    cells (not one cell) its aggregates. The core tables' tract rows (those
+    published by block group too) are left out: they are sums of the block
+    groups' rows. ``rs``: :func:`row_structure` of the all-cell problem.
+
+    Returns the new layout's :class:`RowStructure`, ``M`` (new rows × old
+    rows: a cell sums its leaf rows, an aggregate is its own row) and the
+    new rows' variances and replicate deviations (a zero cell's variance is
+    the largest of its members', once; a nonzero cell's its own)."""
+    J_T, B = len(tract_names), rs.row_level[rs.row_level == "block group"].size // max(len(bg_names), 1)
+    bg_tables = {_split(n)[0] for n in bg_names}
+    cell_rows: list[np.ndarray] = []
+    cell_zero, cell_info = [], []
+
+    def run(level, names, area, rowfn):
+        tables = dict.fromkeys(_split(n)[0] for n in names)
+        counts = np.array([Y[rowfn(k)] for k in range(len(names))])
+        for table in tables:
+            if level == "tract" and table in bg_tables:
+                continue
+            cats = np.array([k for k, n in enumerate(names) if _split(n)[0] == table])
+            for members, zero in partition(counts, names, cats, None, level):
+                cell_rows.append(np.array([rowfn(k) for k in members], int))
+                cell_zero.append(bool(zero))
+                cell_info.append((level, area, table))
+
+    for t in range(n_tracts):
+        run("tract", tract_names, t, lambda k, t=t: k * n_tracts + t)
+    for b in range(B):
+        run("block group", bg_names, b, lambda k, b=b: J_T * n_tracts + k * B + b)
+    n_c = len(cell_rows)
+    leaf_set = set(rs.leaf_rows.tolist())
+    cell_of = {}
+    for c, rows in enumerate(cell_rows):
+        if not set(rows.tolist()) <= leaf_set:
+            raise AssertionError(f"cell {c} holds a non-leaf row")
+        for r in rows:
+            if r in cell_of:
+                raise AssertionError(f"row {r} in two cells")
+            cell_of[int(r)] = c
+    if len(cell_of) != sum(1 for r in rs.leaf_rows
+                           if not (rs.row_level[r] == "tract" and rs.row_table[r] in bg_tables)):
+        raise AssertionError("the cells do not cover the leaves")
+    # aggregates: within-area subtotals, nonzero, unions of two or more cells
+    agg, agg_cells, seen = [], [], set()
+    for r in rs.aggregate_rows():
+        leaves = rs.leaf_rows[rs.K[r].indices]
+        if rs.row_level[r] == "tract" and np.any(rs.row_level[leaves] == "block group"):
+            continue                                   # a tract row of a core table
+        if Y[r] == 0:
+            continue
+        cs = sorted({cell_of[int(x)] for x in leaves})
+        covered = sum(cell_rows[c].size for c in cs)
+        if covered != leaves.size or len(cs) < 2 or tuple(cs) in seen:
+            continue
+        seen.add(tuple(cs))
+        agg.append(int(r))
+        agg_cells.append(cs)
+    n_new = n_c + len(agg)
+    old = rs.n_rows
+    Mi, Mj = [], []
+    for c, rows in enumerate(cell_rows):
+        Mi += [c] * rows.size
+        Mj += rows.tolist()
+    for j, r in enumerate(agg):
+        Mi.append(n_c + j)
+        Mj.append(r)
+    M = sp.csr_matrix((np.ones(len(Mi)), (Mi, Mj)), shape=(n_new, old))
+    Ki = list(range(n_c)) + [n_c + j for j, cs in enumerate(agg_cells) for _ in cs]
+    Kj = list(range(n_c)) + [c for cs in agg_cells for c in cs]
+    K = sp.csr_matrix((np.ones(len(Ki)), (Ki, Kj)), shape=(n_new, n_c))
+    v = np.asarray(v, float)
+    L_new = None if L is None else np.asarray(M @ L)
+    v_new = np.empty(n_new)
+    for c, rows in enumerate(cell_rows):
+        if cell_zero[c]:
+            v_new[c] = v[rows].max()
+        elif L is None:
+            v_new[c] = v[rows].sum()
+        else:
+            s_rows = SDR_FACTOR * np.square(L[rows]).sum(axis=1)
+            v_new[c] = SDR_FACTOR * np.square(L_new[c]).sum() + np.maximum(v[rows] - s_rows, 0).sum()
+    v_new[n_c:] = v[agg]
+    level = np.array([i[0] for i in cell_info] + [rs.row_level[r] for r in agg], dtype=object)
+    area = np.array([i[1] for i in cell_info] + [rs.row_area[r] for r in agg], int)
+    table = np.array([i[2] for i in cell_info] + [rs.row_table[r] for r in agg], dtype=object)
+    tract = np.array([rs.row_tract[rows[0]] for rows in cell_rows] + [rs.row_tract[r] for r in agg],
+                     int)
+    name = np.array(["zero cell" if z else "cell" for z in cell_zero] + ["subtotal"] * len(agg),
+                    dtype=object)
+    keys = list(zip(tract[:n_c].tolist(), table[:n_c].tolist()))
+    groups = sorted(set(keys))
+    gid = {g: i for i, g in enumerate(groups)}
+    is_leaf = np.zeros(n_new, bool)
+    is_leaf[:n_c] = True
+    out = RowStructure(n_rows=n_new, K=K, leaf_rows=np.arange(n_c), is_leaf=is_leaf,
+                       dropped=np.zeros(n_new, bool), drop_reason=np.full(n_new, "", object),
+                       x_group=np.array([gid[g] for g in keys], int), groups=groups,
+                       row_tract=tract, row_level=level, row_area=area, row_table=table,
+                       row_cell=name, x_level=level[:n_c], x_area=area[:n_c], x_table=table[:n_c])
+    return out, M, v_new, L_new
+
+
+# --------------------------------------------------------------------------
 # B: the maximum-determinant reweighting
 # --------------------------------------------------------------------------
 
@@ -514,5 +628,5 @@ def direct_check_leaves(rw: Reweighting, e_x: np.ndarray) -> tuple[float, int]:
 
 
 __all__ = ["MaxdetResult", "Reweighting", "RowStructure", "TractCovariance", "direct_check",
-           "direct_check_leaves", "direction_matrix", "directions", "group_targets", "maxdet_weights", "reweight",
+           "direct_check_leaves", "direction_matrix", "directions", "group_targets", "maxdet_weights", "pruned_cells", "reweight",
            "row_structure", "score_check"]

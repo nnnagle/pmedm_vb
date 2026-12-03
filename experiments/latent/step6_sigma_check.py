@@ -143,6 +143,81 @@ def reweighting_rows(rw, rs, v: np.ndarray) -> pd.DataFrame:
     ).reset_index()
 
 
+def row_kinds(rs) -> np.ndarray:
+    """Leaf, block-group subtotal, tract from block groups, tract subtotal or
+    dropped, per row (a pruned layout: cell, zero cell, subtotal)."""
+    if set(np.unique(rs.row_cell)) <= {"cell", "zero cell", "subtotal"}:
+        return rs.row_cell.astype(str)
+    kind = np.full(rs.n_rows, "leaf", dtype=object)
+    for r in rs.aggregate_rows():
+        leaves = rs.leaf_rows[rs.K[r].indices]
+        if rs.row_level[r] == "block group":
+            kind[r] = "block-group subtotal"
+        elif np.any(rs.row_level[leaves] == "block group"):
+            kind[r] = "tract from block groups"
+        else:
+            kind[r] = "tract subtotal"
+    kind[rs.dropped] = "dropped"
+    return kind.astype(str)
+
+
+def z2_rows(name: str, rs, Y: np.ndarray, e: np.ndarray, v: np.ndarray, rep: int) -> pd.DataFrame:
+    """Each row's ``e²/v`` (the survey error against its variance)."""
+    return pd.DataFrame({"replicate": rep, "set": name, "level": rs.row_level,
+                         "table": rs.row_table, "kind": row_kinds(rs), "zero": Y == 0,
+                         "z2": e * e / v})
+
+
+def z2_summary(frame: pd.DataFrame) -> pd.DataFrame:
+    g = frame.groupby(["set", "level", "table", "kind", "zero"])["z2"]
+    out = g.agg(rows="size", mean="mean", median="median",
+                p90=lambda x: float(np.quantile(x, 0.9)), max="max").reset_index()
+    pooled = frame.groupby(["set", "level", "kind", "zero"])["z2"].agg(
+        rows="size", mean="mean", median="median",
+        p90=lambda x: float(np.quantile(x, 0.9)), max="max").reset_index()
+    pooled["table"] = "(all)"
+    return pd.concat([out, pooled], ignore_index=True)
+
+
+def identities(problem, rs) -> pd.DataFrame:
+    """Rows of different tables, at one level and in one area, with the same
+    estimate and the same replicate deviations (nonzero): the same estimate
+    published twice. Per pair of lines: the areas where they coincide and
+    the areas where both have replicate spread."""
+    if problem.sigma_l is None:
+        return pd.DataFrame()
+    Y, L = problem.targets(), problem.sigma_l
+    spread = np.abs(L).max(axis=1) > 0
+    frame = pd.DataFrame({"row": np.arange(rs.n_rows), "level": rs.row_level,
+                          "area": rs.row_area, "table": rs.row_table, "cell": rs.row_cell,
+                          "spread": spread})
+    keys = [hash((round(float(y), 6), tuple(np.round(l, 6)))) for y, l in zip(Y, L)]
+    frame["key"] = keys
+    hits = []
+    for (level, area), sub in frame[frame["spread"]].groupby(["level", "area"]):
+        for _, grp in sub.groupby("key"):
+            if grp["table"].nunique() < 2:
+                continue
+            rows = grp.to_dict("records")
+            for i in range(len(rows)):
+                for j in range(i + 1, len(rows)):
+                    if rows[i]["table"] != rows[j]["table"]:
+                        a, b = sorted([rows[i]["cell"], rows[j]["cell"]])
+                        hits.append((level, a, b))
+    if not hits:
+        return pd.DataFrame(columns=["level", "cell_a", "cell_b", "areas_identical",
+                                     "areas_both_spread"])
+    out = pd.DataFrame(hits, columns=["level", "cell_a", "cell_b"]).value_counts().rename(
+        "areas_identical").reset_index()
+    both = []
+    for level, a, b in out[["level", "cell_a", "cell_b"]].itertuples(index=False):
+        fa = frame[(frame["level"] == level) & (frame["cell"] == a)].set_index("area")["spread"]
+        fb = frame[(frame["level"] == level) & (frame["cell"] == b)].set_index("area")["spread"]
+        both.append(int((fa & fb.reindex(fa.index, fill_value=False)).sum()))
+    out["areas_both_spread"] = both
+    return out.sort_values(["level", "areas_identical"], ascending=[True, False])
+
+
 def score_summary(scores: pd.DataFrame, tag: dict) -> pd.DataFrame:
     g = scores.groupby(["family", "level", "table"])
     out = g["ratio"].agg(directions="size", mean_ratio="mean", median_ratio="median").reset_index()
@@ -165,10 +240,14 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=20261203)
     args = parser.parse_args()
     os.environ.setdefault(OFFLINE_ENV, "1")
-    from pmedm_vb.assemble.allcells import constraint_tables, trees
+    from types import SimpleNamespace
+
+    from pmedm_vb.assemble.allcells import constraint_tables, line_trees, trees
     from pmedm_vb.assemble.build import build_puma
+    from pmedm_vb.assemble.collapse import _Partitioner
     from pmedm_vb.assemble.inputs import PMEDMInputs
     from pmedm_vb.assemble.prior import prior_variance
+    from pmedm_vb.assemble.rollup import RollupSpec
     from pmedm_vb.embed.config import load_config
     from pmedm_vb.latent.area import block_group_units
     from pmedm_vb.latent.block_groups import draw_survey, draw_truth_allocation
@@ -178,6 +257,7 @@ def main() -> None:
         direct_check_leaves,
         direction_matrix,
         directions,
+        pruned_cells,
         reweight,
         row_structure,
         score_check,
@@ -242,6 +322,28 @@ def main() -> None:
                              "representable": rw_real.representable}
     else:
         summary["real_B"] = "the all set's problem carries no replicate deviations"
+    partition = _Partitioner(SimpleNamespace(trees=line_trees(area)),
+                             RollupSpec.parse("prunedleaves"))
+    names_all = (list(pall.tract_constraints), list(pall.bg_constraints))
+    with stage("identities between tables"):
+        ident = identities(pall, rs["all"])
+    write_text(out / "real_identities.csv", ident.to_csv(index=False))
+    summary["real_identities"] = len(ident)
+    if pall.sigma_l is not None:
+        with stage("B on the published replicates, pruned cells"):
+            rs_pr, _, v_pr, L_pr = pruned_cells(rs["all"], pall.targets(), v_all, pall.sigma_l,
+                                                *names_all, nT, partition)
+            rw_pr = reweight(rs_pr, v_pr, L_pr)
+        write_text(out / "real_pruned_B_groups.csv", rw_pr.table.to_csv(index=False))
+        write_text(out / "real_pruned_B_rows.csv",
+                   reweighting_rows(rw_pr, rs_pr, v_pr).to_csv(index=False))
+        summary["real_pruned"] = {
+            "cells": int(rs_pr.n_x), "zero_cells": int((rs_pr.row_cell == "zero cell").sum()),
+            "aggregates": int(rs_pr.aggregate_rows().size), "groups": len(rw_pr.table),
+            "converged": int(rw_pr.table["converged"].sum()),
+            "mu_nonpositive": int(rw_pr.table["mu_nonpositive"].sum()),
+            "nu_negative": int(rw_pr.table["nu_negative"].sum()),
+            "representable": rw_pr.representable}
 
     # ---- SBG ------------------------------------------------------------------
     with np.load(src / "pmedm_map.npz", allow_pickle=True) as fit:
@@ -263,7 +365,10 @@ def main() -> None:
     X_B = sp.hstack([pdef.X_B, pall.X_B]).tocsr()
     dirs = {k: directions(r, keep_bg) for k, r in rs.items()}
     Amat = {k: direction_matrix(r, dirs[k]) for k, r in rs.items()}
-    direct_rec, score_frames, bgroups = [], [], []
+    direct_rec, score_frames, bgroups, z2_frames = [], [], [], []
+    bg_tables = {n.split(".", 1)[0] for n in pdef.bg_constraints}
+    core_tract = (rs["default"].row_level == "tract") & np.isin(rs["default"].row_table,
+                                                                 list(bg_tables))
     for rep in range(args.replicates):
         rng = np.random.default_rng([args.seed, SEED_TAG, rep])
         with stage(f"SBG replicate {rep}"):
@@ -280,9 +385,20 @@ def main() -> None:
             v = stacked(survey.var_T[:, cT], survey.var_B[:, cB])
             L = stacked_deviations(survey.dev_T[:, cT], survey.dev_B[:, cB])
             r = rs[name]
+            z2_frames.append(z2_rows(name, r, Y, e, v, rep))
+            layouts = {name: (r, e, dirs[name], Amat[name])}
+            if name == "all":
+                rs_p, M, v_p, L_p = pruned_cells(r, Y, v, L, *names_all, nT, partition)
+                e_p = M @ e
+                d_p = directions(rs_p, keep_bg)
+                layouts["pruned"] = (rs_p, e_p, d_p, direction_matrix(rs_p, d_p))
+                z2_frames.append(z2_rows("pruned", rs_p, M @ Y, e_p, v_p, rep))
             for w2 in (0.0, omega2):
                 arms = {f"{name}_l1": TractCovariance.diagonal(v + w2, r.row_tract, nT)}
+                parms = {}
                 if name == "default":
+                    arms["default_noT_l1"] = TractCovariance.diagonal(
+                        np.where(core_tract, np.inf, v + w2), r.row_tract, nT)
                     for a in ALPHAS:
                         arms[f"default_A{a:g}"] = TractCovariance.tapered(
                             v, L, a, r.row_tract, nT, omega2=w2)
@@ -299,21 +415,39 @@ def main() -> None:
                     direct_rec.append({"replicate": rep, "arm": "all_B_leaves", "omega2": w2,
                                        "quad": q, "dim": dim, "ratio": q / dim,
                                        "representable": rw.representable})
-                for arm, cov in arms.items():
-                    q, dim = direct_check(cov, e)
-                    if arm == "all_B":
-                        dim = r.n_x
-                    direct_rec.append({"replicate": rep, "arm": arm, "omega2": w2, "quad": q,
-                                       "dim": dim, "ratio": q / dim})
-                    sc = score_check(cov, e, dirs[name], Amat[name])
-                    score_frames.append(score_summary(
-                        sc, {"replicate": rep, "arm": arm, "omega2": w2}))
+                    parms["pruned_l1"] = TractCovariance.diagonal(
+                        np.where(rs_p.is_leaf, v_p + w2, np.inf), rs_p.row_tract, nT)
+                    rw_p = reweight(rs_p, v_p, L_p, omega2=w2)
+                    tb = rw_p.table.copy()
+                    tb.insert(0, "layout", "pruned")
+                    tb.insert(0, "omega2", w2)
+                    tb.insert(0, "replicate", rep)
+                    bgroups.append(tb)
+                    parms["pruned_B"] = TractCovariance.diagonal(rw_p.d, rs_p.row_tract, nT,
+                                                                 allow_negative=True)
+                    direct_rec.append({"replicate": rep, "arm": "pruned_B_info", "omega2": w2,
+                                       "quad": np.nan, "dim": rs_p.n_x, "ratio": np.nan,
+                                       "representable": rw_p.representable})
+                for layout, group in ((name, arms), ("pruned", parms)):
+                    if not group:
+                        continue
+                    lr, le, ld, lA = layouts[layout]
+                    for arm, cov in group.items():
+                        q, dim = direct_check(cov, le)
+                        if arm.endswith("_B"):
+                            dim = lr.n_x
+                        direct_rec.append({"replicate": rep, "arm": arm, "omega2": w2,
+                                           "quad": q, "dim": dim, "ratio": q / dim})
+                        sc = score_check(cov, le, ld, lA)
+                        score_frames.append(score_summary(
+                            sc, {"replicate": rep, "arm": arm, "omega2": w2}))
         logger.info("replicate %d done (%.0fs)", rep, time.perf_counter() - t_start)
     direct = pd.DataFrame(direct_rec)
     scores = pd.concat(score_frames, ignore_index=True)
     write_text(out / "sbg_direct.csv", direct.to_csv(index=False))
     write_text(out / "sbg_scores.csv", scores.to_csv(index=False))
     write_text(out / "sbg_B_groups.csv", pd.concat(bgroups).to_csv(index=False))
+    write_text(out / "sbg_z2.csv", z2_summary(pd.concat(z2_frames)).to_csv(index=False))
     pooled = scores[scores["table"] == "(all)"].groupby(
         ["arm", "omega2", "family", "level"])[["mean_ratio", "median_ratio"]].mean().reset_index()
     summary["sbg_direct"] = direct.groupby(["arm", "omega2"])["ratio"].mean().reset_index(
