@@ -21,6 +21,7 @@
 > | 12 | 2026-12-02 | step 5c added (`PLAN_latent_step5c.md`): S-calR, the calibrated simulation with a covariance from 80 replicate weights (rank 80, as the ACS's), for stage 2 and C3 on the sampler's low-rank backend; it replaces step 4c's S-cal as the reference if it passes |
 > | 13 | 2026-12-03 | step 5c's finding recorded in the step 6 items: the replicate covariance's rank (shrinkage toward its diagonal) |
 > | 14 | 2026-12-03 | step 5c's C3 result recorded in the step 6 items (pinned, not tested): a diagonal covariance may double-count tables that measure the same households; step 5c's §5 rule sends the model review on to the basis |
+> | 15 | 2026-12-03 | the model review closed (`PLAN_latent_step5c.md` §10): the basis not tested; the household-size lean recorded as a known limitation with step 5c's evidence (C3 on S-calR); S-calR not adopted as the reference; step 6 next |
 >
 > "Derived here" marks derivations made for this project, not taken from
 > the literature.
@@ -164,12 +165,15 @@ chains on 16 threads), not measurements.
   tract's block groups together; the sampler's per-zone covariance backend
   gives way to the low-rank one, at a higher cost per move.
 * **The household-size lean, a known modest limitation**
-  (`PLAN_latent_step5b.md` §9–§10): under uncalibrated survey noise
-  (simulations S and G), large households come out about 3–5% low (z about
-  +0.4 to +0.6; households by size about 0.01 under the band), whatever the
-  inference, `κ` or the support; under calibrated weights (S-cal) about 2%,
-  within the band (stage 2's evidence). Re-check households by size in step
-  6's validation.
+  (`PLAN_latent_step5b.md` §9–§10, `PLAN_latent_step5c.md` §10): large
+  households come out short whatever the inference (joint MCMC included),
+  `κ` or the support: 7+ households 3–5% low under uncalibrated survey noise
+  (simulations S and G; z about +0.4 to +0.6, 90% coverage 0.83); under
+  calibrated weights about 2% by stage 2 on S-cal, and 3.8% by C3 on S-calR
+  (z +0.32, 90% coverage 0.897, within the band). Not traced to a cause; the
+  basis was not tested (step 5's diagnostics found size indicators in `g`
+  did not help). The model review is closed; re-check households by size in
+  step 6's validation.
 * **The C3 sampler on S-cal** (needed for the version 11 default): the
   totals module requires S's per-zone covariance blocks (under S-cal the
   calibrated households pin the zone totals nearly exactly), and S-cal's

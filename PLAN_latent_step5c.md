@@ -12,6 +12,7 @@
 > | 4 | 2026-12-02 | approved; §8: the results on replicate 0 (stage 2 and C3 fail on fitted and rare cells, too narrow and unbiased; C3 does not mix) and a test of the covariance's rank: stage 2 on S-calR with the replicate covariance shrunk toward its diagonal |
 > | 5 | 2026-12-03 | §9: the §8 arms' results; reviewed (rule 2 of §8): `λ = 1` adopted as S-calR's covariance; C3 reruns on it (block backend); a diagnostic scores stage 2 against the survey's own estimates as well as the truth |
 > | 6 | 2026-12-03 | §10: C3 at `λ = 1` on replicate 0: mixes, calibrated in every class but households by size (90% 0.830); §5's second rule applies, the model review resumes (the basis next); by size, the failure is households of 1 and 2 persons, unbiased and too narrow (hypothesis: the diagonal `Σ` double-counts household size and household type's living-alone cells); for review |
+> | 7 | 2026-12-03 | reviewed: the double-counting hypothesis pinned for step 6; the basis not tested; the model review closed with the household-size lean recorded as a known limitation; step 6 next |
 >
 > "Derived here" marks derivations made for this project, not taken from
 > the literature. "From memory" marks a literature claim not yet checked
@@ -438,3 +439,14 @@ the model's basis, and the real ACS covariance has the same issue (step 6).
 **Review** (decided with the user, 2026-12-03): the hypothesis is pinned for
 later (`PLAN_latent.md`, the step 6 items), not tested now; §5's second rule
 stands, and the model review goes on to the basis.
+
+**The model review closed** (decided with the user, 2026-12-03): the basis is
+not tested. Step 5's diagnostics had already found that household-size
+indicators in `g` move the cut MAP's prior further from the truth (7+
+households 0.849 of the truth, against 0.893 for `kern30`), and that with
+the prior near the truth (0.981, the fixed-covariance fit with the
+indicators) C3's posterior was still 3.0% short (`PLAN_latent_step5b.md`
+§9), below both the prior and the survey's estimate. The lean is recorded
+as a known limitation (`PLAN_latent.md` version 15): 7+ households 3–4%
+short on S, S-cal and S-calR, covered within the band under S-calR (0.897).
+The work moves to step 6.
