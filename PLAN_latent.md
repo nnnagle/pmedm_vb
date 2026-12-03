@@ -22,6 +22,7 @@
 > | 13 | 2026-12-03 | step 5c's finding recorded in the step 6 items: the replicate covariance's rank (shrinkage toward its diagonal) |
 > | 14 | 2026-12-03 | step 5c's C3 result recorded in the step 6 items (pinned, not tested): a diagonal covariance may double-count tables that measure the same households; step 5c's §5 rule sends the model review on to the basis |
 > | 15 | 2026-12-03 | the model review closed (`PLAN_latent_step5c.md` §10): the basis not tested; the household-size lean recorded as a known limitation with step 5c's evidence (C3 on S-calR); S-calR not adopted as the reference; step 6 next |
+> | 16 | 2026-12-03 | step 6 split: first one PUMA (4701502; `PLAN_latent_step6.md`), with a block-group simulation (SBG, truth from today's PMEDM's allocation) and the real data, stage 2 then C3; then the five test PUMAs; then statewide |
 >
 > "Derived here" marks derivations made for this project, not taken from
 > the literature.
@@ -99,7 +100,7 @@ stop the work before the expensive pieces are built.
 | 5 | C3 | draws of the realized populations: an exact sampler for $C$ given the parameters, checked against stage 2 and calibrated on the regional run | yes |
 | 5b | C4 (for $U$), C3 | whether the household-size lean is an artifact of the Gaussian collapse or the model's; if calibrated, the inference for step 6 | yes |
 | 5c | C2, C3 on simulation S-calR | whether stage 2 and C3 are calibrated, households by size included, under calibrated weights with a replicate-weight covariance | yes |
-| 6 | D3 | the real application, reporting draws of $C$ (step 5) | yes |
+| 6 | D3 | the real application, reporting draws of $C$ (step 5); first on 4701502 with a block-group simulation (`PLAN_latent_step6.md`), then the five test PUMAs, then statewide | yes |
 
 ## Adopted defaults
 

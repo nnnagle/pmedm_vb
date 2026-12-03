@@ -1,13 +1,13 @@
 # Plan, step 6: block groups, one PUMA (4701502)
 
-> **Status: draft.** Step 6 of `PLAN_latent.md` (version 15), for model
+> **Status: fixed.** Step 6 of `PLAN_latent.md` (version 15), for model
 > version 5 in its cut form (`MODEL_latent.qmd` version 5), with stage 2 and
 > C3 as in steps 4e and 5. Once approved, change it only when the plan
 > itself changes, and record each change below.
 >
 > | version | date | change |
 > |---|---|---|
-> | 1 | 2026-12-03 | draft |
+> | 1 | 2026-12-03 | approved; every item of §9 as drafted (item 4: `α` = 1; item 5: today's PMEDM's MAP only, draws left for later) |
 >
 > "Derived here" marks derivations made for this project, not taken from
 > the literature. "From memory" marks a literature claim not yet checked
