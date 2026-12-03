@@ -112,7 +112,7 @@ def systematic_sample(truth: AllocationTruth, bg_tract: np.ndarray,
     step = round(1.0 / pi)
     if not np.isclose(step * pi, 1.0):
         raise ValueError("a systematic sample needs 1/pi to be an integer")
-    B, M = truth.counts.shape
+    M = truth.counts.shape[1]
     flat = truth.counts.ravel()
     cell = np.repeat(np.arange(flat.size), flat)           # one entry per realized unit
     bg, rec = np.divmod(cell, M)
