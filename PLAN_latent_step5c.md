@@ -11,6 +11,7 @@
 > | 3 | 2026-12-02 | checked against the ACS's documentation (ch. 12, 2022): the factor formula, order 80, 4/80 and the systematic design confirmed; the Hadamard matrix's first row (all ones) no longer used, rows paired as in the chapter's example (§2) |
 > | 4 | 2026-12-02 | approved; §8: the results on replicate 0 (stage 2 and C3 fail on fitted and rare cells, too narrow and unbiased; C3 does not mix) and a test of the covariance's rank: stage 2 on S-calR with the replicate covariance shrunk toward its diagonal |
 > | 5 | 2026-12-03 | §9: the §8 arms' results; reviewed (rule 2 of §8): `λ = 1` adopted as S-calR's covariance; C3 reruns on it (block backend); a diagnostic scores stage 2 against the survey's own estimates as well as the truth |
+> | 6 | 2026-12-03 | §10: C3 at `λ = 1` on replicate 0: mixes, calibrated in every class but households by size (90% 0.830); §5's second rule applies, the model review resumes (the basis next) |
 >
 > "Derived here" marks derivations made for this project, not taken from
 > the literature. "From memory" marks a literature claim not yet checked
@@ -351,3 +352,51 @@ coverage; `|z|90` the median over units of the 90th percentile of
   percentile: 1.53–1.59 for S-calR, about the `1.645/√1.14 ≈ 1.54` the
   build's fake-data check implies (the replicate variance about 1.14× the
   sampling variance); 1.61–1.69 for S.
+
+## 10. C3 at `λ = 1` (version 6)
+
+Replicate 0 of the 13 regions, `step5_regional.py --simulation Scal_r
+--sigma-shrink 1` (block backend), step 5's phase 3 settings. Stored-state
+checks passed in 13 of 13 units (totals exact, no negative count, traced
+equal to stored); the MAP converged in all 13.
+
+* **Mixing:** every unit passes the version 3 rule's `R̂` part in every
+  class (`R̂` at most 1.047; at least 99.2% of functionals below 1.01 in
+  every class); median bulk ESS per sweep 0.82–0.97 by class; re-burn at
+  most 18 of 30 sweeps. At `λ = 0` (§8) C3 did not mix. Compute: median 28
+  minutes per unit, nashville_core 46.
+* **Calibration** (90% / 50%; bands 0.85–0.95 and 0.42–0.58; S's C3 on the
+  same 13 units, and stage 2 at `λ = 1` from §9):
+
+  | class | C3, S-calR `λ = 1` | stage 2, S-calR `λ = 1` | C3, S |
+  |---|---|---|---|
+  | households by size (464) | **0.830 / 0.414** | — | 0.845 / 0.500 |
+  | fitted | 0.855 / 0.464 | 0.858 / 0.466 | 0.871 / 0.480 |
+  | rare | 0.880 / 0.576 | 0.889 / 0.582 | 0.884 / 0.548 |
+  | B1 | 0.873 / 0.531 | pass | 0.874 / 0.530 |
+  | B2 | 0.816 / 0.446 | pass | 0.814 / 0.449 |
+  | joint | 0.891 / 0.529 | pass | 0.893 / 0.531 |
+  | total (58) | 0.948 / 0.466 | 0.931 / 0.586 | 0.828 / 0.448 |
+
+  Every class passes but households by size, below the band at 90% and at
+  50% (464 cells; binomial standard error about 0.017 at 90%, ignoring
+  correlation). Its PIT is heavy in both end deciles (0.110 and 0.159; S's
+  C3: 0.078 and 0.162), and its intervals are about 21% narrower than
+  under S (median width 501 against 636), as the zone totals' are about a
+  tenth of S's (145 against 1,630).
+* **Agreement with stage 2** at the MAP parameters (step 5's phase 3 rule,
+  at least 90%): 0.751, failing as on S (0.652 on the same 13 units, 0.666
+  on all 130); means agree within 0.1 sd in 85% of cells, variances in 86%.
+  Step 5 read the gap as the Gaussian's error, the sampler being exact.
+
+**Decision (§5):** the second rule applies. Households by size fail under
+S-calR too (C3's 90% coverage 0.830, below 0.85): the lean is not only a
+property of uncalibrated simulations, and step 5b §10's reading ("calibrated
+weights remove most of it", stage 2's evidence on S-cal) does not hold for
+the exact sampler on S-calR. S-calR does not become the reference
+simulation (§5's first rule needs both to pass). The model review resumes,
+the basis next; its plan is to be drafted. A possible reading, not tested:
+under S-calR the pinned zone totals narrow the household counts' intervals,
+so a bias of the size seen under S now falls outside them more often.
+`diagnose_step5.py` on these units (bias by household size) is to be added
+here.
