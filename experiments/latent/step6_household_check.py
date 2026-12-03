@@ -10,9 +10,10 @@ the tables'. No fitting.
         --all-problem $PMEDM_VB_RUNS/latent/step6/sigma_check/4701502/problem_all \\
         --out $PMEDM_VB_RUNS/latent/step6/household_check
 
-Inputs, SBG replicates, surveys and the variance function as
-``step6_clip_check.py``'s (same seeds). Every arm is scored on the first
-survey's error.
+Inputs, SBG replicates and the variance function as ``step6_clip_check.py``'s
+(same seeds); the surveys with nonresponse missing at random, each sampled
+unit responding with probability ``RESPONSE = 2/3`` (weights ``12``; §20).
+Every arm is scored on the first survey's error.
 
 **Arms** (each with and without ``ω²``): ``own`` (survey 1's replicate
 variances), ``indep`` (survey 2's), ``gvf_truth`` (``f`` at
@@ -63,6 +64,7 @@ HOUSEHOLDS = "B25003"
 DEDUP = ("B03002", "B19001", HOUSEHOLDS)
 SHARED = (("B01001", "B03002"),)
 FAMILIES = ("total", "shared total", "household total")
+RESPONSE = 2.0 / 3.0
 
 
 def household_scores(e: np.ndarray, v: np.ndarray, tracts: np.ndarray) -> pd.DataFrame:
@@ -185,15 +187,20 @@ def main() -> None:
     hh_bg = np.flatnonzero(keep_bg)
     hh_keys = [("block group", int(b), HOUSEHOLDS) for b in hh_bg]
     hh_tract = np.asarray(bg_tract)[hh_bg]
-    direct_rec, score_frames, bgroups, hh_rows, unfitted = [], [], [], [], set()
+    direct_rec, score_frames, bgroups, hh_rows, surveys, unfitted = [], [], [], [], [], set()
     for rep in range(args.replicates):
         rng = np.random.default_rng([args.seed, SEED_TAG, rep])
         rng2 = np.random.default_rng([args.seed, SEED_TAG, rep, SECOND_TAG])
         with stage(f"SBG replicate {rep}"):
             truth = draw_truth_allocation(W, N_int, rng)
-            first = draw_survey(truth, X_B, X_T, Xcal, bg_tract, nT, rng)
-            second = draw_survey(truth, X_B, X_T, Xcal, bg_tract, nT, rng2)
+            first = draw_survey(truth, X_B, X_T, Xcal, bg_tract, nT, rng, response=RESPONSE)
+            second = draw_survey(truth, X_B, X_T, Xcal, bg_tract, nT, rng2,
+                                 response=RESPONSE)
             true_B, true_T = truth.tables(X_B, X_T, bg_tract, nT)
+        for k, sv in (("first", first), ("second", second)):
+            surveys.append({"replicate": rep, "survey": k, **{
+                f: sv.info[f] for f in ("population_units", "selected_units", "sampled_units",
+                                        "g_min", "g_max")}})
         Y, Y_all = parts(first.Y_T, first.Y_B)
         v1, v1_all = parts(first.var_T, first.var_B)
         v2, v2_all = parts(second.var_T, second.var_B)
@@ -263,6 +270,8 @@ def main() -> None:
     pooled = scores[scores["table"] == "(all)"].groupby(
         ["arm", "omega2", "family", "level"])[["mean_ratio", "median_ratio", "mean_z"]].mean(
         ).reset_index()
+    summary["response"] = RESPONSE
+    summary["surveys"] = surveys
     summary["unfitted_series"] = sorted("/".join(k) for k in unfitted)
     summary["calibration"] = calib.to_dict(orient="records")
     summary["sbg_B"] = sb.groupby(["arm", "omega2"]).agg(
@@ -276,6 +285,8 @@ def main() -> None:
 
     pd.set_option("display.width", 250)
     pd.set_option("display.max_rows", 300)
+    logger.info("surveys (response %.3f):\n%s", RESPONSE,
+                pd.DataFrame(surveys).round(3).to_string(index=False))
     logger.info("direct check (mean over replicates):\n%s",
                 direct.groupby(["arm", "omega2"])["ratio"].mean().unstack().round(3).to_string())
     for col in ("mean_ratio", "median_ratio", "mean_z"):

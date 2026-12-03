@@ -16,6 +16,12 @@ and block groups for zones):
 * the realized units listed in sort order (tract, then block group, then at
   random), a random start in ``[0, 1/π)`` and every ``1/π``-th unit after it
   (``π = 1/8``);
+* optionally (``response < 1``; ``PLAN_latent_step6.md`` §20) nonresponse
+  missing at random: each sampled unit responds independently with
+  probability ``ρ``, the nonrespondents dropped, ``π`` below read as
+  ``πρ`` (weights, the floor); the replicate factors stay those of the
+  selected units' positions, a nonrespondent a zero in every replicate, so
+  the replicates carry the response's randomness;
 * base weights ``1/π``, raked to PUMA-level controls (households,
   group-quarters persons, persons by sex × broad age; the truth's totals of
   :func:`~pmedm_vb.latent.calibration.calibration_variables`'s columns);
@@ -140,17 +146,27 @@ def _estimate(X: sp.csr_matrix, area_of: np.ndarray, n_areas: int, weights: np.n
 def draw_survey(truth: AllocationTruth, X_bg: sp.spmatrix, X_tract: sp.spmatrix,
                 Xcal: np.ndarray, bg_tract: np.ndarray, n_tracts: int,
                 rng: np.random.Generator, pi: float = PI, *,
-                deviations: bool = False) -> BlockGroupSurvey:
+                response: float = 1.0, deviations: bool = False) -> BlockGroupSurvey:
     """SBG's survey (module notes). ``X_bg``, ``X_tract``: per-record
     contributions to the block-group and tract cells (the PUMA's records,
     ``W``'s column order); ``Xcal``: the records' calibration variables;
-    ``deviations``: keep the replicate deviations."""
+    ``response``: each sampled unit's response probability (missing at
+    random; 1 draws nothing); ``deviations``: keep the replicate deviations."""
     X_bg, X_tract = sp.csr_matrix(X_bg, dtype=float), sp.csr_matrix(X_tract, dtype=float)
     B, M = truth.counts.shape
     bg_tract = np.asarray(bg_tract)
     if X_bg.shape[0] != M or X_tract.shape[0] != M or Xcal.shape[0] != M:
         raise ValueError("contributions and calibration variables need one row per record")
+    if not 0.0 < response <= 1.0:
+        raise ValueError("response must be in (0, 1]")
     s_bg, s_rec, population = systematic_sample(truth, bg_tract, rng, pi)
+    selected = s_rec.size
+    position = np.arange(selected)
+    if response < 1.0:
+        responds = rng.random(selected) < response
+        s_bg, s_rec, position = s_bg[responds], s_rec[responds], position[responds]
+    step = round(1.0 / pi)
+    pi = pi * response
     n = s_rec.size
     d = np.full(n, 1.0 / pi)
     Xs = np.asarray(Xcal, float)[s_rec]
@@ -158,7 +174,7 @@ def draw_survey(truth: AllocationTruth, X_bg: sp.spmatrix, X_tract: sp.spmatrix,
     w, info = rake(d, Xs, controls)
     H = hadamard_paley()
     R = H.shape[0]
-    f = sdr_factors(np.arange(n), H)                         # (n, R), sampling order
+    f = sdr_factors(position, H)                             # (n, R), sampling order
     Wr = np.empty((n, R))
     rep = []
     for r in range(R):
@@ -186,7 +202,8 @@ def draw_survey(truth: AllocationTruth, X_bg: sp.spmatrix, X_tract: sp.spmatrix,
     values, counts = np.unique(np.round(f, 4), return_counts=True)
     info = {**info, "controls": controls.tolist(), "achieved": (Xs.T @ w).tolist(),
             "population_units": population, "sampled_units": int(n),
-            "systematic_step": round(1.0 / pi), "replicates": int(R),
+            "systematic_step": step, "selected_units": int(selected),
+            "response": float(response), "replicates": int(R),
             "replicate_methods": {m: methods.count(m) for m in sorted(set(methods))},
             "replicate_max_rel_gap": float(gaps.max()) if R else 0.0,
             "g_min": float((w / d).min()), "g_max": float((w / d).max()),

@@ -19,6 +19,7 @@
 | 10 | 2026-12-03 | §18: the fourth check's results (the overstatement is the variances' dependence on their own estimates; the sex subtotals dropped; `Σ`'s structure `noT_Btotal_dedup`); a fifth check: a generalized variance function evaluated at the estimates and at the truth |
 | 11 | 2026-12-03 | §19: the fifth check's results (option 2 rejected; option 1's ceiling calibrated except B25003, whose targets under the variance function are infeasible); a sixth check: B's total targets clipped into their feasible range |
 | 12 | 2026-12-03 | §20: the sixth check's results (the bias removed everywhere; B25003 overstated after clipping; clipping barely binds on the real data); a seventh check in stage 2's structure (B25003 composition only, a household totals module); SBG's implicit stratification kept, vacancy to be drafted |
+| 13 | 2026-12-03 | §20: the seventh check's surveys with nonresponse missing at random (response 2/3), the replicate factors on the selected units' positions |
 >
 > "Derived here" marks derivations made for this project, not taken from
 > the literature. "From memory" marks a literature claim not yet checked
@@ -714,3 +715,22 @@ same replicates and surveys:
   the household family among the totals. If `gvf_truth` is calibrated,
   option 1 is adopted and the stage 2 driver's design is brought to the
   user; otherwise back to the user. Rerun after SBG's vacancy change.
+
+**Nonresponse in the seventh check** (version 13, the user's choice,
+2026-12-03). The user puts the response rate near 2/3 and asks that
+nonresponse be treated as missing at random. Each unit of the 1-in-8
+systematic sample responds independently with probability `ρ = 2/3`; the
+nonrespondents are dropped and the respondents weighted `1/(πρ) = 12`
+before raking; the zero floor is `(1 − πρ)/(πρ)² = 132`. Preferred to a
+1-in-12 systematic sample, which keeps the respondents evenly spaced and so
+removes the response's randomness. The replicate factors are those of the
+selected units' positions in sampling order, a nonrespondent contributing
+zero to every replicate: with factors over the respondents alone (the first
+build, smoke test only), a block group's household count is treated as
+nearly fixed and its variance missed (derived here; in the toy problem the
+replicate variance of a block group's household total rose from about 1,300
+to about 9,000, against `290 · (2/9) · 12² ≈ 9,300` for the binomial
+count). How the ACS assigns replicate factors to nonrespondents and adjusts
+for nonresponse is not verified here. `draw_survey` takes `response`
+(default 1, which reproduces the earlier checks); only the seventh check
+uses `2/3`.
