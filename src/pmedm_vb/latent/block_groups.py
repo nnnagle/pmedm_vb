@@ -28,7 +28,8 @@ and block groups for zones):
   zero gets the variance of one sampled unit, ``(1 - π)/π²``, as a floor
   (S's and S-calR's).
 
-The replicate deviations are not returned: step 6 uses ``λ = 1`` (step 5c),
+The replicate deviations are returned only on request (``deviations=True``;
+``PLAN_latent_step6.md`` §14's covariance check): the fit at ``λ = 1`` uses
 the variances alone.
 """
 
@@ -102,6 +103,8 @@ class BlockGroupSurvey:
     floor_T: np.ndarray
     sampled: np.ndarray    # (B, records): sampled units per (block group, record)
     info: dict
+    dev_B: np.ndarray | None = None    # (B, J_B, R) replicate estimates minus Y_B
+    dev_T: np.ndarray | None = None    # (n_tracts, J_T, R)
 
 
 def systematic_sample(truth: AllocationTruth, bg_tract: np.ndarray,
@@ -136,10 +139,12 @@ def _estimate(X: sp.csr_matrix, area_of: np.ndarray, n_areas: int, weights: np.n
 
 def draw_survey(truth: AllocationTruth, X_bg: sp.spmatrix, X_tract: sp.spmatrix,
                 Xcal: np.ndarray, bg_tract: np.ndarray, n_tracts: int,
-                rng: np.random.Generator, pi: float = PI) -> BlockGroupSurvey:
+                rng: np.random.Generator, pi: float = PI, *,
+                deviations: bool = False) -> BlockGroupSurvey:
     """SBG's survey (module notes). ``X_bg``, ``X_tract``: per-record
     contributions to the block-group and tract cells (the PUMA's records,
-    ``W``'s column order); ``Xcal``: the records' calibration variables."""
+    ``W``'s column order); ``Xcal``: the records' calibration variables;
+    ``deviations``: keep the replicate deviations."""
     X_bg, X_tract = sp.csr_matrix(X_bg, dtype=float), sp.csr_matrix(X_tract, dtype=float)
     B, M = truth.counts.shape
     bg_tract = np.asarray(bg_tract)
@@ -188,5 +193,8 @@ def draw_survey(truth: AllocationTruth, X_bg: sp.spmatrix, X_tract: sp.spmatrix,
             "unit_factor_values": {f"{v:.4f}": int(k) for v, k in zip(values, counts)},
             "sampled_per_block_group_min": int(np.bincount(s_bg, minlength=B).min()),
             "sampled_per_block_group_median": float(np.median(np.bincount(s_bg, minlength=B)))}
+    dev = {}
+    if deviations:
+        dev = {"dev_B": EB[:, :, 1:] - Y_B[:, :, None], "dev_T": ET[:, :, 1:] - Y_T[:, :, None]}
     return BlockGroupSurvey(Y_B=Y_B, var_B=var_B, floor_B=floor_B, Y_T=Y_T, var_T=var_T,
-                            floor_T=floor_T, sampled=sampled, info=info)
+                            floor_T=floor_T, sampled=sampled, info=info, **dev)
