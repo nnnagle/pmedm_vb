@@ -1,0 +1,183 @@
+# Plan, step 6: block groups, one PUMA (4701502)
+
+> **Status: draft.** Step 6 of `PLAN_latent.md` (version 15), for model
+> version 5 in its cut form (`MODEL_latent.qmd` version 5), with stage 2 and
+> C3 as in steps 4e and 5. Once approved, change it only when the plan
+> itself changes, and record each change below.
+>
+> | version | date | change |
+> |---|---|---|
+> | 1 | 2026-12-03 | draft |
+>
+> "Derived here" marks derivations made for this project, not taken from
+> the literature. "From memory" marks a literature claim not yet checked
+> against its source.
+
+## 1. Why
+
+Steps 1–5c validated the model on the regional run, with PUMAs as the
+zones. Block groups differ in ways none of those runs tested:
+
+* **Survey error is large against the zone's counts.** A block group has
+  hundreds of units, about a tenth of the sample per cell that a PUMA has.
+  Step 5c §9 found the held-out tables' errors at PUMA scale dominated by
+  the model (5.7–6.8 survey standard errors at the 90th percentile), so
+  how the posterior behaves where the survey error dominates is open.
+* **Tract rows couple block groups.** Tables published only by tract tie
+  a tract's block groups together, in `Y`, in `Σ` and in C3's moves.
+* **No records of their own.** A block group has no PUMS records. The
+  support is the statewide atoms, and the truth of a simulation cannot be
+  drawn from the zone's own records as `draw_truth` does.
+* **The totals:** group quarters are published by tract (`area.py` splits
+  them by occupied units); two block groups of 4701502 have `N_b = 0`.
+* **The pinned covariance questions** (`PLAN_latent.md`, step 6 items):
+  `λ = 1` drops the tract/block-group nesting and the overlap of tables that
+  count the same households.
+
+Step 6 answers, on one PUMA before any scaling: **is the posterior
+calibrated at block-group scale (simulation), and does it predict held-out
+published tables at least as well as today's PMEDM (real data)?**
+
+## 2. The PUMA
+
+4701502 (Knox): 24 tracts, 59 block groups (57 with `N_b > 0`), 22,592
+published rows, `N_P` = 43,380 units, `n_P` = 2,329 records, `ω` = 6.21
+(`STEP2_latent.qmd`). Step 2 built its inputs (`area.py`): `Y` and `Σ` from
+`build_puma`, the nesting `D_b`, `N_b`, the base cells; its exact collapsed
+likelihood took seconds per evaluation, and the deviations are well
+identified (median 21 effective directions per block group over the five
+test PUMAs).
+
+## 3. The model at block-group scale
+
+As the regional run, with the PUMA as the region and its block groups as
+the zones:
+
+* **Reference:** `θ_P` from step 1 (`h` = `kern100`, `γ` = 0.5).
+* **Deviations:** `g` = `kern30`; `(τ, c)` chosen jointly on step 4c's grid
+  (`τ ∈ {0.25, 0.5, 1, 2} × τ^g_ref`, `c ∈ {0.125, 0.25, 0.5}`) by the B1
+  posterior predictive log density, separately for the simulation and the
+  real data.
+* **Totals:** the cut form's totals module (step 4e) on block-group unit
+  totals: occupied units from the block group's tenure cells, group-quarters
+  persons from the tract's split (`area.py`'s working rule). Block groups
+  with `N_b = 0` are left out, as in step 2.
+* **Covariance:** `Σ = diag(v) + floor + ω² I` (`λ = 1`, step 5c), `v` the
+  replicate variances of every published row, tract and block group.
+* **Tables:** the fitted set is `build_puma`'s constraint tables at both
+  levels (the real PMEDM's; not the regional run's set A). Held out:
+  `heldout_tables` (B25044, C17002, C24030, B12001, B15002, B25040 and the
+  race-by-poverty tables), split into B1 (choosing `(τ, c)`) and B2 (scoring)
+  (§9 item 3).
+* **Inference:** stage 2 (FScut) first; then C3, with moves in a block group
+  updating its own rows and its tract's (§6).
+
+## 4. The block-group simulation (SBG)
+
+**Truth.** Today's PMEDM fitted to 4701502's real tables (`run_map.py
+solve`, the existing pipeline, unchanged) gives an allocation `W_bi` of the
+PUMA's records to its block groups. Each replicate's realized population:
+`c_b ~ Multinomial(N_b, W_b / Σ_i W_bi)` over the PUMA's own records
+(households carry their members), `N_b` from §3. Every functional's truth
+is computed from `c`.
+
+**Survey** (S-calR's design, step 5c §2): a systematic 1-in-8 sample of the
+realized units, sorted by tract, then block group, then at random, with a
+random start; successive difference replicate factors (80, as step 5c); the
+weights and each replicate raked to PUMA-level controls (households,
+group-quarters persons, persons by sex × broad age). Every published row,
+tract and block group, is estimated from the sample; its variance from the
+80 replicates (`4/80`).
+
+**Replicates:** `R` = 10 for stage 2 (the first 3 choose `(τ, c)`), C3 on
+the chosen pair for all 10.
+
+**Scoring:** against the truth, step 4c's measures and bands for every
+class: fitted, B1, B2, joint, rare, households by size, zone totals; and
+against the simulated survey's own estimates (`diagnose_survey_scoring.py`'s
+measures). Reported beside the latent model: today's PMEDM fitted to the
+simulated tables (its MAP; §9 item 5 for its intervals).
+
+**What it favours** (by construction, stated in every report): the truth
+is a PMEDM allocation, so its block groups differ from each other the way
+the PMEDM tilts them (in the tables' own cells), which favours today's PMEDM
+in a head-to-head; and every truth record is in the latent model's support
+(analysis finding 4 of `PLAN_latent.md`).
+
+## 5. The real data
+
+Stage 2 and C3 on 4701502's published tables; `(τ, c)` by B1. Scored on B2
+against the published estimates and their standard errors: 90% and 50%
+coverage of the published estimate and `|z|90` (the paper's measures, as
+`diagnose_survey_scoring.py`), beside today's PMEDM on the same tables.
+Households by size and the overlapping tables (household size against
+household type's living-alone cells) are reported among the fitted cells,
+where published, to show whether `λ = 1`'s pinned issues matter here.
+
+## 6. Code
+
+New code under `src/pmedm_vb/latent/` and `experiments/latent/`
+(`assemble/`, `solvers/`, existing `data/` modules and `embed/` imported,
+unchanged).
+
+* **The truth's allocation:** read from today's PMEDM run on 4701502 (a
+  file, produced by the existing `run_map.py`).
+* **SBG's draw:** the systematic sample, SDR factors and raking of
+  `calibration.draw_calibrated_replicates`, generalized to block-group and
+  tract rows (step 5c's code is per zone).
+* **The stage 2 driver** at block-group scale: step 4e's cut form on
+  `area.py`'s inputs (step 2's engine already takes the nesting).
+* **C3 with tract rows** (derived here, to be checked in the build): under
+  a diagonal `Σ`, a move within block group `b` changes the residuals of
+  `b`'s rows and its tract's rows only, so the energy change stays local; the
+  block backend's per-zone row groups become per-tract groups, and chains
+  update the block groups of one tract in turn (tracts in parallel).
+* **Scoring:** step 4c's interval statistics; `diagnose_survey_scoring.py`'s
+  measures for the real data.
+
+## 7. Checks (gate, before any run on ISAAC)
+
+* SBG's draw: the replicate variance against a Monte Carlo of the survey
+  (step 5c §4's check), for block-group and tract rows.
+* The stage 2 driver: at `τ → 0` the block groups share `θ_P`'s
+  composition; on fake data its posterior matches a direct Gaussian
+  conditioning.
+* C3 with tract rows: enumeration on a toy (two block groups in one tract,
+  a tract row), as step 5's gate; the stored-state checks of step 5.
+
+## 8. Decision rules (fixed before results)
+
+* **SBG passes** (step 4c's bands for every class, households by size
+  included; C3's mixing rule and agreement as step 5c) **and the real data's
+  B2 scores are at least today's PMEDM's** (coverage of the published
+  estimates and `|z|90`): the five test PUMAs next (step 2's), then
+  statewide.
+* **SBG passes, the real data does not beat today's PMEDM:** report; review
+  the comparison before scaling.
+* **SBG fails on some class:** report and review before the real data's
+  C3 (stage 2's real-data scores are still reported).
+
+## 9. For approval
+
+1. The scope: 4701502, SBG and the real data, stage 2 then C3.
+2. SBG's truth from today's PMEDM's allocation (§4), with its bias toward
+   today's PMEDM stated.
+3. The held-out split: B1 = B25044, B12001, B25040 (choosing `(τ, c)`);
+   B2 = C17002, C24030, B15002 and the race-by-poverty tables (scoring).
+   Proposed here; any split that keeps related tables on both sides works.
+4. Today's PMEDM's settings for the truth and the comparison: `α` = 1
+   (classic diagonal PMEDM, the setting with an HMC reference on 4701502)
+   or the user's choice.
+5. Today's PMEDM's intervals in the comparison: its MAP only (a point), or
+   with draws (VB or HMC, `HANDOFF.md`'s methods).
+6. `R` = 10 for SBG.
+7. The decision rules in §8.
+8. The step's entry in `PLAN_latent.md` (step 6 split: this step on one
+   PUMA, then the test PUMAs, then statewide).
+
+## 10. Compute
+
+Not yet projected. The scale is about one region of the regional run (57
+zones against 4–6, but `N_P` about a fifth of a region's), so stage 2 at
+minutes to an hour per replicate and C3 at tens of minutes per replicate are
+plausible (derived here, not measured); the build's benchmark sets it.
