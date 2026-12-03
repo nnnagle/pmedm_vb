@@ -517,14 +517,17 @@ def reweight(rs: RowStructure, v: np.ndarray, L: np.ndarray | None, omega2: floa
 # --------------------------------------------------------------------------
 
 
-def total_targets(rs: RowStructure, g: int, v: np.ndarray, totals: dict, tract_rows: np.ndarray
+def total_targets(rs: RowStructure, g: int, v: np.ndarray, totals: dict, tract_rows: np.ndarray,
+                  extra: dict | None = None
                   ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, list, np.ndarray]:
     """Group ``g``'s leaves and aggregates for B with totals: each block
     group's table total and the tract's (``totals[(level, area, table)]``,
-    the total's own variance; an absent key, no target), and each of
-    ``tract_rows`` in the group (rows of ``rs`` summing block groups' leaves,
-    at ``v[row]``). An aggregate repeating a leaf or an earlier aggregate is
-    left out. Returns ``xs``, ``A``, ``v_x``, ``v_a``, the aggregates' kinds
+    the total's own variance; an absent key, no target); ``extra[(level,
+    area, table)]``: further subtotals, a list of (the cells' names, the
+    subtotal's own variance), over that block group's leaves or the tract's;
+    and each of ``tract_rows`` in the group (rows of ``rs`` summing block
+    groups' leaves, at ``v[row]``). An aggregate repeating a leaf or an
+    earlier aggregate is left out. Returns ``xs``, ``A``, ``v_x``, ``v_a``, the aggregates' kinds
     and ``U`` (``xs.size × areas``: each area's total, for composition
     only)."""
     tract, table = rs.groups[g]
@@ -535,7 +538,7 @@ def total_targets(rs: RowStructure, g: int, v: np.ndarray, totals: dict, tract_r
 
     def add(idx, target, k):
         key = tuple(sorted(int(i) for i in idx))
-        if key in seen or not np.isfinite(target):
+        if not key or key in seen or not np.isfinite(target):
             return
         seen.add(key)
         row = np.zeros(xs.size)
@@ -545,6 +548,7 @@ def total_targets(rs: RowStructure, g: int, v: np.ndarray, totals: dict, tract_r
         kind.append(k)
 
     areas = rs.x_area[xs]
+    names = rs.row_cell[rs.leaf_rows[xs]].astype(str)
     if np.all(rs.x_level[xs] == "block group"):
         bgs = np.unique(areas)
         U = (areas[:, None] == bgs[None, :]).astype(float)
@@ -552,11 +556,16 @@ def total_targets(rs: RowStructure, g: int, v: np.ndarray, totals: dict, tract_r
             key = ("block group", int(b), table)
             if key in totals:
                 add(np.flatnonzero(areas == b), totals[key], "block-group total")
+            for cells, target in (extra or {}).get(key, []):
+                add(np.flatnonzero((areas == b) & np.isin(names, list(cells))), target,
+                    "subtotal")
     else:
         U = np.ones((xs.size, 1))
     key = ("tract", int(tract), table)
     if key in totals:
         add(np.arange(xs.size), totals[key], "tract total")
+    for cells, target in (extra or {}).get(key, []):
+        add(np.flatnonzero(np.isin(names, list(cells))), target, "subtotal")
     for r in tract_rows:
         idx = [pos[int(x)] for x in rs.K[r].indices]
         add(idx, v[r], "tract cell")
@@ -574,13 +583,15 @@ class TotalReweighting:
 
 
 def total_precisions(rs: RowStructure, v: np.ndarray, totals: dict, *, tract_cells: bool,
-                     composition=(), omega2: float = 0.0, **kw) -> TotalReweighting:
+                     composition=(), omega2: float = 0.0, extra: dict | None = None,
+                     **kw) -> TotalReweighting:
     """B with totals for every group (module notes): ``totals`` as in
     :func:`total_targets`; ``tract_cells`` adds the core tract cells (``rs``'s
     aggregate rows at tract level summing block groups' leaves);
     ``composition``: tables with no information along their areas' totals;
     ``ω²`` on each leaf, ``|a| ω²`` on an aggregate. With no totals and no
-    tract cells it is ``diag(v + ω²)`` over the leaves."""
+    tract cells it is ``diag(v + ω²)`` over the leaves. ``extra``: further
+    subtotals (:func:`total_targets`)."""
     by_group: dict[int, list[int]] = {}
     if tract_cells:
         for r in rs.aggregate_rows():
@@ -591,7 +602,7 @@ def total_precisions(rs: RowStructure, v: np.ndarray, totals: dict, *, tract_cel
     precision, rec, rank = [], [], 0
     for g, (tract, table) in enumerate(rs.groups):
         xs, A, vx, va, kinds, U = total_targets(rs, g, v, totals,
-                                                np.array(by_group.get(g, []), int))
+                                                np.array(by_group.get(g, []), int), extra)
         vx = vx + omega2
         va = va + omega2 * A.sum(axis=1)
         if A.shape[0]:
@@ -613,10 +624,12 @@ def total_precisions(rs: RowStructure, v: np.ndarray, totals: dict, *, tract_cel
         r_g = xs.size - (U.shape[1] if comp else 0)
         rank += r_g
         precision.append((xs, P))
-        counts = {k: kinds.count(k) for k in ("block-group total", "tract total", "tract cell")}
+        counts = {k: kinds.count(k)
+                  for k in ("block-group total", "tract total", "tract cell", "subtotal")}
         rec.append({"tract": tract, "table": table, "leaves": int(xs.size),
                     "bg_totals": counts["block-group total"], "tract_totals": counts["tract total"],
-                    "tract_cells": counts["tract cell"], "composition": comp, "rank": r_g,
+                    "tract_cells": counts["tract cell"], "subtotals": counts["subtotal"],
+                    "composition": comp, "rank": r_g,
                     "converged": res.converged, "iterations": res.iterations,
                     "max_rel_grad": res.max_rel_grad, "message": res.message,
                     "mu_nonpositive": int((res.mu <= 0).sum()),
@@ -776,8 +789,10 @@ def direction_matrix(rs: RowStructure, dirs: pd.DataFrame) -> sp.csc_matrix:
 def score_check(cov: TractCovariance, e: np.ndarray, dirs: pd.DataFrame,
                 Amat: sp.csc_matrix) -> pd.DataFrame:
     """Per direction (``Amat``'s columns, :func:`direction_matrix`):
-    ``(a'Σ⁻¹e)²``, ``a'Σ⁻¹a`` and their ratio."""
+    ``(a'Σ⁻¹e)²``, ``a'Σ⁻¹a``, their ratio and the signed score
+    ``z = a'Σ⁻¹e / √(a'Σ⁻¹a)``."""
     num = np.zeros(len(dirs))
+    signed = np.zeros(len(dirs))
     den = np.zeros(len(dirs))
     tract_of = dirs["tract"].to_numpy()
     for t, rows in enumerate(cov.rows):
@@ -790,11 +805,13 @@ def score_check(cov: TractCovariance, e: np.ndarray, dirs: pd.DataFrame,
             raise AssertionError("a direction leaves its tract")
         Adir = sub[rows].toarray()
         w = cov.solve(t, e[rows])
-        num[sel] = (Adir.T @ w) ** 2
+        signed[sel] = Adir.T @ w
+        num[sel] = signed[sel] ** 2
         den[sel] = np.einsum("ij,ij->j", Adir, cov.solve(t, Adir))
     out = dirs.drop(columns="leaves").copy()
     out["score2"], out["information"] = num, den
     out["ratio"] = np.where(den > 0, num / np.where(den > 0, den, 1.0), np.nan)
+    out["z"] = np.where(den > 0, signed / np.sqrt(np.where(den > 0, den, 1.0)), np.nan)
     return out
 
 

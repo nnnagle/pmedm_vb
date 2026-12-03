@@ -15,6 +15,7 @@
 | 6 | 2026-12-03 | §13 amended (§14): B across both levels (tract cells as aggregates of their block groups', the hierarchy's double counting), implemented as the `all` set's rows with reweighted diagonal variances; `λ = 1` on the `all` set for reference; a score ratio added to the direct check, which alone cannot see double counting |
 | 7 | 2026-12-03 | §15: the first check's results; a second check: the core tract rows left out, each area's zeros merged (pruned cells), B over them, a per-row diagnostic and a scan for identities between tables |
 | 8 | 2026-12-03 | §16: the second check's results (the pruned cells rejected; the core tract rows left out); a third check: B with each table's totals and, as a variant, its tract cells as targets, the leaves alone observed; composition only for tables whose total another carries; a shared-total direction; the tract MOEs' content (real and SBG) |
+| 9 | 2026-12-03 | §17: the third check's results (totals fix the household tables and the tract totals; tract cells rejected; B01001 still overstated); a fourth check: variances from an independent survey, B01001's sex subtotals, the signed score |
 >
 > "Derived here" marks derivations made for this project, not taken from
 > the literature. "From memory" marks a literature claim not yet checked
@@ -479,3 +480,59 @@ shared totals and the tract cells near calibration, it is stage 2's `Σ`; if
 the tract cells break B (as in `all_B`), `noT_Btotal_dedup`, with what the
 real ratio says it loses. Either way the realized MAP is extended to dense
 per-tract `Σ` blocks (today it refuses all but a diagonal).
+
+## 17. The third check, and the fourth (version 9, 2026-12-03)
+
+**Results of the third check** (SBG, 3 replicates; the real 4701502).
+Median score ratios against 0.455 unless marked.
+
+* All default leaves sum to the published totals (no table left without
+  total targets).
+* B with totals is feasible on the real variances: 208 of 216 groups
+  converged (`noT_Btract` 210); every group meets its targets within
+  `2.5·10⁻⁷` relative; 213 aggregates with `ν < 0`, 7 groups with some
+  `μ ≤ 0` (`P` stays positive definite; the diagonal stacked form is not
+  used). SBG: 636–638 of 648.
+* With totals, each tract total's stated variance equals its own (ratio 1.0;
+  `λ = 1` without totals: 1.3–2.7, B25003 15.5, B19001 35.3). The tract
+  MOEs' information on the totals is kept.
+* Totals fix the household tables: B25003's total 0.03 → 0.29 (block group),
+  0.39 (tract); B19001's tract total 0.81 → 0.40; the B19001 + B25003 shared
+  total 0.29–0.44. Composition only lowers the shared block-group total from
+  1.71 to 1.09.
+* The tract cells are rejected: leaves 1.01 → 1.18, block-group totals 1.56
+  → 2.19 (means, against `noT_Btotal_dedup`), `ν < 0` three times as often.
+  A nonzero tract cell's variance over its block groups' summed: median
+  0.92–0.97 (real), 0.95–1.00 (SBG); little cross-block-group covariance.
+  A zero tract cell: 0.50 (p10 0.25–0.33), one floor against one per block
+  group, the zero-floor inconsistency across geography.
+* B01001 stays overstated with its total at its own variance:
+  `noT_Btotal_dedup` 3.92 (block group), 10.17 (tract); the shared total
+  with B03002 the same; B17024 2.46. A matched total variance with an
+  overstated score: the cause is not the total's variance. Candidates (not
+  tested): (a) each cell's variance estimated from its own survey, so a cell
+  estimated low gets a small variance and a large weight and the weighted
+  errors are not centred, more so with many small cells; (b) covariance
+  within B01001 the totals miss.
+* SBG against the real data, a table total's variance over its leaves'
+  summed (block group): B01001 0.69 vs 1.72, B03002 0.64 vs 0.93, B08301
+  0.73 vs 1.01, B19001 0.04 vs 0.67, B25003 0.10 vs 0.93, C24010 0.77 vs
+  1.29. SBG's household totals are far more precise than the ACS's and
+  B01001's covariance has the other sign; `Σ` tuned on SBG's totals does not
+  transfer directly. SBG's design is the user's decision; no change yet.
+
+**The fourth check** (approved 2026-12-03), on the same SBG replicates (the
+first survey of each the third check's, so its arms reproduce), scored on
+that survey's error:
+
+1. A second, independent survey of the same truth; the variances (and B's
+   targets) from it, independent of the errors scored. Arms `noT_l1` and
+   `noT_Btotal_dedup`, each with its own survey's variances and the second's
+   (`_indep`); with and without `ω²`. If B01001's ratios fall to about
+   0.455 with the second's, (a) holds and the remedy is in the variance
+   model, brought to the user before any build.
+2. B01001's sex subtotals (the `all` set's, at their own variances) as
+   further B targets, `noT_Btotal_dedup_sex`, with either survey's
+   variances: read only if 1 does not explain it. Built in the same run.
+3. The signed score `a'Σ⁻¹e / √(a'Σ⁻¹a)` per direction, its mean by table:
+   0 where the weighted errors are centred.
