@@ -138,7 +138,8 @@ def main() -> None:
         raise SystemExit("the check data's units are not in the atoms' order")
     Xcal, cal_names = calibration_variables(data, rows)
     save_npz(puma_dir / "records.npz", atom_row=rows, Xcal=Xcal,
-             cal_names=np.array(cal_names), serial=serial.to_numpy())
+             cal_names=np.array(cal_names, dtype=str),
+             serial=np.array(serial.tolist(), dtype=str))
 
     with stage("area checks (alpha 1)"):
         A = area_inputs(area, str(args.puma), tables, contributions, alpha=ALPHA,
@@ -159,8 +160,10 @@ def main() -> None:
                  newton_decrement=result.newton_decrement,
                  max_abs_z=float(result.trace["max_abs_z"][-1]),
                  seconds=time.perf_counter() - start, alpha=ALPHA, variance_floor=FLOOR,
-                 block_groups=problem.block_groups.iloc[:, 0].astype(str).to_numpy())
-    with np.load(map_path) as fit:
+                 block_groups=np.array(problem.block_groups.iloc[:, 0].astype(str).tolist(),
+                                       dtype=str))
+    # allow_pickle: this job's own file; a first version saved the geoids as objects
+    with np.load(map_path, allow_pickle=True) as fit:
         W = fit["W"]
         checks["pmedm_map"] = {
             "converged": bool(fit["converged"]), "n_iter": int(fit["n_iter"]),
@@ -168,7 +171,7 @@ def main() -> None:
             "W_shape": list(W.shape), "W_total": float(W.sum()), "N": float(problem.N),
             "W_min": float(W.min()),
             "zone_order_is_area_block_groups": bool(
-                list(fit["block_groups"]) == list(A.block_groups)),
+                [str(g) for g in fit["block_groups"]] == list(A.block_groups)),
             "W_rows_match_area": W.shape == (A.B, len(serial)),
             "W_bg_totals_vs_N_b_max_rel": float(np.max(
                 np.abs(W.sum(axis=1) - A.N_b) / np.maximum(A.N_b, 1.0)))}
