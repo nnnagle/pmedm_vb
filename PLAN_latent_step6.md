@@ -21,6 +21,7 @@
 | 12 | 2026-12-03 | §20: the sixth check's results (the bias removed everywhere; B25003 overstated after clipping; clipping barely binds on the real data); a seventh check in stage 2's structure (B25003 composition only, a household totals module); SBG's implicit stratification kept, vacancy to be drafted |
 | 13 | 2026-12-03 | §20: the seventh check's surveys with nonresponse missing at random (response 2/3), the replicate factors on the selected units' positions |
 | 14 | 2026-12-03 | §21: the seventh check's results (option 1 adopted); the ACS's housing-unit weighting and replication (Design and Methodology 2024, ch. 11–12); SBG's revision with vacant housing units, a tract noninterview adjustment, tract frame counts and households controlled to their own estimate (approved) |
+| 15 | 2026-12-04 | §22: the seventh check under §21's SBG (vacancy alone leaves the household totals far too stable; the household module's independence across block groups fails by tract); vacancy determined in CAPI (ch. 7); SBG with CAPI subsampling at published rates; a household module per tract (draft) |
 >
 > "Derived here" marks derivations made for this project, not taken from
 > the literature. "From memory" marks a literature claim not yet checked
@@ -866,3 +867,98 @@ household totals' Monte Carlo variance over the mean replicate variance
 Household `a`: 3.3–5.4 by block group, 0.7–1.7 by tract (with §20's survey
 on the same population, 3.4–4.8 and 3.0–3.6: the tract noninterview
 adjustment removes the response's part at tract level, as expected).
+
+## 22. The seventh check with vacancy, CAPI subsampling and a household module per tract (version 15, 2026-12-04; draft)
+
+**Results of the seventh check under §21's SBG** (3 replicates, response
+2/3; PUMA 4701502: 44,809 housing units, 2,400 vacant, 5.4%; 25 of 59
+block groups publish no vacant units).
+
+* Variance functions `aY + bY²`, SBG against the real data: household
+  totals by block group `a` 2.9–3.1 against 10.5, by tract 0.44–0.59
+  against 3.87; vacant counts by block group 7.3–7.7 against 20.7
+  (`b` 0 against 0.15), by tract 7.0–7.9 against 18.0 (0.09). SBG's vacant
+  `a` is a 1-in-8 sample's `1/π − 1 = 7` (derived here).
+* The household totals by tract: median ratio 0.05, mean 0.16–0.30, in
+  every arm. The module scores a tract by `Σe/√Σv`, its block groups
+  independent; the tract noninterview adjustment and frame counts make a
+  tract's households nearly fixed and its block groups move against each
+  other (SBG's tract `a` about 0.5 against about 3 by block group). The real
+  fits point the same way (3.87 against 10.5), with `b` terms not negligible
+  at tract sizes; the real within-tract correlation not yet measured.
+* Otherwise as §21: `gvf_truth` without bias (largest |mean `z`| 0.149);
+  block-group totals' pooled median 0.21 (B08301 0.08); `own` keeps
+  B01001's bias; B25003 clipped in 57 of 177 SBG block groups (composition
+  only), 4 of 59 on the real data.
+
+**How vacancy is determined and CAPI subsampled** (read for this section):
+
+* ACS Design and Methodology v4.0 (2024), ch. 7 §7.2–7.3: mail returned
+  undeliverable ("UAAs occur for many reasons, including ... vacant HUs")
+  makes an address "eligible for the CAPI operations"; self-responses
+  reporting a vacant address are coverage failures sent to telephone
+  follow-up; in CAPI "a visit is needed to determine whether the HU exists
+  and to determine the occupancy status", a vacant unit getting a "vacant
+  interview" with a knowledgeable respondent. "Responding addresses are
+  removed, and unmailable and UAA addresses are added back in to create
+  the universe of addresses eligible for CAPI."
+* Ch. 4 §4.4 and Table 4-4: CAPI is a systematic subsample "after sorting
+  within county by CAPI sampling rate and geographic order"; mailable
+  nonresponding addresses 1-in-3 by default (40% or 50% in tracts with low
+  predicted completion), unmailable 2-in-3. "Because of the subsampling,
+  CAPI cases generally have larger weights."
+* Response rates (census.gov, Response Rates): housing units, Tennessee
+  2020–2024 74.8, 87.3, 85.6, 85.6, 84.3 (mean 83.5); group-quarters
+  persons, United States 2020–2024 47.2, 74.8, 81.2, 84.3, 80.6 (mean
+  73.6). The rate counts all interviews after CAPI, weighted ("all eligible
+  units in personal visit follow-up are given the appropriate weight").
+* Mode (census.gov, "People and Households Represented in Each ACS Data
+  Collection Mode"; weighted household estimates, 2010–2019 national 1-year
+  data; the view read by the user, year not recorded, likely 2018 or 2019):
+  internet 43.8%, mail 21.4%, telephone (TQA, counted with mail, ch. 7)
+  about 0.7%, personal interview 34.1%.
+
+**Parameters** (derived here, the 2010s national mode split carried to
+Tennessee's 2020–2024 rate, an assumption): with `p_s` the occupied units'
+self-response and `c` the CAPI completion, `p_s + (1 − p_s) c = 0.835` and
+`(1 − p_s) c = 0.341 × 0.835`, so `p_s ≈ 0.55`, `c ≈ 0.63`. A vacant unit's
+counts then carry `1/(π s) − 1 = 23` per unit at `s = 1/3` (real 20.7).
+
+**SBG revised again** (proposed; §21 otherwise kept):
+
+1. Occupied households self-respond with probability `p_s = 0.55`, at
+   random. Vacant units never self-respond.
+2. The CAPI universe: the households that did not self-respond and every
+   vacant unit, in sampling order; a systematic 1-in-3 subsample (Table
+   4-4's default; the raised rates for low-completion tracts left out),
+   random start; the rest get weight 0 (the ACS's CAPI factor 0).
+3. In CAPI, a household completes with probability `c = 0.63`; a vacant unit
+   is always identified (§21's assumption, the ACS's).
+4. Base weights `1/π`, times 3 in the CAPI subsample. Noninterview
+   adjustment per tract cell (§21's rule) over the CAPI noninterviews only:
+   interviewed households times (interviewed + noninterviewed households'
+   weight) / (interviewed households' weight).
+5. Group-quarters persons respond with probability 0.74 (the national
+   2020–2024 mean), one cell, as §21.
+6. Tract frame counts and raking as §21. Replicate factors on every first-
+   phase selected unit; the CAPI subsample and the outcomes held fixed
+   across replicates, the weighting steps rerun per replicate.
+7. Zero-estimate floor at the expected interview rate
+   `π_e = π (p_s + (1 − p_s) c / 3)` (about 0.081): `(1 − π_e)/π_e²`.
+
+§20's flat response is retired with this (its 2/3 was well below the
+published 84%).
+
+**The household module per tract** (proposed): per tract, its block
+groups' household totals (B25003's) as the leaves, each at its own variance,
+and the tract's household total at its own as the aggregate: B (maximum
+determinant) per tract, the tract target clipped into `[1.05 L, 0.95 U]` of
+its feasible range (§19). In stage 2 this adds the published tract MOE. The
+scores: each block group's `e/√v`, each tract's `Σe/√(1'Σ1)`; the direct
+check `e'Σ⁻¹e` per tract. A real-data diagnostic alongside: per tract, the
+published tract variance over the sum of its block groups', for the
+household totals and the vacant counts.
+
+**The eighth check**: the seventh's arms and rule, under this SBG, with the
+household module per tract; the variance functions of the household totals
+and vacant counts against the real ones again.
