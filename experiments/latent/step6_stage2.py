@@ -754,7 +754,10 @@ def main() -> None:
     parser.add_argument("--phase", choices=("select", "final", "choose"), required=True,
                         help="choose: only write choice.json from the finished selection units")
     parser.add_argument("--unit", type=int, default=None,
-                        help="run only this index of the phase's units (a job array's task)")
+                        help="run only this task's units: indices unit*k to unit*k + k - 1, "
+                             "k = --units-per-task (a job array's task)")
+    parser.add_argument("--units-per-task", type=int, default=1,
+                        help="units per --unit task, run side by side on --workers")
     parser.add_argument("--list-units", action="store_true",
                         help="print the phase's units with their indices and exit")
     parser.add_argument("--sources", nargs="+", default=["real", "sbg"],
@@ -782,14 +785,23 @@ def main() -> None:
         print("done;", args.out / str(args.puma) / "choice.json")
         return
     units = phase_units(args)
+    k = args.units_per_task
+    if k < 1:
+        raise SystemExit("--units-per-task must be at least 1")
+    n_tasks = -(-len(units) // k)
     if args.list_units:
+        print(f"# {len(units)} units, {n_tasks} tasks of {k}: --array=0-{n_tasks - 1}")
         for i, u in enumerate(units):
-            print(i, *u[:5])
+            print(i // k, i, *u[:5])
         return
     if args.unit is not None:
-        if not 0 <= args.unit < len(units):
-            raise SystemExit(f"--unit {args.unit}: the phase has {len(units)} units")
-        units = [units[args.unit]]
+        if not 0 <= args.unit < n_tasks:
+            raise SystemExit(f"--unit {args.unit}: the phase has {n_tasks} tasks "
+                             f"({len(units)} units, {k} per task)")
+        units = units[args.unit * k:(args.unit + 1) * k]
+        if args.workers < len(units):
+            logger.warning("%d units on %d workers: some run one after another",
+                           len(units), args.workers)
     record_run(args.out, args)
     prov = provenance(args)
     todo = [u for u in units if not unit_done(unit_dir(args, u), prov, u[5])]

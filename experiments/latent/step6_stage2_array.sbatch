@@ -10,23 +10,28 @@
 #SBATCH --time=04:00:00
 #SBATCH --output=/lustre/isaac24/proj/UTK0533/pmedm_vb_runs/latent/slurm-%A_%a.log
 
-# Step 6's stage 2 (PLAN_latent_step6.md section 24) as a job array: one unit
-# per task (step6_stage2.py --unit $SLURM_ARRAY_TASK_ID). Without --array it
+# Step 6's stage 2 (PLAN_latent_step6.md section 24) as a job array: each
+# task runs --units-per-task units side by side (step6_stage2.py --unit
+# $SLURM_ARRAY_TASK_ID --workers $SLURM_CPUS_PER_TASK), so give sbatch
+# --cpus-per-task=k and --mem=k*8G for k units per task. Without --array it
 # runs the arguments as given (the choose step). Small, short tasks fit
-# backfill; step6_stage2.sbatch runs a phase as one job instead.
+# backfill; step6_stage2.sbatch runs a phase as one job instead. The campus
+# QOS allows 96 submitted jobs per user (48 running): 100 selection units go
+# as 50 tasks of 2.
 #
 #   R=/lustre/isaac24/proj/UTK0533/pmedm_vb_runs
 #   A="--config experiments/embed/stage1_v2.json --run $R/embed/stage1_v2/d16_g0.5_r0.01
 #      --step1 $R/latent/step1_sigma --step3b $R/latent/step3b --inputs $R/latent/step6/inputs
 #      --puma 4701502 --all-problem $R/latent/step6/sigma_check/4701502/problem_all
 #      --out $R/latent/step6/stage2 --rounds 8"
-#   python experiments/latent/step6_stage2.py $A --phase select --list-units   # indices
-#   J=$(sbatch --parsable --array=0-99 experiments/latent/step6_stage2_array.sbatch $A --phase select)
+#   python experiments/latent/step6_stage2.py $A --phase select --units-per-task 2 --list-units
+#   J=$(sbatch --parsable --array=0-49 --cpus-per-task=2 --mem=16G \
+#         experiments/latent/step6_stage2_array.sbatch $A --phase select --units-per-task 2)
 #   sbatch --dependency=afterany:$J experiments/latent/step6_stage2_array.sbatch $A --phase choose
 #   sbatch --array=0-20 experiments/latent/step6_stage2_array.sbatch $A --phase final
 #
-# --array=0-99%N caps the tasks running at once. A failed or timed-out task is
-# rerun by its index alone (--array=I). A unit is skipped only if its
+# --array=0-49%N caps the tasks running at once. A failed or timed-out task is
+# rerun by its index alone (--array=I, the same --units-per-task). A unit is skipped only if its
 # done.json has this run's code commit and settings; otherwise it is rerun.
 # The choose step stops with an error if any (c, tau) pair lacks units with
 # this run's commit and settings. Do not run this alongside
@@ -62,7 +67,8 @@ esac
 cd "$REPO"
 echo "node $(hostname), task ${SLURM_ARRAY_TASK_ID:-none}, ${SLURM_CPUS_PER_TASK} cores, commit $(git rev-parse --short HEAD), $(date)"
 if [ -n "${SLURM_ARRAY_TASK_ID:-}" ]; then
-    $PY -u experiments/latent/step6_stage2.py "$@" --unit "$SLURM_ARRAY_TASK_ID"
+    $PY -u experiments/latent/step6_stage2.py "$@" --unit "$SLURM_ARRAY_TASK_ID" \
+        --workers "$SLURM_CPUS_PER_TASK"
 else
     $PY -u experiments/latent/step6_stage2.py "$@"
 fi
