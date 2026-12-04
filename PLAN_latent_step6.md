@@ -1199,3 +1199,19 @@ stopping rule itself unchanged. The phases also run as a job array
 (`step6_stage2_array.sbatch`, one unit per task, `--unit`; `--phase choose`
 writes `choice.json` and stops if any `(c, τ)` pair lacks units) so small
 tasks fit backfill.
+
+**The first selection** (2026-12-03, 48 units): 47 units ran with a cap of 5
+rounds (the job was submitted before the cap changed; the later array found
+their `done.json` and skipped them), and 22 stopped at the cap with a change
+of 1% or more, mostly at the larger `τ` and `c`. Both choices fell on the
+grid's top `c` (0.5; the real data also at the top `τ`, 2×), the B1 log
+density still rising with `c` (SBG, summed over replicates 0–2, `τ` 1×:
+−26157.2 at `c` 0.25, −25643.6 at 0.5). Approved by the user (2026-12-04):
+the grid extended upward (as step 1's rule for an edge), `c ∈ {0.125, 0.25,
+0.5, 1, 2}`, `τ ∈ {0.25, 0.5, 1, 2, 4} × τ^g_ref` (100 selection units;
+`choice.json` flags a top `c` as well as a top `τ`), and the selection rerun
+fresh with the 8-round cap. A unit now counts as done only if its
+`done.json` records this run's provenance: the last commit touching `src/`
+or `experiments/latent/`, no uncommitted changes there, and the same inputs
+and settings; otherwise it is rerun. The choose step uses only such units
+and the final phase refuses a `choice.json` of other provenance.

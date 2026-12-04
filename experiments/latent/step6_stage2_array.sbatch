@@ -21,15 +21,17 @@
 #      --puma 4701502 --all-problem $R/latent/step6/sigma_check/4701502/problem_all
 #      --out $R/latent/step6/stage2 --rounds 8"
 #   python experiments/latent/step6_stage2.py $A --phase select --list-units   # indices
-#   J=$(sbatch --parsable --array=0-47 experiments/latent/step6_stage2_array.sbatch $A --phase select)
+#   J=$(sbatch --parsable --array=0-99 experiments/latent/step6_stage2_array.sbatch $A --phase select)
 #   sbatch --dependency=afterany:$J experiments/latent/step6_stage2_array.sbatch $A --phase choose
 #   sbatch --array=0-20 experiments/latent/step6_stage2_array.sbatch $A --phase final
 #
-# --array=0-47%N caps the tasks running at once. A failed or timed-out task is
-# rerun by its index alone (--array=I); finished units are skipped. The choose
-# step stops with an error if any (c, tau) pair is missing units. Do not run
-# this alongside step6_stage2.sbatch on the same phase: a unit is skipped only
-# if its done.json exists when it starts.
+# --array=0-99%N caps the tasks running at once. A failed or timed-out task is
+# rerun by its index alone (--array=I). A unit is skipped only if its
+# done.json has this run's code commit and settings; otherwise it is rerun.
+# The choose step stops with an error if any (c, tau) pair lacks units with
+# this run's commit and settings. Do not run this alongside
+# step6_stage2.sbatch on the
+# same phase: the check happens when a task starts.
 
 set -eo pipefail
 REPO=${PMEDM_VB_REPO:-/lustre/isaac24/proj/UTK0533/pmedm_vb_embed}

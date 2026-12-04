@@ -12,7 +12,10 @@
 ``real`` or ``sbg<k>`` (SBG replicate ``k``: the truth from today's PMEDM's
 allocation, the survey of §22, seeds ``(seed, TAG, k)``); ``arm`` is
 ``realized`` (option 1's alternation) or ``ceiling`` (SBG only: ``Σ`` at the
-truth, no alternation; §24 item 7). Finished units are skipped.
+truth, no alternation; §24 item 7). A unit is skipped only if its
+``done.json`` records the same provenance as this run: the last commit that
+touched ``src/`` or ``experiments/latent/``, no uncommitted changes there, and
+the same inputs and settings (:func:`provenance`); otherwise it is rerun.
 
 * ``--phase select``: every ``(c, τ)`` of §3's grid for ``real`` and the
   first ``--select-replicates`` SBG replicates, ``realized`` only,
@@ -73,8 +76,11 @@ from step6_totals_check import roots, totals_of
 from pmedm_vb.data.cache import OFFLINE_ENV
 from pmedm_vb.progress import logger, record_run, save_npz, stage, write_text
 
-TAU_MULTIPLES = (0.25, 0.5, 1.0, 2.0)
-C_GRID = (0.125, 0.25, 0.5)
+TAU_MULTIPLES = (0.25, 0.5, 1.0, 2.0, 4.0)
+C_GRID = (0.125, 0.25, 0.5, 1.0, 2.0)
+# the arguments a unit's results depend on (beyond its path and the code)
+UNIT_ARGS = ("config", "run", "step1", "step3b", "inputs", "puma", "all_problem", "rounds",
+             "tol", "map_gtol", "map_max_iter", "cond_tol", "cond_max_iter", "seed")
 B1_TABLES = ("B25044", "B12001", "B25040")
 BASIS = "kern30"
 PRIOR_SD = 3.0
@@ -338,6 +344,46 @@ def target_change(model, st, m_old, m_new, f_bg, v_bg, x_old, x_new, tol) -> dic
             "top_target_new": float(top["target_new"])}
 
 
+def provenance(args) -> dict:
+    """This run's provenance: the last commit touching the code
+    (``src/``, ``experiments/latent/``), whether tracked files there have
+    uncommitted changes, and :data:`UNIT_ARGS`. ``None`` commit when git
+    fails (then nothing counts as done)."""
+    import subprocess
+
+    repo = Path(__file__).resolve().parents[2]
+    paths = ["src", "experiments/latent"]
+    try:
+        commit = subprocess.run(["git", "log", "-1", "--format=%H", "--", *paths], cwd=repo,
+                                capture_output=True, text=True, timeout=30,
+                                check=True).stdout.strip() or None
+        dirty = bool(subprocess.run(["git", "status", "--porcelain", "--untracked-files=no",
+                                     "--", *paths], cwd=repo, capture_output=True, text=True,
+                                    timeout=30, check=True).stdout.strip())
+    except (OSError, subprocess.SubprocessError) as err:
+        logger.warning("provenance: git failed (%s); every unit will run", err)
+        commit, dirty = None, True
+    return {"code_commit": commit, "dirty": dirty,
+            "args": {k: str(getattr(args, k)) for k in UNIT_ARGS}}
+
+
+def unit_dir(args, unit: tuple) -> Path:
+    phase, source, c, m, arm, _ = unit
+    return args.out / str(args.puma) / phase / source / f"c{c:g}" / f"t{m:g}" / arm
+
+
+def unit_done(path: Path, prov: dict, draws: int | None = None) -> bool:
+    """Whether ``path`` (a unit folder) holds a finished unit with provenance
+    ``prov`` (and ``draws`` draws, when given)."""
+    done = path / "done.json"
+    if prov["code_commit"] is None or prov["dirty"] or not done.exists():
+        return False
+    info = json.loads(done.read_text())
+    if draws is not None and info.get("draws") != draws:
+        return False
+    return info.get("provenance") == prov
+
+
 def run_unit(unit: tuple) -> str:
     from pmedm_vb.latent.calibration import interval_stats
     from pmedm_vb.latent.free_shares import cut_totals, fit_cut_U, shares_to_psi
@@ -359,9 +405,10 @@ def run_unit(unit: tuple) -> str:
 
     phase, source, c, m, arm, draws = unit
     s, args = _S, _S["args"]
-    out = args.out / str(args.puma) / phase / source / f"c{c:g}" / f"t{m:g}" / arm
-    if (out / "done.json").exists():
+    out = unit_dir(args, unit)
+    if unit_done(out, s["provenance"], draws):
         return f"{out}: done"
+    (out / "done.json").unlink(missing_ok=True)       # stale: rerun, overwriting
     out.mkdir(parents=True, exist_ok=True)
     t0 = time.perf_counter()
     k = None if source == "real" else int(source[3:])
@@ -485,7 +532,8 @@ def run_unit(unit: tuple) -> str:
             "realized_share_change_units": float(np.abs(res.shares - shares).max() * N_A),
             "b1_logdens": b1, "draws": draws, "negative_variances": sample.negative_variances,
             "seconds_per_draw": sample.seconds_per_draw,
-            "seconds": time.perf_counter() - t0, "survey": d.info}
+            "seconds": time.perf_counter() - t0, "survey": d.info,
+            "provenance": s["provenance"]}
     write_text(out / "done.json", json.dumps(info, default=float))
     logger.info("%s: B1 log density %.1f in %.0fs", out, b1, info["seconds"])
     return str(out)
@@ -625,7 +673,10 @@ def run_units(units: list, args) -> None:
 def choose(args) -> dict:
     root = args.out / str(args.puma) / "select"
     rows = []
+    prov = provenance(args)
     for path in root.glob("*/c*/t*/realized/done.json"):
+        if not unit_done(path.parent, prov):
+            continue
         info = json.loads(path.read_text())
         rows.append({"kind": "real" if info["source"] == "real" else "sbg",
                      "source": info["source"], "c": info["c"],
@@ -650,7 +701,8 @@ def choose(args) -> dict:
                 if len(sub) < n:
                     missing.append(f"{kind} c={c:g} tau={m:g}: {len(sub)} of {n}")
     if missing:
-        raise SystemExit("choose: selection units missing:\n  " + "\n  ".join(missing))
+        raise SystemExit("choose: selection units missing or from another commit or "
+                         "settings:\n  " + "\n  ".join(missing))
     out = {}
     for kind, sub in frame[frame["kind"].isin(list(expected))].groupby("kind"):
         total = sub.groupby(["c", "tau_multiple"])["b1"].agg(["sum", "count"]).reset_index()
@@ -658,7 +710,9 @@ def choose(args) -> dict:
         out[kind] = {"c": float(best["c"]), "tau_multiple": float(best["tau_multiple"]),
                      "b1_sum": float(best["sum"]), "units": int(best["count"]),
                      "grid": total.to_dict(orient="records"),
-                     "top_tau": bool(best["tau_multiple"] == max(args.tau_multiples))}
+                     "top_tau": bool(best["tau_multiple"] == max(args.tau_multiples)),
+                     "top_c": bool(best["c"] == max(args.c_grid))}
+    out["provenance"] = prov
     write_text(args.out / str(args.puma) / "choice.json", json.dumps(out, indent=1))
     return out
 
@@ -672,6 +726,9 @@ def phase_units(args) -> list:
         return [("select", src, c, m, "realized", args.select_draws)
                 for src in sources for c in args.c_grid for m in args.tau_multiples]
     choice = json.loads((args.out / str(args.puma) / "choice.json").read_text())
+    if choice.get("provenance") != provenance(args):
+        raise SystemExit("choice.json comes from another code commit or settings (or "
+                         "uncommitted changes): rerun the selection and --phase choose")
     units = []
     if "real" in args.sources:
         ch = choice["real"]
@@ -734,8 +791,14 @@ def main() -> None:
             raise SystemExit(f"--unit {args.unit}: the phase has {len(units)} units")
         units = [units[args.unit]]
     record_run(args.out, args)
-    setup(args)
-    run_units(units, args)
+    prov = provenance(args)
+    todo = [u for u in units if not unit_done(unit_dir(args, u), prov, u[5])]
+    logger.info("%d of %d units to run (code %s%s)", len(todo), len(units),
+                prov["code_commit"], ", uncommitted changes" if prov["dirty"] else "")
+    if todo:
+        setup(args)
+        _S["provenance"] = prov
+        run_units(todo, args)
     if args.phase == "select" and args.unit is None:
         logger.info("choice: %s", json.dumps(choose(args)))
     print("done;", args.out / str(args.puma))
