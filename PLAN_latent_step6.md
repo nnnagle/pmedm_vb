@@ -1182,3 +1182,20 @@ Carlo, 20,000 draws); the realized MAP agrees with BFGS on its dual
 (6·10⁻⁹); `κ` 10⁴ against 10⁵ moves gradients and moments by at most
 3·10⁻⁵. The driver on a toy problem: the alternation settles in 2–3 rounds
 (largest target change below 10⁻³), B and the module converge throughout.
+
+**Trial and run changes** (2026-12-04). The real data at `c` 0.25, `τ` 1×
+(ISAAC, one worker): 30 minutes, 1.9 GB; the alternation hit the 5-round
+cap with the largest target change 472, 17, 0.48, 0.33, 0.10, the objective
+steady from round 2 (40749.99 → 40749.51). `trace.csv` now also reports the
+changes' 50/90/99% quantiles, the count at or over the tolerance and the
+largest's identity. Rerun with them: rounds 0–1's largest movers were leaves
+with survey values 0 and 0.5 (fitted 119 and 18); rounds 2–4's, one leaf
+(B01001.female_lt_5, block group 20, fitted mean about 80) oscillating with
+each step about −0.4 times the previous (103.5 → 70.2 → 83.2 → 77.9); at
+round 4 the 99% quantile was 0.014 and 118 of 6669 targets moved 1% or more.
+By that ratio (derived here, from three steps) the 1% rule is met near
+round 7, so the cap is 8 rounds for both phases (`--rounds 8`); the
+stopping rule itself unchanged. The phases also run as a job array
+(`step6_stage2_array.sbatch`, one unit per task, `--unit`; `--phase choose`
+writes `choice.json` and stops if any `(c, τ)` pair lacks units) so small
+tasks fit backfill.

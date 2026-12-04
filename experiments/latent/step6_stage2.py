@@ -630,9 +630,29 @@ def choose(args) -> dict:
         rows.append({"kind": "real" if info["source"] == "real" else "sbg",
                      "source": info["source"], "c": info["c"],
                      "tau_multiple": info["tau_multiple"], "b1": info["b1_logdens"]})
-    frame = pd.DataFrame(rows)
+    frame = pd.DataFrame(rows, columns=["kind", "source", "c", "tau_multiple", "b1"])
+    sources = ["real"] + [f"sbg{k}" for k in range(args.select_replicates)]
+    frame = frame[frame["source"].isin(sources)
+                  & np.isclose(frame["c"].to_numpy(float)[:, None], args.c_grid).any(axis=1)
+                  & np.isclose(frame["tau_multiple"].to_numpy(float)[:, None],
+                               args.tau_multiples).any(axis=1)]
+    expected = {}
+    if "real" in args.sources:
+        expected["real"] = 1
+    if "sbg" in args.sources:
+        expected["sbg"] = args.select_replicates
+    missing = []
+    for kind, n in expected.items():
+        for c in args.c_grid:
+            for m in args.tau_multiples:
+                sub = frame[(frame["kind"] == kind) & np.isclose(frame["c"], c)
+                            & np.isclose(frame["tau_multiple"], m)]
+                if len(sub) < n:
+                    missing.append(f"{kind} c={c:g} tau={m:g}: {len(sub)} of {n}")
+    if missing:
+        raise SystemExit("choose: selection units missing:\n  " + "\n  ".join(missing))
     out = {}
-    for kind, sub in frame.groupby("kind"):
+    for kind, sub in frame[frame["kind"].isin(list(expected))].groupby("kind"):
         total = sub.groupby(["c", "tau_multiple"])["b1"].agg(["sum", "count"]).reset_index()
         best = total.loc[total["sum"].idxmax()]
         out[kind] = {"c": float(best["c"]), "tau_multiple": float(best["tau_multiple"]),
@@ -641,6 +661,27 @@ def choose(args) -> dict:
                      "top_tau": bool(best["tau_multiple"] == max(args.tau_multiples))}
     write_text(args.out / str(args.puma) / "choice.json", json.dumps(out, indent=1))
     return out
+
+
+def phase_units(args) -> list:
+    """The phase's units in a fixed order (sources, then c, then τ, then arm);
+    ``--unit`` indexes this list."""
+    if args.phase == "select":
+        sources = (["real"] if "real" in args.sources else []) + (
+            [f"sbg{k}" for k in range(args.select_replicates)] if "sbg" in args.sources else [])
+        return [("select", src, c, m, "realized", args.select_draws)
+                for src in sources for c in args.c_grid for m in args.tau_multiples]
+    choice = json.loads((args.out / str(args.puma) / "choice.json").read_text())
+    units = []
+    if "real" in args.sources:
+        ch = choice["real"]
+        units.append(("final", "real", ch["c"], ch["tau_multiple"], "realized", args.draws))
+    if "sbg" in args.sources:
+        ch = choice["sbg"]
+        for k in range(args.replicates):
+            for arm in ("realized", "ceiling"):
+                units.append(("final", f"sbg{k}", ch["c"], ch["tau_multiple"], arm, args.draws))
+    return units
 
 
 def main() -> None:
@@ -653,7 +694,12 @@ def main() -> None:
     parser.add_argument("--puma", default="4701502")
     parser.add_argument("--all-problem", required=True, type=Path)
     parser.add_argument("--out", required=True, type=Path)
-    parser.add_argument("--phase", choices=("select", "final"), required=True)
+    parser.add_argument("--phase", choices=("select", "final", "choose"), required=True,
+                        help="choose: only write choice.json from the finished selection units")
+    parser.add_argument("--unit", type=int, default=None,
+                        help="run only this index of the phase's units (a job array's task)")
+    parser.add_argument("--list-units", action="store_true",
+                        help="print the phase's units with their indices and exit")
     parser.add_argument("--sources", nargs="+", default=["real", "sbg"],
                         choices=("real", "sbg"))
     parser.add_argument("--tau-multiples", type=float, nargs="+", default=list(TAU_MULTIPLES))
@@ -674,30 +720,25 @@ def main() -> None:
     args = parser.parse_args()
     os.environ.setdefault(OFFLINE_ENV, "1")
     (args.out / str(args.puma)).mkdir(parents=True, exist_ok=True)
+    if args.phase == "choose":
+        logger.info("choice: %s", json.dumps(choose(args)))
+        print("done;", args.out / str(args.puma) / "choice.json")
+        return
+    units = phase_units(args)
+    if args.list_units:
+        for i, u in enumerate(units):
+            print(i, *u[:5])
+        return
+    if args.unit is not None:
+        if not 0 <= args.unit < len(units):
+            raise SystemExit(f"--unit {args.unit}: the phase has {len(units)} units")
+        units = [units[args.unit]]
     record_run(args.out, args)
     setup(args)
-    if args.phase == "select":
-        sources = (["real"] if "real" in args.sources else []) + (
-            [f"sbg{k}" for k in range(args.select_replicates)] if "sbg" in args.sources else [])
-        units = [("select", src, c, m, "realized", args.select_draws)
-                 for src in sources for c in args.c_grid for m in args.tau_multiples]
-        run_units(units, args)
+    run_units(units, args)
+    if args.phase == "select" and args.unit is None:
         logger.info("choice: %s", json.dumps(choose(args)))
-    else:
-        choice = json.loads((args.out / str(args.puma) / "choice.json").read_text())
-        units = []
-        if "real" in args.sources:
-            ch = choice["real"]
-            units.append(("final", "real", ch["c"], ch["tau_multiple"], "realized", args.draws))
-        if "sbg" in args.sources:
-            ch = choice["sbg"]
-            for k in range(args.replicates):
-                for arm in ("realized", "ceiling"):
-                    units.append(("final", f"sbg{k}", ch["c"], ch["tau_multiple"], arm,
-                                  args.draws))
-        run_units(units, args)
     print("done;", args.out / str(args.puma))
-
 
 if __name__ == "__main__":
     main()
