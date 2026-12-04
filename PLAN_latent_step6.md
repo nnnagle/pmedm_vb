@@ -22,6 +22,7 @@
 | 13 | 2026-12-03 | §20: the seventh check's surveys with nonresponse missing at random (response 2/3), the replicate factors on the selected units' positions |
 | 14 | 2026-12-03 | §21: the seventh check's results (option 1 adopted); the ACS's housing-unit weighting and replication (Design and Methodology 2024, ch. 11–12); SBG's revision with vacant housing units, a tract noninterview adjustment, tract frame counts and households controlled to their own estimate (approved) |
 | 15 | 2026-12-04 | §22: the seventh check under §21's SBG (vacancy alone leaves the household totals far too stable; the household module's independence across block groups fails by tract); vacancy determined in CAPI (ch. 7); SBG with CAPI subsampling at published rates; a household module per tract (approved) |
+| 16 | 2026-12-04 | §23: the eighth check's results (vacant counts' variance function matched; the replicate variances' overstatement confirmed on the PUMA; households by tract still far too stable); the real tract housing units not held to the frame; option 2 (the user): SBG's frame step kept, the gap recorded, no deletes or householder factor modelled |
 >
 > "Derived here" marks derivations made for this project, not taken from
 > the literature. "From memory" marks a literature claim not yet checked
@@ -984,3 +985,99 @@ between weight 0 and 3/π and the successive differences read the evenly
 spaced subsample as if it were random. Whether the ACS's published
 variances carry the same is not established. The eighth check measures it
 on the PUMA (the `own` and `indep` arms against the truth).
+
+## 23. The eighth check, and the household gap recorded (version 16, 2026-12-04)
+
+**Results of the eighth check** (§22's SBG, 3 replicates, household module
+per tract; `ω² = 0` unless said).
+
+* Variance functions `aY + bY²`, SBG against the real data: vacant counts
+  `a` 22.6–22.9 by block group (real 20.7, `b` 0.15), 21.2–22.6 by tract
+  (18.0, 0.09); household totals 6.1–6.4 by block group (10.5, 0.005),
+  1.4–1.7 by tract (3.87, 0.003). At the PUMA's mean sizes (derived here
+  from the fits) SBG's variance is about 0.84 of the real for vacant counts
+  by block group (about 41 units), 0.8 by tract (about 100), 0.45 for
+  household totals by block group (about 716) and 0.16 by tract (about
+  1,760). SBG has no `b` term.
+* Per tract, the household total's variance over its block groups' summed
+  (quantiles 10/25/50/75/90%): SBG 0.02, 0.11, 0.24, 0.44, 0.61; real 0.46,
+  0.54, 0.72, 0.86, 0.90. Vacant counts: SBG 0.50–1.0 (median 0.9), real
+  0.83–1.0 (median 1.0).
+* Bias: under `gvf_truth` every |mean `z`| ≤ 0.14 except the household
+  totals by tract, −0.21 (about two standard errors over 66 tract scores;
+  noise not ruled out). `own` keeps B01001's bias (shared totals' `z` −3.58,
+  −5.14).
+* The household totals by block group: mean ratio 0.55–0.61 in every arm,
+  median 0.24–0.28; median over mean about 0.43, near `χ²₁`'s 0.455. So the
+  replicate variances overstate them uniformly, by about 1.7×: §22's toy
+  finding confirmed on the PUMA. By tract the module works for the
+  replicate arms (medians `own` 0.35, `indep` 0.48; mean 0.88, 0.81;
+  seventh check 0.05). Under `gvf_truth` median 0.16, mean 0.65: SBG's
+  tract household variance follows its vacant count, which a function of the
+  household count does not see.
+* Medians otherwise (`gvf_truth`): leaves 0.33, 0.35; shared totals 0.55,
+  0.49; block-group table totals 0.20 (B08301 0.07, C24010 0.24, B01001
+  0.55), tract 0.36. No arm calibrated under §18's rule (`gvf_truth`:
+  largest |mean `z`| 0.21, medians 0.16–0.55).
+* Direct check 1.04 (`gvf_truth`), 1.32 (`indep`), 1.19 (`own`); §21's 0.84
+  for `gvf_truth`.
+* Clipping: B25003 in 26 of 177 SBG block groups under `gvf_truth`
+  (composition only), 4 of 59 on the real data. The household module
+  converged in 20–22 of 22 tracts per arm, none clipped; the unconverged
+  tracts' gradients to be read from `household_module.csv`.
+
+**The real housing units by tract** (B25002, the PUMA's replicate
+variances; medians): housing units' variance over occupied units' 1.00 by
+block group, 0.98 by tract; vacant over occupied 0.07, 0.17; housing units'
+variance over their estimate 11.9, 7.3; no tract with zero variance. So a
+real tract's housing units are not held to the frame, and its household
+variance is nearly all theirs, little of it the vacant units'. In SBG the
+vacant units carry most of it (about 0.8, derived here from the fits).
+
+**What follows the frame step in the ACS** (Design and Methodology v4.0,
+ch. 11, re-read for this section): the 5-year step calibrates "interview or
+field-determined ineligible" housing units, deletes included, to the
+tract's frame count of addresses (Tables 11-8, 11-9), then "the multiyear
+weighting mirrors the single-year weighting, picking up again at the HPF
+step": the subcounty housing-unit control, the person raking, and the
+householder factor (an occupied unit's weight times its householder's
+person post-stratification factor, so "the housing unit weight is equal to
+the person weight of the householder"). The total housing units' departure
+from the controls is given only by county ("typically within a tenth of a
+percent"). Which of these makes the real tract variance is not established;
+deletes alone would need about 30% of addresses at a vacant unit's variance
+per unit (derived here; the PUMA's delete rate unknown).
+
+**Toy, without the frame step** (scratch, 300 surveys of §21's toy
+population, §22's design): the tract housing units' Monte Carlo variance
+per unit 0.65–0.71 (0.12–0.17 with the step), the households' 2.6–5.1
+(2.0–4.6); but their replicate variances about 9–11 per household (about
+3–5), so Monte Carlo over replicate variance 0.23–0.48 by tract (0.74–1.00)
+and 0.43–0.71 by block group (0.55–0.83). Without the frame step re-run per
+replicate, the CAPI subsample's 0 and 3× weights reach every replicate's
+tract total. The replicate variance then resembles the published one (about
+9.5 per household at the PUMA's mean tract size, derived here from the real
+fit; a different population). One reading, derived here and not
+established: the published tract household variances overstate the actual
+error in the same way, if the ACS's steps after the frame count undo its
+effect on the replicates; a `Σ` built from them would then be conservative
+there.
+
+**Decision** (the user, 2026-12-04): option 2. SBG keeps §22's design,
+tract frame step included (the ACS's documented mechanism); deletes, the
+ACS's person raking and the householder factor are not modelled. The gap
+is recorded: SBG cannot check the household variance function by tract.
+Stage 2 takes the household variances from the published data through the
+real variance function; the per-tract module's mechanics pass under the
+replicate arms. The replicate variances' overstatement is left uncorrected
+(conservative; whether the ACS's carry it is not established).
+
+**Open**: B08301's zero floors (the ACS's zero-count standard error a
+candidate); the module's unconverged tracts.
+
+**Next**: the stage 2 driver design, drafted for approval: `Σ` =
+`noT_Btotal_dedup`, the variance function at the fitted mean, clipped;
+B25003 composition only with the household module per tract (block-group
+and tract household totals at the real variance function); `N_A` the
+published sum; tract functionals drawn jointly within a tract; step 4c's
+classes at block-group scale.
