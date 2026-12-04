@@ -137,8 +137,11 @@ def build_functional_set(data, contributions) -> FunctionalSet:
     for table in joint:
         X = sp.csc_matrix(data.counts[table])
         blocks.append(X)
-        cats = [c.name for c in data.tables[table].categories] \
-            if X.shape[1] == len(data.tables[table].categories) else \
+        # as build_functionals: B17010A-G (stacked by race) has no single
+        # table definition, its columns named by position
+        spec = data.tables.get(table) if hasattr(data.tables, "get") else None
+        cats = [c.name for c in spec.categories] \
+            if spec is not None and X.shape[1] == len(spec.categories) else \
             [str(k) for k in range(X.shape[1])]
         for c in cats:
             cls.append("joint")
