@@ -1081,3 +1081,72 @@ B25003 composition only with the household module per tract (block-group
 and tract household totals at the real variance function); `N_A` the
 published sum; tract functionals drawn jointly within a tract; step 4c's
 classes at block-group scale.
+
+## 24. The stage 2 driver (draft, version 17)
+
+Stage 2 (the cut form, FScut) at block-group scale on §23's settled `Σ`.
+What exists: `tract_shares.py` (version 2's build) extends the cut form's
+likelihood, gradient, conditional moments, posterior draws and realized MAP
+to tract rows, with `Σ` **diagonal**; `free_shares.cut_totals` takes a full
+covariance for the totals module. What changes is `Σ`, the totals module's
+covariance, the variance updates and the tract functionals' joint draws.
+
+1. **Observed rows**: the default set's leaves (`row_structure`'s leaves:
+   each block group's leaf cells; the leaves of tables published by tract
+   only). Subtotals and the core tract rows are not observed (`noT`); the
+   table totals enter only as B's targets (`Btotal`), from the `all` set's
+   published totals as in the checks.
+2. **`Σ` on the leaves**, per group (tract, table), from B (§§16–19):
+   leaf targets `f_leaves(max(m̂, 1))`, each table total's
+   `f_totals(max(m̂_total, 1))` clipped into `[1.05 L, 0.95 U]`, `ω²` added
+   to the targets as in the checks; B03002, B19001 and B25003 composition
+   only. `f = aY + bY²` per table, level and series, fitted once: to the
+   published pairs (real data) or to the survey's replicate pairs (SBG),
+   as `fit_series`. `m̂` the fitted mean (item 5).
+3. **The engine with a dense `Σ` per tract.** `TractShareLikelihood` and
+   the realized MAP take `Σ_t` (the tract's groups, block diagonal, dense
+   within a group) in place of `diag(d_t)`: the tract block
+   `B_t = Σ_t + Σ_{b∈t} c_b E_b V_b E_b'` and the realized MAP's per-tract
+   Newton are already dense, so only `Σ_t`'s source changes. A
+   composition-only table's infinite variance along its totals is carried
+   as `Σ_x + κ UU'`, `κ` large and finite (proposed `10⁴` times the
+   total's own variance target; derived here: the likelihood's dependence
+   on `κ` is `O(1/κ)` and a constant), checked insensitive at `κ × 10`.
+   The diagonal path stays byte-identical (a gate check).
+4. **The totals module**: `x_b` as §12 (households plus the tract's group
+   quarters split); its covariance the household module per tract (§22):
+   B over the tract's block-group household totals at
+   `f_households,bg(max(x̂_b, 1))` with the tract total at
+   `f_households,tract`, clipped, plus §12's group-quarters terms. Then
+   `cut_totals(x, Sx, N_A)` unchanged. Block groups with `N_b = 0` left
+   out, as §3.
+5. **Option 1's alternation**: start at `m̂⁰ = max(Y, 1)` (the published
+   or survey values; `x̂⁰ = x`); fit (the totals module, then `U`'s MAP
+   given its mean); set `m̂` to the fitted mean of every published row
+   (and `x̂` to the module's mean), recompute `Σ` and `Sx` (item 2, 4),
+   refit from the previous `U`. Stop when every variance target moves by
+   less than 1% or after 5 rounds; the rounds and the largest change
+   reported. `(τ, c)` chosen per §3 with the alternation inside each grid
+   point.
+6. **Tract functionals drawn jointly** (§12 item 3, not yet built): a
+   tract's block groups per functional with the conditional covariance
+   given `Y` (§12's formula), checked against dense conditioning on the
+   toy; a tract's value the sum.
+7. **The ceiling (SBG only)**: each replicate also fitted with `Σ` at the
+   truth (`f` at `max(truth, 1)`, no alternation), reported beside the
+   realized fit, as §18 set out.
+8. **Today's PMEDM** unchanged (its own diagonal `Σ`), as §4–5.
+9. **Outputs per replicate** (SBG) and for the real data: the fit, the
+   alternation's trace, B's convergence and clips per round, the totals
+   module, the draws' scores (§4–5 classes and measures).
+
+**Gate** (added to §7): the dense path with `Σ_t = diag(d_t)` reproduces
+the diagonal engine; a toy with a dense `Σ_t` against direct Gaussian
+conditioning; the `κ` check; the joint tract draws against dense
+conditioning.
+
+**For the user**: (a) `ω²` kept as the model's term (step 5c), the checks
+having measured survey error only (proposed); (b) the alternation's start
+at the published values, or at today's PMEDM's fitted values; (c) `κ` as
+item 3, or an exact projection (more code: the realized MAP's dual needs
+`Σ`, which a projection leaves infinite).
