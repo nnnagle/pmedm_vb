@@ -41,8 +41,9 @@ level for tract-only cells; ``rare`` and ``joint`` (step 4c's) and the
 units total, at block-group level. Tract values are sums of the joint
 draws.
 
-**Writes** per unit: ``trace.csv`` (per round: the fit, the largest target
-change), ``B_groups.csv``, ``clips.csv``, ``module.csv`` (the last round),
+**Writes** per unit: ``trace.csv`` (per round: the fit; the targets'
+relative changes: the largest, 50/90/99% quantiles, the count at or over
+``--tol``, and the largest's identity), ``B_groups.csv``, ``clips.csv``, ``module.csv`` (the last round),
 ``scores.csv.gz`` (per level, area and functional: the posterior's
 summaries; the published value and standard error where published (the
 survey's for SBG); for SBG the truth and :func:`~pmedm_vb.latent.calibration.interval_stats`),
@@ -291,20 +292,50 @@ def sbg_data(k: int) -> SourceData:
 # --------------------------------------------------------------------------
 
 
-def target_change(model, st, m_new, f_bg, v_bg, x_new) -> float:
+def target_change(model, st, m_old, m_new, f_bg, v_bg, x_old, x_new, tol) -> dict:
+    """The variance targets' relative changes from ``m_old`` to ``m_new``
+    (leaves, published totals, the block groups' household totals): the
+    largest, the 50/90/99% quantiles, and the largest's identity (kind,
+    name, level, area; the fitted mean and the target before and after).
+    Reporting only: the stopping rule uses the largest."""
+    from pmedm_vb.latent.stage2_sigma import HOUSEHOLDS, leaf_sums
+
     rs = model.rs
     leaf = rs.leaf_rows
-    new_leaf = model.leaf_variances(m_new)[leaf]
-    ch = float(np.max(np.abs(new_leaf - st.leaf_var[leaf]) / st.leaf_var[leaf]))
+    old_leaf, new_leaf = st.leaf_var[leaf], model.leaf_variances(m_new)[leaf]
+    parts = [pd.DataFrame({"kind": "leaf", "name": rs.row_cell[leaf].astype(str),
+                           "level": rs.x_level, "area": rs.x_area,
+                           "mean_old": m_old[leaf], "mean_new": m_new[leaf],
+                           "target_old": old_leaf, "target_new": new_leaf})]
     new_tot = model.total_variances(m_new)
-    for key, old in st.total_var.items():
-        if old > 0:
-            ch = max(ch, abs(new_tot[key] - old) / old)
-    if f_bg is None:
-        return ch
-    new_bg = f_bg(np.maximum(x_new, 1.0))
-    ok = v_bg > 0
-    return max(ch, float(np.max(np.abs(new_bg[ok] - v_bg[ok]) / v_bg[ok])))
+    keys = [k for k, old in st.total_var.items() if old > 0]
+    if keys:
+        s_old, s_new = leaf_sums(rs, m_old), leaf_sums(rs, m_new)
+        parts.append(pd.DataFrame({
+            "kind": "total", "name": [k[2] for k in keys], "level": [k[0] for k in keys],
+            "area": [k[1] for k in keys],
+            "mean_old": [s_old.get(k, np.nan) for k in keys],
+            "mean_new": [s_new.get(k, np.nan) for k in keys],
+            "target_old": [st.total_var[k] for k in keys],
+            "target_new": [new_tot[k] for k in keys]}))
+    if f_bg is not None:
+        ok = np.flatnonzero(v_bg > 0)
+        new_bg = f_bg(np.maximum(x_new, 1.0))
+        parts.append(pd.DataFrame({"kind": "households", "name": HOUSEHOLDS,
+                                   "level": "block group", "area": ok,
+                                   "mean_old": x_old[ok], "mean_new": x_new[ok],
+                                   "target_old": v_bg[ok], "target_new": new_bg[ok]}))
+    frame = pd.concat(parts, ignore_index=True)
+    rel = (np.abs(frame["target_new"] - frame["target_old"]) / frame["target_old"]).to_numpy()
+    top = frame.iloc[int(np.argmax(rel))]
+    q50, q90, q99 = np.quantile(rel, [0.5, 0.9, 0.99])
+    return {"max_target_change": float(rel.max()), "change_q50": float(q50),
+            "change_q90": float(q90), "change_q99": float(q99),
+            "n_targets": len(rel), "n_over_tol": int(np.sum(rel >= tol)),
+            "top_kind": top["kind"], "top_name": top["name"], "top_level": top["level"],
+            "top_area": int(top["area"]), "top_mean_old": float(top["mean_old"]),
+            "top_mean_new": float(top["mean_new"]), "top_target_old": float(top["target_old"]),
+            "top_target_new": float(top["target_new"])}
 
 
 def run_unit(unit: tuple) -> str:
@@ -379,8 +410,9 @@ def run_unit(unit: tuple) -> str:
         m_new[rows_map] = ev.m
         x_new = d.households.copy()
         x_new[keep] = mean - d.gq[keep]
-        change = target_change(model, st, m_new, f_bg, v_bg, x_new) if arm == "realized" \
-            else np.nan
+        diag = target_change(model, st, m_full, m_new, f_bg, v_bg, x_hh, x_new, args.tol) \
+            if arm == "realized" else {"max_target_change": np.nan}
+        change = diag["max_target_change"]
         tb = st.reweighting.table
         trace.append({"round": rnd, "objective": fit.objective, "loglik": fit.loglik,
                       "grad_max": fit.grad_max, "converged": fit.converged, "start": fit.start,
@@ -389,7 +421,7 @@ def run_unit(unit: tuple) -> str:
                       "B_max_rel_grad": float(tb["max_rel_grad"].max()),
                       "clipped": len(st.reweighting.clips),
                       "module_converged": int(hm.table["converged"].sum()),
-                      "max_target_change": change})
+                      **diag})
         logger.info("%s round %d: objective %.3f, change %.4f", out, rnd, fit.objective, change)
         if arm == "ceiling" or change < args.tol:
             break
