@@ -697,6 +697,55 @@ def total_precisions(rs: RowStructure, v: np.ndarray, totals: dict, *, tract_cel
                             clips=clip_frame)
 
 
+@dataclass
+class HouseholdModule:
+    """The household totals module per tract (``PLAN_latent_step6.md`` §22):
+    per tract its block groups and their precision."""
+
+    blocks: list                  # per tract: (tract, block-group indices, P)
+    table: pd.DataFrame           # per tract: sizes, target, clipping, convergence
+
+
+def household_module(v_bg: np.ndarray, v_tract: np.ndarray, bg_tract: np.ndarray,
+                     keep: np.ndarray, *, omega2: float = 0.0, clip: float | None = None,
+                     **kw) -> HouseholdModule:
+    """Per tract, B (maximum determinant) over its kept block groups'
+    household totals, each at its variance ``v_bg + ω²``, with the tract's
+    total at ``v_tract + k ω²`` as the aggregate, clipped into
+    ``[L(1 + m), U(1 − m)]`` of its feasible range with ``clip = m``. A tract
+    with one block group, or no positive tract variance, keeps its block
+    groups independent. Block groups without a positive variance are left
+    out."""
+    v_bg, v_tract = np.asarray(v_bg, float), np.asarray(v_tract, float)
+    bg_tract, keep = np.asarray(bg_tract), np.asarray(keep, bool)
+    blocks, rec = [], []
+    for t in np.unique(bg_tract[keep]):
+        b = np.flatnonzero(keep & (bg_tract == t) & (v_bg > 0))
+        if b.size == 0:
+            continue
+        vx = v_bg[b] + omega2
+        va = float(v_tract[t]) + omega2 * b.size if t < v_tract.size else np.nan
+        row = {"tract": int(t), "block_groups": int(b.size), "target": va, "clipped": va,
+               "L": np.nan, "U": np.nan, "converged": True, "iterations": 0,
+               "max_rel_grad": 0.0, "nu": 0.0, "message": ""}
+        if b.size > 1 and np.isfinite(va) and va > 0:
+            L, U = feasible_range(vx)
+            row["L"], row["U"] = L, U
+            if clip is not None:
+                va = min(max(va, L * (1.0 + clip)), U * (1.0 - clip))
+                row["clipped"] = va
+            res = maxdet_weights(np.ones((1, b.size)), vx, np.array([va]), **kw)
+            P = np.diag(res.mu) + res.nu[0] * np.ones((b.size, b.size))
+            row.update(converged=res.converged, iterations=res.iterations,
+                       max_rel_grad=res.max_rel_grad, nu=float(res.nu[0]), message=res.message)
+        else:
+            P = np.diag(1.0 / vx)
+            row["message"] = "independent"
+        blocks.append((int(t), b, P))
+        rec.append(row)
+    return HouseholdModule(blocks=blocks, table=pd.DataFrame(rec))
+
+
 # --------------------------------------------------------------------------
 # Covariances per tract and the checks
 # --------------------------------------------------------------------------
@@ -887,6 +936,7 @@ def direct_check_leaves(rw: Reweighting, e_x: np.ndarray) -> tuple[float, int]:
 
 
 __all__ = [
+    "HouseholdModule",
     "MaxdetResult",
     "Reweighting",
     "RowStructure",
@@ -899,6 +949,7 @@ __all__ = [
     "directions",
     "feasible_range",
     "group_targets",
+    "household_module",
     "maxdet_weights",
     "pruned_cells",
     "reweight",

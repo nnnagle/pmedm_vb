@@ -62,6 +62,15 @@ ch. 11–12):
   weights ``f/π`` taken through every step again with the full sample's
   cells; a zero estimate's floor ``(1 - πρ)/(πρ)²``; vacant units' counts
   estimated alongside.
+
+**With CAPI subsampling** (:func:`draw_survey_capi`; ``PLAN_latent_step6.md``
+§22, after Design and Methodology 2024, ch. 4 and 7): households
+self-respond with probability ``p_s``; the other households and every
+vacant unit form the CAPI universe, of which a systematic 1-in-3 subsample
+in sampling order is kept with factor 3 (the rest 0); a subsampled household
+completes with probability ``c``, a subsampled vacant unit is identified;
+then the weighting above, the noninterview adjustment over the CAPI
+noninterviews; the floor at ``π_e = π (p_s + (1 − p_s) c / 3)``.
 """
 
 from __future__ import annotations
@@ -302,64 +311,71 @@ def noninterview_cells(tract: np.ndarray, responds: np.ndarray, n_tracts: int,
     return out
 
 
-def draw_survey_vacancy(truth: AllocationTruth, vacant: np.ndarray, X_bg: sp.spmatrix,
-                        X_tract: sp.spmatrix, Xcal: np.ndarray, bg_tract: np.ndarray,
-                        n_tracts: int, rng: np.random.Generator, pi: float = PI, *,
-                        response: float = 1.0, min_responses: int = MIN_RESPONSES,
-                        frame_min: int = FRAME_MIN) -> BlockGroupSurvey:
-    """SBG's survey with vacancy (module notes). ``vacant``: vacant units per
-    block group; ``Xcal``'s first two columns flag households and
-    group-quarters persons (:func:`~pmedm_vb.latent.calibration.calibration_variables`);
-    the rest as :func:`draw_survey`."""
+def _check_inputs(truth, vacant, X_bg, X_tract, Xcal):
     X_bg, X_tract = sp.csr_matrix(X_bg, dtype=float), sp.csr_matrix(X_tract, dtype=float)
     B, M = truth.counts.shape
-    bg_tract = np.asarray(bg_tract)
     vacant = np.asarray(vacant, dtype=np.int64)
     Xcal = np.asarray(Xcal, float)
     if X_bg.shape[0] != M or X_tract.shape[0] != M or Xcal.shape[0] != M:
         raise ValueError("contributions and calibration variables need one row per record")
     if vacant.shape != (B,) or (vacant < 0).any():
         raise ValueError("vacant must be one non-negative count per block group")
-    if not 0.0 < response <= 1.0:
-        raise ValueError("response must be in (0, 1]")
-    s_bg, s_rec, population = frame_sample(truth, vacant, bg_tract, rng, pi)
-    selected = s_rec.size
+    return X_bg, X_tract, vacant, Xcal
+
+
+def _unit_kinds(s_rec: np.ndarray, Xcal: np.ndarray):
     is_vac = s_rec < 0
     rec_ok = np.where(is_vac, 0, s_rec)
     is_hh = ~is_vac & (Xcal[rec_ok, 0] > 0)
-    is_gq = ~is_vac & ~is_hh
-    responds = is_vac.copy()
-    if response < 1.0:
-        responds[~is_vac] = rng.random(int((~is_vac).sum())) < response
-    else:
-        responds[~is_vac] = True
+    return is_vac, is_hh, ~is_vac & ~is_hh, rec_ok
+
+
+def _survey_with_units(truth: AllocationTruth, vacant: np.ndarray, X_bg: sp.csr_matrix,
+                       X_tract: sp.csr_matrix, Xcal: np.ndarray, bg_tract: np.ndarray,
+                       n_tracts: int, s_bg: np.ndarray, s_rec: np.ndarray, ssf: np.ndarray,
+                       interviewed: np.ndarray, pi: float, unit_var: float,
+                       min_responses: int, frame_min: int, info_extra: dict) -> BlockGroupSurvey:
+    """The weighting and estimates shared by :func:`draw_survey_vacancy` and
+    :func:`draw_survey_capi` (module notes). Per selected unit (sampling
+    order): ``ssf`` the subsampling factor (0 drops it), ``interviewed`` a
+    household interview, an identified vacant unit or a responding
+    group-quarters person; households and group-quarters persons with
+    ``ssf > 0`` and no interview are the noninterviews."""
+    B, M = truth.counts.shape
+    selected = s_rec.size
+    is_vac, is_hh, is_gq, rec_ok = _unit_kinds(s_rec, Xcal)
     s_tract = bg_tract[s_bg]
-    cell_of_tract = noninterview_cells(s_tract[is_hh], responds[is_hh], n_tracts, min_responses)
+    live = ssf > 0
+    hh_live = is_hh & live
+    resp_hh, non_hh = hh_live & interviewed, hh_live & ~interviewed
+    gq_live = is_gq & live
+    resp_gq = gq_live & interviewed
+    cell_of_tract = noninterview_cells(s_tract[hh_live], interviewed[hh_live], n_tracts,
+                                       min_responses)
     hh_cell = cell_of_tract[s_tract]
     n_cells = int(cell_of_tract.max()) + 1
     hu_true = np.bincount(bg_tract, weights=truth.counts @ (Xcal[:, 0] > 0).astype(float)
                           + vacant, minlength=n_tracts)
     framed = hu_true >= frame_min
-    keep = responds
+    keep = live & interviewed
     hu = keep & (is_hh | is_vac)
     Xk = np.column_stack([(is_hh | is_vac).astype(float), Xcal[rec_ok]])[keep]
     Xk[is_vac[keep], 1:] = 0.0                            # [housing unit, Xcal]
     true_tot = Xcal.T @ truth.counts.sum(axis=0).astype(float)
     T = np.concatenate([[hu_true.sum()], true_tot])       # households replaced per call
-    resp_hh, non_hh = is_hh & responds, is_hh & ~responds
-    resp_gq = is_gq & responds
 
     def weights(base: np.ndarray) -> tuple[np.ndarray, dict]:
-        w = base.copy()
-        num = np.bincount(hh_cell[is_hh], weights=base[is_hh], minlength=n_cells)
-        den = np.bincount(hh_cell[resp_hh], weights=base[resp_hh], minlength=n_cells)
+        b0 = base * ssf
+        w = b0.copy()
+        num = np.bincount(hh_cell[hh_live], weights=b0[hh_live], minlength=n_cells)
+        den = np.bincount(hh_cell[resp_hh], weights=b0[resp_hh], minlength=n_cells)
         w[resp_hh] *= (num / den)[hh_cell[resp_hh]]
         w[non_hh] = 0.0
-        if is_gq.any():
+        if gq_live.any():
             if not resp_gq.any():
                 raise ValueError("no responding group-quarters person")
-            w[resp_gq] *= base[is_gq].sum() / base[resp_gq].sum()
-            w[is_gq & ~responds] = 0.0
+            w[resp_gq] *= b0[gq_live].sum() / b0[resp_gq].sum()
+            w[gq_live & ~interviewed] = 0.0
         tot = np.bincount(s_tract[hu], weights=w[hu], minlength=n_tracts)
         adj = np.where(framed & (tot > 0), hu_true / np.where(tot > 0, tot, 1.0), 1.0)
         w[hu] *= adj[s_tract[hu]]
@@ -387,8 +403,6 @@ def draw_survey_vacancy(truth: AllocationTruth, vacant: np.ndarray, X_bg: sp.spm
     VT = np.zeros((n_tracts, 1 + R))
     np.add.at(VB, k_bg[k_vac], weights_all[k_vac])
     np.add.at(VT, k_tract[k_vac], weights_all[k_vac])
-    eff = pi * response
-    unit_var = (1.0 - eff) / eff ** 2
 
     def moments(E):
         Y = E[..., 0]
@@ -402,13 +416,13 @@ def draw_survey_vacancy(truth: AllocationTruth, vacant: np.ndarray, X_bg: sp.spm
     vac_T, vac_var_T, _ = moments(VT)
     sampled = np.zeros((B, M), dtype=np.int64)
     np.add.at(sampled, (k_bg[occ], k_rec[occ]), 1)
-    d_k = d[keep]
+    d_k = (d * ssf)[keep]
     methods = [ri["method"] for ri in rep]
-    info = {**info, "population_units": population, "selected_units": int(selected),
+    info = {**info, **info_extra, "selected_units": int(selected),
             "selected_vacant": int(is_vac.sum()), "sampled_units": int(occ.sum()),
-            "response": float(response), "systematic_step": round(1.0 / pi),
-            "replicates": int(R), "noninterview_cells": n_cells,
-            "framed_tracts": int(framed.sum()), "tracts": int(n_tracts),
+            "systematic_step": round(1.0 / pi), "replicates": int(R),
+            "noninterview_cells": n_cells, "framed_tracts": int(framed.sum()),
+            "tracts": int(n_tracts),
             "replicate_methods": {m: methods.count(m) for m in sorted(set(methods))},
             "g_min": float((w / d_k)[occ].min()), "g_max": float((w / d_k)[occ].max()),
             "households_estimate": float(w[resp_hh[keep]].sum()),
@@ -416,3 +430,87 @@ def draw_survey_vacancy(truth: AllocationTruth, vacant: np.ndarray, X_bg: sp.spm
     return BlockGroupSurvey(Y_B=Y_B, var_B=var_B, floor_B=floor_B, Y_T=Y_T, var_T=var_T,
                             floor_T=floor_T, sampled=sampled, info=info, vacant_B=vac_B,
                             vacant_var_B=vac_var_B, vacant_T=vac_T, vacant_var_T=vac_var_T)
+
+
+def draw_survey_vacancy(truth: AllocationTruth, vacant: np.ndarray, X_bg: sp.spmatrix,
+                        X_tract: sp.spmatrix, Xcal: np.ndarray, bg_tract: np.ndarray,
+                        n_tracts: int, rng: np.random.Generator, pi: float = PI, *,
+                        response: float = 1.0, min_responses: int = MIN_RESPONSES,
+                        frame_min: int = FRAME_MIN) -> BlockGroupSurvey:
+    """SBG's survey with vacancy (module notes). ``vacant``: vacant units per
+    block group; ``Xcal``'s first two columns flag households and
+    group-quarters persons (:func:`~pmedm_vb.latent.calibration.calibration_variables`);
+    the rest as :func:`draw_survey`."""
+    X_bg, X_tract, vacant, Xcal = _check_inputs(truth, vacant, X_bg, X_tract, Xcal)
+    bg_tract = np.asarray(bg_tract)
+    if not 0.0 < response <= 1.0:
+        raise ValueError("response must be in (0, 1]")
+    s_bg, s_rec, population = frame_sample(truth, vacant, bg_tract, rng, pi)
+    is_vac = s_rec < 0
+    responds = is_vac.copy()
+    if response < 1.0:
+        responds[~is_vac] = rng.random(int((~is_vac).sum())) < response
+    else:
+        responds[~is_vac] = True
+    eff = pi * response
+    return _survey_with_units(
+        truth, vacant, X_bg, X_tract, Xcal, bg_tract, n_tracts, s_bg, s_rec,
+        np.ones(s_rec.size), responds, pi, (1.0 - eff) / eff ** 2, min_responses, frame_min,
+        {"population_units": population, "response": float(response)})
+
+
+#: CAPI design (``PLAN_latent_step6.md`` §22): self-response and CAPI
+#: completion derived from Tennessee's 2020–2024 response rates and the
+#: ACS's weighted mode shares; Table 4-4's default CAPI rate; the national
+#: 2020–2024 group-quarters response rate.
+SELF_RESPONSE = 0.55
+CAPI_RATE = 1.0 / 3.0
+CAPI_COMPLETION = 0.63
+GQ_RESPONSE = 0.74
+
+
+def draw_survey_capi(truth: AllocationTruth, vacant: np.ndarray, X_bg: sp.spmatrix,
+                     X_tract: sp.spmatrix, Xcal: np.ndarray, bg_tract: np.ndarray,
+                     n_tracts: int, rng: np.random.Generator, pi: float = PI, *,
+                     self_response: float = SELF_RESPONSE, capi_rate: float = CAPI_RATE,
+                     capi_completion: float = CAPI_COMPLETION,
+                     gq_response: float = GQ_RESPONSE, min_responses: int = MIN_RESPONSES,
+                     frame_min: int = FRAME_MIN) -> BlockGroupSurvey:
+    """SBG's survey with vacancy and CAPI subsampling (module notes, §22):
+    households self-respond with ``self_response``; the rest and every vacant
+    unit form the CAPI universe in sampling order, a systematic
+    ``capi_rate`` subsample of it kept (factor ``1/capi_rate``, the others 0);
+    a subsampled household completes with ``capi_completion``, a subsampled
+    vacant unit is identified; group-quarters persons respond with
+    ``gq_response``. Then :func:`draw_survey_vacancy`'s weighting."""
+    X_bg, X_tract, vacant, Xcal = _check_inputs(truth, vacant, X_bg, X_tract, Xcal)
+    bg_tract = np.asarray(bg_tract)
+    for name, x in (("self_response", self_response), ("capi_rate", capi_rate),
+                    ("capi_completion", capi_completion), ("gq_response", gq_response)):
+        if not 0.0 < x <= 1.0:
+            raise ValueError(f"{name} must be in (0, 1]")
+    step = round(1.0 / capi_rate)
+    if not np.isclose(step * capi_rate, 1.0):
+        raise ValueError("a systematic CAPI subsample needs 1/capi_rate to be an integer")
+    s_bg, s_rec, population = frame_sample(truth, vacant, bg_tract, rng, pi)
+    is_vac, is_hh, is_gq, _ = _unit_kinds(s_rec, Xcal)
+    n = s_rec.size
+    self_resp = is_hh & (rng.random(n) < self_response)
+    universe = np.flatnonzero((is_hh & ~self_resp) | is_vac)
+    in_capi = np.zeros(n, bool)
+    in_capi[universe[int(rng.integers(step))::step]] = True
+    completes = rng.random(n) < capi_completion
+    gq_resp = is_gq & (rng.random(n) < gq_response)
+    ssf = np.where(self_resp | is_gq, 1.0, np.where(in_capi, float(step), 0.0))
+    interviewed = self_resp | (in_capi & is_hh & completes) | (in_capi & is_vac) | gq_resp
+    eff = pi * (self_response + (1.0 - self_response) * capi_completion / step)
+    return _survey_with_units(
+        truth, vacant, X_bg, X_tract, Xcal, bg_tract, n_tracts, s_bg, s_rec, ssf,
+        interviewed, pi, (1.0 - eff) / eff ** 2, min_responses, frame_min,
+        {"population_units": population, "self_response": float(self_response),
+         "capi_rate": float(capi_rate), "capi_completion": float(capi_completion),
+         "gq_response": float(gq_response), "self_responded": int(self_resp.sum()),
+         "capi_universe": int(universe.size), "capi_selected": int(in_capi.sum()),
+         "capi_interviews": int((in_capi & is_hh & completes).sum()),
+         "capi_vacant": int((in_capi & is_vac).sum()),
+         "households_selected": int(is_hh.sum())})

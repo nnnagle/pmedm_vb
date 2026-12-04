@@ -35,6 +35,16 @@ vacant units the published B25002 count rounded (``step6_vacancy_inputs.py``'s
 functions of the household totals (B25003's) and of the vacant counts, real
 against each SBG survey.
 
+**With CAPI subsampling** (``--capi``; §22, needs ``vacancy.npz``): the
+surveys from :func:`~pmedm_vb.latent.block_groups.draw_survey_capi` at its
+defaults. **The household module per tract** (``--tract-module``; §22): per
+tract, B over its block groups' household totals with the tract total as the
+aggregate, clipped (:func:`~pmedm_vb.latent.table_covariance.household_module`);
+a block group scored by ``e/√Σ_bb``, a tract by ``Σe/√(1'Σ1)``, the direct
+check ``e'Σ⁻¹e``. ``household_tract_ratio.csv``: per tract, its household
+total's variance over the sum of its block groups', and the same for the
+vacant counts, real against each SBG survey.
+
 Writes under ``<out>/<puma>/`` the files ``step6_clip_check.py`` writes,
 with ``sbg_household.csv`` (per replicate, arm, ``ω²`` and block group:
 the estimate, truth, variance, ``z``).
@@ -80,6 +90,23 @@ def gvf_row(f) -> dict:
             "b": None if f is None else f.b, "spread": None if f is None else f.spread}
 
 
+def module_scores(hm, e: np.ndarray) -> pd.DataFrame:
+    """The household module's directions per tract: each block group's
+    ``e/√Σ_bb`` and the tract's ``Σe/√(1'Σ1)``, ``Σ`` the module's."""
+    rec = []
+    for t, b, P in hm.blocks:
+        S = np.linalg.inv(P)
+        eb = e[b]
+        for i in range(b.size):
+            rec.append(("household total", "block group", HOUSEHOLDS, int(t), 1.0 / S[i, i],
+                        eb[i] ** 2 / S[i, i], eb[i] / np.sqrt(S[i, i])))
+        st = float(S.sum())
+        rec.append(("household total", "tract", HOUSEHOLDS, int(t), 1.0 / st,
+                    eb.sum() ** 2 / st, eb.sum() / np.sqrt(st)))
+    return pd.DataFrame(rec, columns=["family", "level", "table", "tract", "information",
+                                      "ratio", "z"])
+
+
 def household_scores(e: np.ndarray, v: np.ndarray, tracts: np.ndarray) -> pd.DataFrame:
     """The household module's directions: each block group's ``e/√v`` and
     each tract's ``Σe/√Σv`` (block groups with ``v > 0``)."""
@@ -107,6 +134,10 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=20261203)
     parser.add_argument("--vacancy", action="store_true",
                         help="SBG with vacant units (§21; needs vacancy.npz)")
+    parser.add_argument("--capi", action="store_true",
+                        help="SBG with vacancy and CAPI subsampling (§22; needs vacancy.npz)")
+    parser.add_argument("--tract-module", action="store_true",
+                        help="the household module per tract (§22)")
     args = parser.parse_args()
     os.environ.setdefault(OFFLINE_ENV, "1")
 
@@ -118,6 +149,7 @@ def main() -> None:
     from pmedm_vb.latent.area import block_group_units
     from pmedm_vb.latent.block_groups import (
         draw_survey,
+        draw_survey_capi,
         draw_survey_vacancy,
         draw_truth_allocation,
     )
@@ -126,6 +158,7 @@ def main() -> None:
         direct_check,
         direction_matrix,
         directions,
+        household_module,
         row_structure,
         score_check,
         shared_directions,
@@ -206,7 +239,8 @@ def main() -> None:
 
     gvf_rows = [{"source": "real", "series": f"{HOUSEHOLDS} {lv}", **gvf_row(fits_real.get(
         (HOUSEHOLDS, lv, "totals")))} for lv in ("block group", "tract")]
-    if args.vacancy:
+    vacancy = args.vacancy or args.capi
+    if vacancy:
         with np.load(src / "vacancy.npz") as vz:
             vac = {k: vz[k] for k in vz.files}
         bg_ids = pdef.block_groups["block_group_geoid"].astype(str).to_numpy()
@@ -219,15 +253,47 @@ def main() -> None:
             for lv, p in (("block group", "bg"), ("tract", "tract"))]
 
         def survey(truth, rng):
+            if args.capi:
+                return draw_survey_capi(truth, V_b, X_B, X_T, Xcal, bg_tract, nT, rng)
             return draw_survey_vacancy(truth, V_b, X_B, X_T, Xcal, bg_tract, nT, rng,
                                        response=RESPONSE)
     else:
         def survey(truth, rng):
             return draw_survey(truth, X_B, X_T, Xcal, bg_tract, nT, rng, response=RESPONSE)
     info_keys = ("population_units", "selected_units", "sampled_units", "g_min", "g_max")
-    if args.vacancy:
+    if vacancy:
         info_keys += ("selected_vacant", "noninterview_cells", "framed_tracts", "tracts",
                       "households_estimate", "households_true")
+    if args.capi:
+        info_keys += ("households_selected", "self_responded", "capi_universe",
+                      "capi_selected", "capi_interviews", "capi_vacant")
+    tract_of_bg = np.asarray(bg_tract)
+
+    def tract_ratio_rows(source: str, var: dict, vac_bg=None, vac_tract=None) -> list:
+        """Per tract: its household total's variance over its block groups'
+        summed (all block groups); the same for the vacant counts."""
+        out_rows = []
+        for t in range(nT):
+            bgs = np.flatnonzero(tract_of_bg == t)
+            sv = sum(var.get(("block group", int(b), HOUSEHOLDS), np.nan) for b in bgs)
+            vt = var.get(("tract", t, HOUSEHOLDS), np.nan)
+            row = {"source": source, "tract": t, "block_groups": int(bgs.size),
+                   "households": vt / sv if sv > 0 else np.nan}
+            if vac_bg is not None:
+                sb_ = float(np.sum(vac_bg[bgs]))
+                row["vacant"] = float(vac_tract[t]) / sb_ if sb_ > 0 else np.nan
+            out_rows.append(row)
+        return out_rows
+
+    ratio_rows = tract_ratio_rows("real", var_rf, *((vac["bg_vacant_var"], vac["tract_vacant_var"])
+                                                    if vacancy else ()))
+    module_rows = []
+    if args.tract_module:
+        hm_r = household_module(
+            np.array([var_rf.get(("block group", b, HOUSEHOLDS), np.nan) for b in range(B)]),
+            np.array([var_rf.get(("tract", t, HOUSEHOLDS), np.nan) for t in range(nT)]),
+            tract_of_bg, keep_bg, clip=CLIP)
+        module_rows.append(hm_r.table.assign(source="real", arm="published", omega2=0.0))
     hh_bg = np.flatnonzero(keep_bg)
     hh_keys = [("block group", int(b), HOUSEHOLDS) for b in hh_bg]
     hh_tract = np.asarray(bg_tract)[hh_bg]
@@ -242,7 +308,7 @@ def main() -> None:
             true_B, true_T = truth.tables(X_B, X_T, bg_tract, nT)
         for k, sv in (("first", first), ("second", second)):
             surveys.append({"replicate": rep, "survey": k, **{f: sv.info[f] for f in info_keys}})
-            if args.vacancy:
+            if vacancy:
                 gvf_rows += [{"source": f"SBG {rep} {k}", "series": f"vacant {lv}", **gvf_row(
                     fit_variance_function(y, v))}
                     for lv, y, v in (("block group", sv.vacant_B, sv.vacant_var_B),
@@ -260,6 +326,8 @@ def main() -> None:
                       **gvf_row(fits.get((HOUSEHOLDS, lv, "totals")))}
                      for lv in ("block group", "tract")]
         unfitted |= {k for k, f in fits.items() if f is None}
+        ratio_rows += tract_ratio_rows(f"SBG {rep} first", var1, *(
+            (first.vacant_var_B, first.vacant_var_T) if vacancy else ()))
         sources = {
             "own": (v1, var1),
             "indep": (v2, var2),
@@ -290,8 +358,23 @@ def main() -> None:
                 bgroups.append(tb)
                 cov = TractCovariance.precision(rs, rw.precision_x, nT, rw.rank)
                 q, dim = direct_check(cov, e)
-                q += float(np.sum(e_hh[ok] ** 2 / v_hh[ok]))
-                dim += int(ok.sum())
+                if args.tract_module:
+                    e_all = np.zeros(B)
+                    e_all[hh_bg] = e_hh
+                    hm = household_module(
+                        np.array([var.get(("block group", b, HOUSEHOLDS), np.nan)
+                                  for b in range(B)]),
+                        np.array([var.get(("tract", t, HOUSEHOLDS), np.nan) for t in range(nT)]),
+                        tract_of_bg, keep_bg, omega2=w2, clip=CLIP)
+                    module_rows.append(hm.table.assign(source=f"SBG {rep}", arm=arm, omega2=w2))
+                    hh_sc = module_scores(hm, e_all)
+                    for _, b_, P_ in hm.blocks:
+                        q += float(e_all[b_] @ P_ @ e_all[b_])
+                        dim += int(b_.size)
+                else:
+                    hh_sc = household_scores(e_hh, v_hh, hh_tract)
+                    q += float(np.sum(e_hh[ok] ** 2 / v_hh[ok]))
+                    dim += int(ok.sum())
                 direct_rec.append({"replicate": rep, "arm": arm, "omega2": w2, "quad": q,
                                    "dim": dim, "ratio": q / dim})
                 sc = score_check(cov, e, dirs, Amat)
@@ -300,8 +383,7 @@ def main() -> None:
                 info = sc["information"].to_numpy()
                 none = info <= ZERO_INFORMATION * np.median(info[info > 0])
                 sc.loc[none, ["ratio", "z"]] = np.nan
-                sc = pd.concat([sc[~none], household_scores(e_hh, v_hh, hh_tract)],
-                               ignore_index=True)
+                sc = pd.concat([sc[~none], hh_sc], ignore_index=True)
                 score_frames.append(score_table(sc, {"replicate": rep, "arm": arm, "omega2": w2}))
         logger.info("replicate %d done (%.0fs)", rep, time.perf_counter() - t_start)
 
@@ -310,6 +392,11 @@ def main() -> None:
     sb = pd.concat(bgroups, ignore_index=True)
     calib = calibration(scores, FAMILIES)
     households = pd.concat(hh_rows, ignore_index=True)
+    tract_ratio = pd.DataFrame(ratio_rows)
+    write_text(out / "household_tract_ratio.csv", tract_ratio.to_csv(index=False))
+    if module_rows:
+        modules = pd.concat(module_rows, ignore_index=True)
+        write_text(out / "household_module.csv", modules.to_csv(index=False))
     write_text(out / "sbg_household.csv", households.to_csv(index=False))
     clips = pd.concat(clip_rows, ignore_index=True)
     write_text(out / "clips.csv", clips.to_csv(index=False))
@@ -321,7 +408,20 @@ def main() -> None:
         ).reset_index()
     gvf = pd.DataFrame(gvf_rows)
     write_text(out / "household_gvf.csv", gvf.to_csv(index=False))
-    summary["vacancy"] = bool(args.vacancy)
+    summary["vacancy"] = bool(vacancy)
+    summary["capi"] = bool(args.capi)
+    summary["tract_module"] = bool(args.tract_module)
+    ratio_cols = [c for c in ("households", "vacant") if c in tract_ratio]
+    ratio_q = tract_ratio.assign(source=tract_ratio["source"].str.replace(
+        r"SBG \d+ first", "SBG", regex=True)).groupby("source")[ratio_cols].quantile(
+        [0.1, 0.25, 0.5, 0.75, 0.9]).unstack()
+    summary["tract_ratio_quantiles"] = json.loads(ratio_q.to_json())
+    if module_rows:
+        mod_multi = modules[modules["block_groups"] > 1]
+        summary["household_module"] = mod_multi.groupby(["source", "arm", "omega2"]).agg(
+            tracts=("tract", "size"), converged=("converged", "sum"),
+            clipped=("clipped", lambda x: int((x != mod_multi.loc[x.index, "target"]).sum())),
+            max_rel_grad=("max_rel_grad", "max")).reset_index().to_dict(orient="records")
     summary["household_gvf"] = gvf_rows
     summary["response"] = RESPONSE
     summary["surveys"] = surveys
@@ -338,13 +438,19 @@ def main() -> None:
 
     pd.set_option("display.width", 250)
     pd.set_option("display.max_rows", 300)
-    logger.info("surveys (response %.3f):\n%s", RESPONSE,
+    logger.info("surveys (%s):\n%s", "CAPI design, §22" if args.capi else f"response {RESPONSE:.3f}",
                 pd.DataFrame(surveys).round(3).to_string(index=False))
     logger.info("variance functions f(Y) = aY + bY² of the household totals and vacant "
                 "counts, real against SBG:\n%s",
                 gvf.pivot_table(index="series", columns="source", values="a").round(2).to_string())
     logger.info("their b:\n%s", gvf.pivot_table(index="series", columns="source",
                                                  values="b").round(5).to_string())
+    logger.info("per tract: the total's variance over its block groups' summed "
+                "(quantiles 10/25/50/75/90%%; SBG pooled over replicates):\n%s",
+                ratio_q.round(2).to_string())
+    if module_rows:
+        logger.info("household module per tract (tracts with 2+ block groups):\n%s",
+                    pd.DataFrame(summary["household_module"]).round(3).to_string(index=False))
     logger.info("direct check (mean over replicates):\n%s",
                 direct.groupby(["arm", "omega2"])["ratio"].mean().unstack().round(3).to_string())
     for col in ("mean_ratio", "median_ratio", "mean_z"):

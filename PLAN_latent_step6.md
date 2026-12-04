@@ -21,7 +21,7 @@
 | 12 | 2026-12-03 | §20: the sixth check's results (the bias removed everywhere; B25003 overstated after clipping; clipping barely binds on the real data); a seventh check in stage 2's structure (B25003 composition only, a household totals module); SBG's implicit stratification kept, vacancy to be drafted |
 | 13 | 2026-12-03 | §20: the seventh check's surveys with nonresponse missing at random (response 2/3), the replicate factors on the selected units' positions |
 | 14 | 2026-12-03 | §21: the seventh check's results (option 1 adopted); the ACS's housing-unit weighting and replication (Design and Methodology 2024, ch. 11–12); SBG's revision with vacant housing units, a tract noninterview adjustment, tract frame counts and households controlled to their own estimate (approved) |
-| 15 | 2026-12-04 | §22: the seventh check under §21's SBG (vacancy alone leaves the household totals far too stable; the household module's independence across block groups fails by tract); vacancy determined in CAPI (ch. 7); SBG with CAPI subsampling at published rates; a household module per tract (draft) |
+| 15 | 2026-12-04 | §22: the seventh check under §21's SBG (vacancy alone leaves the household totals far too stable; the household module's independence across block groups fails by tract); vacancy determined in CAPI (ch. 7); SBG with CAPI subsampling at published rates; a household module per tract (approved) |
 >
 > "Derived here" marks derivations made for this project, not taken from
 > the literature. "From memory" marks a literature claim not yet checked
@@ -868,7 +868,7 @@ Household `a`: 3.3–5.4 by block group, 0.7–1.7 by tract (with §20's survey
 on the same population, 3.4–4.8 and 3.0–3.6: the tract noninterview
 adjustment removes the response's part at tract level, as expected).
 
-## 22. The seventh check with vacancy, CAPI subsampling and a household module per tract (version 15, 2026-12-04; draft)
+## 22. The seventh check with vacancy, CAPI subsampling and a household module per tract (version 15, 2026-12-04)
 
 **Results of the seventh check under §21's SBG** (3 replicates, response
 2/3; PUMA 4701502: 44,809 housing units, 2,400 vacant, 5.4%; 25 of 59
@@ -962,3 +962,25 @@ household totals and the vacant counts.
 **The eighth check**: the seventh's arms and rule, under this SBG, with the
 household module per tract; the variance functions of the household totals
 and vacant counts against the real ones again.
+
+**Approved** by the user (2026-12-04), as drafted. Built as
+`draw_survey_capi` (`latent/block_groups.py`; §21's weighting moved into a
+shared helper, `draw_survey_vacancy`'s output on a toy unchanged to the
+last digit), `household_module` (`latent/table_covariance.py`) and
+`step6_household_check.py --capi --tract-module` (with
+`household_tract_ratio.csv`: per tract, the total's variance over its block
+groups' summed, real and SBG).
+
+Toy check (scratch, 300 surveys of §21's toy population): estimates
+unbiased; vacant counts' `a` 13.5–23.9 (derived 23); household `a` 4.3–7.3
+by block group, 2.0–4.6 by tract. The replicate variances now overstate:
+Monte Carlo over mean replicate variance 0.55–0.83 for block-group
+household totals, 0.74–1.00 by tract, 0.59–0.85 for vacant counts. With the
+CAPI subsample switched off (rate 1) they return to 0.74–1.08, as in §21:
+the overstatement comes with the systematic 1-in-3 subsample. A likely
+reason (derived here, not tested): the replicate factors follow the
+first-phase positions (as the ACS's, ch. 12), so neighbours alternate
+between weight 0 and 3/π and the successive differences read the evenly
+spaced subsample as if it were random. Whether the ACS's published
+variances carry the same is not established. The eighth check measures it
+on the PUMA (the `own` and `indep` arms against the truth).
