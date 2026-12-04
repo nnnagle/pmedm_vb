@@ -23,6 +23,7 @@
 | 14 | 2026-12-03 | §21: the seventh check's results (option 1 adopted); the ACS's housing-unit weighting and replication (Design and Methodology 2024, ch. 11–12); SBG's revision with vacant housing units, a tract noninterview adjustment, tract frame counts and households controlled to their own estimate (approved) |
 | 15 | 2026-12-04 | §22: the seventh check under §21's SBG (vacancy alone leaves the household totals far too stable; the household module's independence across block groups fails by tract); vacancy determined in CAPI (ch. 7); SBG with CAPI subsampling at published rates; a household module per tract (approved) |
 | 16 | 2026-12-04 | §23: the eighth check's results (vacant counts' variance function matched; the replicate variances' overstatement confirmed on the PUMA; households by tract still far too stable); the real tract housing units not held to the frame; option 2 (the user): SBG's frame step kept, the gap recorded, no deletes or householder factor modelled |
+| 17 | 2026-12-04 | §24: the stage 2 driver (approved): leaves observed, `Σ` dense per tract from B at the fitted mean, the household module as the totals module's covariance, option 1's alternation from the published values, `ω²` kept, composition only as a large finite `κ`, tract functionals drawn jointly, the ceiling beside it in SBG |
 >
 > "Derived here" marks derivations made for this project, not taken from
 > the literature. "From memory" marks a literature claim not yet checked
@@ -1082,7 +1083,7 @@ and tract household totals at the real variance function); `N_A` the
 published sum; tract functionals drawn jointly within a tract; step 4c's
 classes at block-group scale.
 
-## 24. The stage 2 driver (draft, version 17)
+## 24. The stage 2 driver (version 17, 2026-12-04)
 
 Stage 2 (the cut form, FScut) at block-group scale on §23's settled `Σ`.
 What exists: `tract_shares.py` (version 2's build) extends the cut form's
@@ -1150,3 +1151,6 @@ having measured survey error only (proposed); (b) the alternation's start
 at the published values, or at today's PMEDM's fitted values; (c) `κ` as
 item 3, or an exact projection (more code: the realized MAP's dual needs
 `Σ`, which a projection leaves infinite).
+
+**Approved** by the user (2026-12-04): (a) `ω²` kept; (b) the alternation
+starts at the published (or survey) values; (c) `κ` as item 3.
