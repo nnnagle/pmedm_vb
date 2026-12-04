@@ -1154,3 +1154,31 @@ item 3, or an exact projection (more code: the realized MAP's dual needs
 
 **Approved** by the user (2026-12-04): (a) `ω²` kept; (b) the alternation
 starts at the published (or survey) values; (c) `κ` as item 3.
+
+**Built** (2026-12-04): `DenseTractShareLikelihood` and the realized MAP
+with a dense `Σ` per tract, `tract_joint_moments`/`draw_joint`
+(`latent/tract_shares.py`); `latent/stage2_sigma.py` (the variance model,
+`Σ` per tract from B, the totals module's covariance); `fit_cut_U` takes a
+warm start; `step6_stage2.py` and its sbatch (`--phase select`: the
+`(c, τ)` grid on the real data and SBG replicates 0–2, 50 draws, then
+`choice.json` by the B1 log density per source kind; `--phase final`: the
+chosen pairs, the real data and 10 SBG replicates with the ceiling, 200
+draws). Choices made in the build: rows that are not leaves are carried
+uncorrelated at `10⁴ · max(v, 1)` (not observed, the layout kept); SBG's
+`N_A` is the survey's `Σ_b x_b` (the CAPI survey's households are raked to
+their own estimate, so §12's "the truth's `Σ_b N_b`" no longer holds); a
+household level without a fitted function keeps the published variances;
+the B1 log density sums the block-group B1 cells and the tract-only ones
+(as tract sums). Not built yet: today's PMEDM fitted to each SBG replicate's
+tables, and the collection into step 4c's bands (§4–5).
+
+Gate (scratch, toy of two tracts and five block groups): the diagonal path's
+outputs identical before and after; dense blocks equal to the diagonal
+reproduce it exactly; with dense blocks the likelihood, gradient
+(finite differences 7·10⁻⁹), information and conditional moments agree with
+brute-force Gaussian conditioning (≤ 3·10⁻¹⁵), the joint covariances too
+(3·10⁻¹⁵), the joint draws' tract-sum variances with the exact ones (Monte
+Carlo, 20,000 draws); the realized MAP agrees with BFGS on its dual
+(6·10⁻⁹); `κ` 10⁴ against 10⁵ moves gradients and moments by at most
+3·10⁻⁵. The driver on a toy problem: the alternation settles in 2–3 rounds
+(largest target change below 10⁻³), B and the module converge throughout.

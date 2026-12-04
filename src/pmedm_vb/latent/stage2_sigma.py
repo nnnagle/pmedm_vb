@@ -27,7 +27,8 @@ rows ``row_structure`` dropped) are carried uncorrelated at
 §12 item 2): per tract the household module
 (:func:`~pmedm_vb.latent.table_covariance.household_module`) over its block
 groups' household totals at ``f_households,bg(max(x̂_b, 1))``, the tract's
-at ``f_households,tract(max(Σ x̂_b, 1))``, clipped; plus the group
+at ``f_households,tract(max(Σ x̂_b, 1))``, clipped (a level without a
+fitted function keeps the published variances); plus the group
 quarters' split, ``share_b share_b' v_gq,t`` within tract ``t``.
 """
 
@@ -237,11 +238,12 @@ def totals_covariance(model: VarianceModel, x_households: np.ndarray, gq_share: 
     xh = np.maximum(np.asarray(x_households, float), 1.0)
     f_bg = model.function(HOUSEHOLDS, "block group", "totals")
     f_tr = model.function(HOUSEHOLDS, "tract", "totals")
-    if f_bg is None or f_tr is None:
-        raise ValueError("the household totals have no variance function")
-    v_bg = f_bg(xh)
+    fb = model.total_fallback
+    v_bg = f_bg(xh) if f_bg is not None else np.array(
+        [fb.get(("block group", b, HOUSEHOLDS), np.nan) for b in range(xh.size)])
     hh_tract = np.bincount(bg_tract[keep], weights=xh[keep], minlength=n_tracts)
-    v_tr = f_tr(np.maximum(hh_tract, 1.0))
+    v_tr = f_tr(np.maximum(hh_tract, 1.0)) if f_tr is not None else np.array(
+        [fb.get(("tract", t, HOUSEHOLDS), np.nan) for t in range(n_tracts)])
     hm = household_module(v_bg, v_tr, bg_tract, keep, omega2=omega2, clip=clip, **kw)
     B = bg_tract.size
     Sx = np.zeros((B, B))

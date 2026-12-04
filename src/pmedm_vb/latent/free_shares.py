@@ -685,17 +685,19 @@ def cut_information(engine: FreeShareLikelihood, ev: FreeShareEvaluation, tau: f
 
 
 def fit_cut_U(engine: FreeShareLikelihood, theta: np.ndarray, tau: float, psi: np.ndarray, *,
-              gtol: float = 1e-4, ftol: float = 1e-14, max_iter: int = 20000
-              ) -> tuple[FreeShareFit, list]:
+              gtol: float = 1e-4, ftol: float = 1e-14, max_iter: int = 20000,
+              start: np.ndarray | None = None) -> tuple[FreeShareFit, list]:
     """The MAP of ``U`` given the shares: the lower objective of two starts at
-    ``U = 0`` (``gn`` and ``m10``)."""
+    ``U = 0`` (``gn`` and ``m10``), or at ``start`` (``Z × K``; the starts
+    then named ``warm_*``)."""
     fits = []
     Z, K = engine.Z, engine.K
+    label = "zero" if start is None else "warm"
     for optimizer in ("gn", "m10"):
         t0 = time.perf_counter()
         obj = CutObjective(engine, theta, tau, psi)
         times: list[float] = []
-        x0 = np.zeros(Z * K)
+        x0 = np.zeros(Z * K) if start is None else np.asarray(start, float).ravel().copy()
         if optimizer == "gn":
             x, nit, ok, msg = _gn_lbfgs(obj, x0, gtol, ftol, max_iter, times)
         else:
@@ -708,7 +710,7 @@ def fit_cut_U(engine: FreeShareLikelihood, theta: np.ndarray, tau: float, psi: n
             objective=float(value), loglik=float(ev.loglik), grad_max=float(np.abs(grad).max()),
             grad_max_U=float(np.abs(grad).max()), grad_max_psi=0.0, iterations=nit,
             evaluations=obj.evaluations, converged=ok, message=msg,
-            seconds=time.perf_counter() - t0, start=f"zero_{optimizer}", optimizer=optimizer))
+            seconds=time.perf_counter() - t0, start=f"{label}_{optimizer}", optimizer=optimizer))
     return min(fits, key=lambda f: f.objective), fits
 
 
