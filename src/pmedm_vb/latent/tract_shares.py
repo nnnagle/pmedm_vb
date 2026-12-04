@@ -45,11 +45,18 @@ group's functional ``g`` given ``Y`` and the shares, with
 
 **Realized MAP** (:func:`solve_conditional_fixed_shares_tracts`): as
 :func:`~pmedm_vb.latent.free_shares.solve_conditional_fixed_shares`, with
-``Σ`` diagonal (``λ = 1``, step 5c). Its dual
+``Σ`` diagonal (``λ = 1``, step 5c) or dense per tract (§24,
+:class:`DenseTractShareLikelihood`). Its dual
 ``f(λ) = λ'Y + W Σ_b s_b log Σ_i p_bi exp{-(N_A/W) t0_i'E'D_b'λ} + ½ λ'Σλ``
 separates by tract, and so does its Hessian
 ``Σ + (N_A²/W) Σ_b D_b E (T0'diag(r_b)T0 - u_b u_b'/s_b) E'D_b'``: Newton
 solves per tract, with one line search on ``f``.
+
+**Dense ``Σ`` per tract** (``PLAN_latent_step6.md`` version 17, §24 item 3):
+``Σ`` block diagonal by tract, each block dense. The tract block ``B_t``
+and the realized MAP's Hessian are dense already, so only ``Σ_tt``'s source
+changes (:meth:`TractShareLikelihood.sigma_block`); the diagonal path is
+unchanged.
 """
 
 from __future__ import annotations
@@ -206,6 +213,11 @@ class TractShareLikelihood(FreeShareLikelihood):
         local = self.tracts[t]["local"][j]
         return self.tract_inverses(ev)[t][np.ix_(local, local)]
 
+    def sigma_block(self, t: int) -> np.ndarray:
+        """``Σ_tt`` in tract ``t``'s local layout (a fresh array): here
+        ``diag(d)``; :class:`DenseTractShareLikelihood` gives a dense block."""
+        return np.diag(self.d[self.tracts[t]["rows"]])
+
     # -- evaluation -----------------------------------------------------------
 
     def evaluate(self, theta_P, U, psi_free, *, gradient: bool = True) -> FreeShareEvaluation:
@@ -220,8 +232,8 @@ class TractShareLikelihood(FreeShareLikelihood):
         Wp = pairs.second_moments(Pu)
         m = self.stack_weighted(mu, n)
         factors = []
-        for tract in self.tracts:
-            Bt = np.diag(self.d[tract["rows"]])
+        for t, tract in enumerate(self.tracts):
+            Bt = self.sigma_block(t)
             for j, b in enumerate(tract["members"]):
                 V = pairs.unpack(Wp[:, b])
                 V -= np.outer(mu[:, b], mu[:, b])
@@ -305,6 +317,46 @@ def tract_share_engine(area: AreaInputs, H: np.ndarray, theta: np.ndarray, G: np
                                 pairs, N_A, kappa, share_prior)
 
 
+class DenseTractShareLikelihood(TractShareLikelihood):
+    """:class:`TractShareLikelihood` with ``Σ`` dense within each tract
+    (``PLAN_latent_step6.md`` §24 item 3): ``sigma_blocks[t]`` is ``Σ_tt`` in
+    tract ``t``'s local layout (:meth:`~pmedm_vb.latent.area.AreaInputs.tract_rows`),
+    symmetric positive definite; tracts independent. Every formula of the
+    module notes holds with ``B_t = Σ_tt + Σ_{b∈t} c_b E_b V_b E_b'``. The
+    area's own ``Σ`` must carry no replicate factor (it is otherwise unused)."""
+
+    def __init__(self, area: AreaInputs, G: np.ndarray, logb_zones: np.ndarray,
+                 pairs: PairOperator, N_A: float, kappa: float, sigma_blocks: list,
+                 share_prior: float = SHARE_PRIOR):
+        super().__init__(area, G, logb_zones, pairs, N_A, kappa, share_prior)
+        if self.Lr is not None:
+            raise ValueError("a dense Sigma per tract replaces the replicate factor: pass an "
+                             "area whose Sigma has none")
+        if len(sigma_blocks) != len(self.tracts):
+            raise ValueError("one Sigma block per tract")
+        blocks = []
+        for tract, blk in zip(self.tracts, sigma_blocks):
+            blk = np.asarray(blk, float)
+            n = tract["rows"].size
+            if blk.shape != (n, n):
+                raise ValueError("a Sigma block does not match its tract's rows")
+            blocks.append(0.5 * (blk + blk.T))
+        self.sigma_blocks = blocks
+
+    def sigma_block(self, t: int) -> np.ndarray:
+        return self.sigma_blocks[t].copy()
+
+
+def dense_tract_share_engine(area: AreaInputs, H: np.ndarray, theta: np.ndarray, G: np.ndarray,
+                             logb_zones: np.ndarray, pairs: PairOperator, N_A: float,
+                             kappa: float, sigma_blocks: list,
+                             share_prior: float = SHARE_PRIOR) -> DenseTractShareLikelihood:
+    """:func:`tract_share_engine` with a dense ``Σ`` per tract."""
+    offset = np.asarray(H, float) @ np.asarray(theta, float)
+    return DenseTractShareLikelihood(area, G, np.asarray(logb_zones, float) + offset[:, None],
+                                     pairs, N_A, kappa, sigma_blocks, share_prior)
+
+
 # --------------------------------------------------------------------------
 # Gaussian conditioning, posterior draws
 # --------------------------------------------------------------------------
@@ -342,10 +394,12 @@ def tract_conditional_moments(engine: TractShareLikelihood, ev: FreeShareEvaluat
 def tract_cut_posterior_samples(engine: TractShareLikelihood, theta: np.ndarray,
                                 fit: FreeShareFit, totals_mean: np.ndarray,
                                 totals_cov: np.ndarray, fun: Functionals, T0: sp.spmatrix,
-                                n_draws: int, rng: np.random.Generator) -> FreeSharePosterior:
+                                n_draws: int, rng: np.random.Generator, *,
+                                joint: bool = False) -> FreeSharePosterior:
     """The cut posterior's draws, as
     :func:`~pmedm_vb.latent.free_shares.cut_posterior_samples`, with
-    :func:`tract_conditional_moments`."""
+    :func:`tract_conditional_moments`; with ``joint``, a tract's block
+    groups drawn jointly (:func:`tract_joint_moments`; §24 item 6)."""
     start = time.perf_counter()
     ev0 = engine.evaluate(theta, fit.U, fit.psi, gradient=False)
     R = cholesky(cut_information(engine, ev0, fit.tau), lower=False)
@@ -362,12 +416,79 @@ def tract_cut_posterior_samples(engine: TractShareLikelihood, theta: np.ndarray,
         N = np.maximum(totals[k], floor)
         psi = shares_to_psi(N / N.sum())
         ev = engine.evaluate(theta, Us[k].reshape(B, engine.K), psi, gradient=False)
-        mean, var, neg = tract_conditional_moments(engine, ev, fun, T0, GG)
-        negative += neg
         shares[k] = ev.shares
-        out[k] = mean + np.sqrt(var) * rng.standard_normal(mean.shape)
+        if joint:
+            mean, blocks, neg = tract_joint_moments(engine, ev, fun, T0, GG)
+            out[k] = draw_joint(mean, blocks, rng)
+        else:
+            mean, var, neg = tract_conditional_moments(engine, ev, fun, T0, GG)
+            out[k] = mean + np.sqrt(var) * rng.standard_normal(mean.shape)
+        negative += neg
     seconds = time.perf_counter() - start
     return FreeSharePosterior(out, shares, negative, seconds, seconds / max(n_draws, 1))
+
+
+def tract_joint_moments(engine: TractShareLikelihood, ev: FreeShareEvaluation, fun: Functionals,
+                        T0: sp.spmatrix, GG: sp.spmatrix | None = None
+                        ) -> tuple[np.ndarray, list, int]:
+    """Every block group's functionals given ``Y`` and the shares, jointly
+    within a tract (``PLAN_latent_step6.md`` §12 item 3, derived here):
+    ``Cov(f_b, f_b') = δ_bb' c_b Var_{p_b}(g) − c_b c_b' κ_b'G_bb' κ_b'``,
+    ``G_bb' = E'D_b'[S⁻¹]_tt D_b'E``. Returns the ``(B, F)`` means (as
+    :func:`tract_conditional_moments`), per tract its block groups and the
+    ``(F, n, n)`` covariances, and the count of negative variances (as
+    :func:`tract_conditional_moments`)."""
+    G = fun.G
+    GG = G.multiply(G).tocsc() if GG is None else GG
+    T0 = sp.csr_matrix(T0)
+    B = engine.area.B
+    w0 = engine.residual_weights(ev.r)
+    mean = np.zeros((B, fun.F))
+    blocks, negative = [], 0
+    inverses = engine.tract_inverses(ev)
+    for t, tract in enumerate(engine.tracts):
+        members = tract["members"]
+        n = len(members)
+        kgs, spreads = [], []
+        for b in members:
+            p = ev.p[:, b]
+            Eg = np.asarray(G.T @ p).ravel()
+            E2 = np.asarray(GG.T @ p).ravel()
+            k1 = np.asarray((T0.multiply(p[:, None]).T @ G).todense())
+            kg = k1 - np.outer(ev.mu[:, b], Eg)
+            mean[b] = ev.n[b] * Eg + ev.c[b] * (kg.T @ w0[:, b])
+            kgs.append(kg)
+            spread = E2 - Eg ** 2
+            spreads.append((spread, E2))
+        C = np.zeros((fun.F, n, n))
+        inv = inverses[t]
+        for i, b in enumerate(members):
+            for j in range(i, n):
+                bj = members[j]
+                Gij = engine.fold(inv[np.ix_(tract["local"][i], tract["local"][j])])
+                term = ev.c[b] * ev.c[bj] * np.einsum("ij,ij->j", kgs[i], Gij @ kgs[j])
+                if i == j:
+                    spread, E2 = spreads[i]
+                    vb = ev.c[b] * spread - term
+                    constant = spread <= 1e-12 * np.maximum(E2, 1.0)
+                    negative += int(((vb < 0) & ~constant).sum())
+                    C[:, i, i] = vb
+                else:
+                    C[:, i, j] = C[:, j, i] = -term
+        blocks.append((np.asarray(members), C))
+    return mean, blocks, negative
+
+
+def draw_joint(mean: np.ndarray, blocks: list, rng: np.random.Generator) -> np.ndarray:
+    """One ``(B, F)`` draw: each tract's block groups jointly per functional,
+    the covariance's negative eigenvalues set to zero."""
+    out = mean.copy()
+    for members, C in blocks:
+        lam, V = np.linalg.eigh(C)
+        root = V * np.sqrt(np.clip(lam, 0.0, None))[:, None, :]
+        z = rng.standard_normal((C.shape[0], C.shape[1]))
+        out[members] += np.einsum("fij,fj->if", root, z)
+    return out
 
 
 # --------------------------------------------------------------------------
@@ -380,7 +501,8 @@ def solve_conditional_fixed_shares_tracts(engine: TractShareLikelihood, T0: sp.s
                                           W: float, *, tol: float = 1e-10,
                                           max_iter: int = 200, init: np.ndarray | None = None):
     """The conditional PMEDM with the block-group totals fixed at
-    ``N_A shares``, ``Σ`` diagonal (module notes). ``Y`` and ``Σ`` are the
+    ``N_A shares``, ``Σ`` diagonal or, for a
+    :class:`DenseTractShareLikelihood`, dense per tract (module notes). ``Y`` and ``Σ`` are the
     engine's area's; ``p`` is ``M × B``. Returns
     :class:`~pmedm_vb.latent.overdispersed.PairConditionalResult` (``r``
     over pairs, ``B × M``; ``lam`` stacked)."""
@@ -389,8 +511,25 @@ def solve_conditional_fixed_shares_tracts(engine: TractShareLikelihood, T0: sp.s
     start = time.perf_counter()
     area, pairs = engine.area, engine.pairs
     if engine.Lr is not None:
-        raise ValueError("the realized MAP with tract rows needs a diagonal Sigma")
+        raise ValueError("the realized MAP with tract rows needs Sigma without a replicate factor")
+    dense = getattr(engine, "sigma_blocks", None)
     d = engine.d
+    if dense is not None:
+        dense_factors = [cho_factor(blk, lower=True) for blk in dense]
+
+    def sigma_times(x):
+        if dense is None:
+            return d * x
+        out = np.empty_like(x)
+        for tract, blk in zip(engine.tracts, dense):
+            out[tract["rows"]] = blk @ x[tract["rows"]]
+        return out
+
+    def sigma_quad_inverse(x):
+        if dense is None:
+            return float(x @ (x / d))
+        return float(sum(x[tract["rows"]] @ cho_solve(f, x[tract["rows"]])
+                         for tract, f in zip(engine.tracts, dense_factors)))
     T0 = sp.csr_matrix(T0, dtype=float)
     B = np.asarray(p).shape[1]
     s = np.asarray(shares, float)
@@ -408,7 +547,7 @@ def solve_conditional_fixed_shares_tracts(engine: TractShareLikelihood, T0: sp.s
         r = s[None, :] * np.exp(logits - logZ[None, :])
         u = T0.T @ r                                              # (J0, B)
         fitted = N_A * engine.stack_weighted(u, np.ones(B))
-        sl = d * lam
+        sl = sigma_times(lam)
         return {"lam": lam, "r": r, "e": e, "logZ": logZ, "u": u, "fitted": fitted, "sl": sl,
                 "value": float(lam @ Y + W * float(s @ logZ) + 0.5 * lam @ sl),
                 "grad": Y - fitted + sl}
@@ -416,9 +555,9 @@ def solve_conditional_fixed_shares_tracts(engine: TractShareLikelihood, T0: sp.s
     def direction(st):
         Wr = pairs.second_moments(pairs.aggregate(st["r"]))
         out = np.empty_like(st["lam"])
-        for tract in engine.tracts:
+        for t, tract in enumerate(engine.tracts):
             rows = tract["rows"]
-            Ht = np.diag(d[rows])
+            Ht = np.diag(d[rows]) if dense is None else dense[t].copy()
             for j, b in enumerate(tract["members"]):
                 Mb = pairs.unpack(Wr[:, b]) - np.outer(st["u"][:, b], st["u"][:, b]) / s[b]
                 local = tract["local"][j]
@@ -450,7 +589,7 @@ def solve_conditional_fixed_shares_tracts(engine: TractShareLikelihood, T0: sp.s
     r, e = st["r"], st["e"]
     kl = float(np.sum(np.where(r > 0, r * e, 0.0))) - float(s @ st["logZ"])
     err = st["fitted"] - Y
-    primal = W * kl + 0.5 * float(err @ (err / d))
+    primal = W * kl + 0.5 * sigma_quad_inverse(err)
     kkt = float(np.abs(err - st["sl"]).max())
     return PairConditionalResult(
         lam=st["lam"], r=r.T.copy(), fitted=st["fitted"], objective=st["value"],
@@ -460,13 +599,17 @@ def solve_conditional_fixed_shares_tracts(engine: TractShareLikelihood, T0: sp.s
 
 
 __all__ = [
+    "DenseTractShareLikelihood",
     "TractShareLikelihood",
+    "dense_tract_share_engine",
     "diagonal_sigma",
+    "draw_joint",
     "drop_block_groups",
     "solve_conditional_fixed_shares_tracts",
     "stacked",
     "tract_conditional_moments",
     "tract_cut_posterior_samples",
+    "tract_joint_moments",
     "tract_share_engine",
     "with_tables",
 ]
