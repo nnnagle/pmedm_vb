@@ -24,6 +24,7 @@
 | 15 | 2026-12-04 | §22: the seventh check under §21's SBG (vacancy alone leaves the household totals far too stable; the household module's independence across block groups fails by tract); vacancy determined in CAPI (ch. 7); SBG with CAPI subsampling at published rates; a household module per tract (approved) |
 | 16 | 2026-12-04 | §23: the eighth check's results (vacant counts' variance function matched; the replicate variances' overstatement confirmed on the PUMA; households by tract still far too stable); the real tract housing units not held to the frame; option 2 (the user): SBG's frame step kept, the gap recorded, no deletes or householder factor modelled |
 | 17 | 2026-12-04 | §24: the stage 2 driver (approved): leaves observed, `Σ` dense per tract from B at the fitted mean, the household module as the totals module's covariance, option 1's alternation from the published values, `ω²` kept, composition only as a large finite `κ`, tract functionals drawn jointly, the ceiling beside it in SBG |
+| 18 | 2026-12-05 | §25 (draft): the second selection's results; B1 and B2 enlarged from step 1's added tables; SBG-M, a model-true simulation at the real data's `(c, τ)`, for recovery and coverage |
 >
 > "Derived here" marks derivations made for this project, not taken from
 > the literature. "From memory" marks a literature claim not yet checked
@@ -1215,3 +1216,128 @@ fresh with the 8-round cap. A unit now counts as done only if its
 or `experiments/latent/`, no uncommitted changes there, and the same inputs
 and settings; otherwise it is rerun. The choose step uses only such units
 and the final phase refuses a `choice.json` of other provenance.
+
+## 25. Realistic simulation and a wider held-out set (version 18, draft)
+
+### Why
+
+**The second selection** (2026-12-05; 100 units, the grid of §24's run
+changes, 8 rounds, commit c5a3861). Both choices are at the top `c` (2):
+the real data at `τ` 2× (B1 −8444.3; −8467.2 at `c` 1), SBG at `τ` 1×
+(−25057.2 summed; −25267.2 at `c` 1). `τ` is now interior. The alternation
+fails to settle at large `τ` with large `c` (final change 19–112 for the
+real data at `c` 1–2, `τ` 2–4×), the chosen real pair included (22.0).
+
+**SBG cannot inform `c`.** Its truth is `Multinomial(N_b, W_b/ΣW_b)` from
+today's PMEDM's allocation (`draw_truth_allocation`): `κ = ∞`, so the
+selection can only move toward larger `c`, and the score against the
+truth agrees (summed over the three B1 tables, about +600 from `c` 1 to 2
+at `τ` 0.5×). Its block-group departures are those of `W`, fitted to the
+default tables, so none lie in the held-out variables' directions. SBG does
+show B1's score tracking the truth's: both pick `c` 2, and `τ` 1× against
+0.5× (truth: −21456.7 against −21451.0).
+
+**B1 is three tables that disagree** (real data, per table, against the
+published values): B12001 is best at `c` 2, `τ` 1×; B25044 at `c` 2, `τ` 4×;
+B25040 (heating fuel, the "less related" table of `HELDOUT_RELATION`) is
+flat in `c` (best values within about 4 at `c ≥ 0.5`) and at the top `τ`.
+The median ratio of posterior to published variance is 0.6–0.8 for B12001
+and B25044 at `c` 2 (4–6.5 at `c` 0.125), 0.1–0.4 for B25040: width enters
+the score for two tables of three.
+
+### 1. B1 and B2 enlarged
+
+Step 1's added tables (`embed/tables.py`'s `TABLES`) are built to the
+constraint tables' standard ("so that a later stage can constrain or score
+them unchanged") and validated against the API's cell lists. None is in the
+default fitted set; 20 are published at block group, 5 at tract only. They
+join the held-out tables, grouped by their relation to the fitted variables
+(age and sex, race and ethnicity, transport mode, household income, tenure,
+occupation by sex; at tract, group quarters, age by poverty, employment by
+sex and age). The grouping is a judgement made here.
+
+| relation | B1 (choosing) | B2 (scoring) |
+|---|---|---|
+| near: crosses or margins of fitted variables | B25007 tenure × householder age; B19037 householder age × income; B23025 employment status | B25009 tenure × size; B08134 mode × travel time; C17002 poverty ratio; B17010A–I race × poverty (tract) |
+| related: close correlates | B25044 vehicles; B12001 marital status; B11016 household type × size; B25014 occupants per room; B25075 value; B25070 rent burden; B27010 health insurance | B15002 education; C24030 industry; B11005 children present; B25091 owner costs; B25063 gross rent |
+| less related: housing stock, language | B25040 heating fuel; B25032 units in structure; B25020 rooms; C16002 household language | B25036 year built; B25042 bedrooms |
+| tract only | B09019 relationship; B18101 disability | B14001 school enrollment; B05002 place of birth; B07003 mobility |
+
+* **The split:** today's B1 stays in B1 and today's B2 in B2 (step 4c's
+  bands judge B2 as "never used in fitting or tuning"); the added tables
+  alternate within each relation group, close pairs on opposite sides
+  (rooms and bedrooms, rent burden and owner costs, gross rent and value),
+  so that B2 tests whether B1's choice transfers. B11001 (a coarsening of
+  B11016) and B08303 (a margin of B08134) are left out.
+* **The score:** each table's log density averaged over its cells and
+  areas, then summed over tables, so a table counts once whatever its size
+  (today's raw sum lets the largest tables decide). Reported beside it: the
+  choice of each table and of each relation group, and the raw sum.
+* **A known difference:** step 1's embedding took the added tables'
+  categories as targets (no published values), and its PUMA check
+  constrained them; today's B1 and B2 were scoring tables there. The basis
+  may therefore represent the added variables better than today's B1.
+* **Inputs:** the added tables' published block-group and tract estimates
+  and MOEs (API, login node, cached), their statewide contributions (new
+  held-out columns of `T`) and the PUMA records' rows for SBG's survey.
+
+### 2. SBG-M: a model-true truth at set `(c, τ)`
+
+Per replicate `k`, the truth from the model itself (§3's model; derived
+here from it):
+
+1. **Deviations** `u_b ~ N(0, τ_true² I_K)` independently per block group,
+   the cut objective's prior `‖U‖²/(2τ²)`, on the basis `g` (`kern30`).
+2. **Probabilities** `p_bi ∝ exp(log b_i + h_i'θ_P + g_i'u_b)` over the
+   PUMA's own records (as SBG's truth), the reference `θ_P` and log bases
+   as in the fit.
+3. **Counts** `C_b ~ DirMult(N_b, κ_true (N_b/N_A) p_b)`, `κ_true = c_true n_A`:
+   the model's `DirMult(N_A, κ q)` restricted to block group `b` given its
+   total (the Dirichlet's aggregation property), `N_b` the real totals as
+   in SBG.
+4. **Survey and fit** as SBG (§22's CAPI survey; §24's driver).
+
+* **Settings:** `(c_true, τ_true)` = the real data's choice under item 1's
+  B1, and a contrast `c_true` = 0.25 (step 4b's regional K2 value) at the
+  same `τ_true`.
+* **What it tests:** whether the selection recovers a known `(c, τ)`, and
+  the posterior's coverage when the model is true. **What it does not:**
+  how the model fares when the population is outside its family; the
+  truth's support (the PUMA's own records) is the only gap.
+* **SBG as now** is kept for the record (run, not used for choosing).
+
+### 3. Runs
+
+1. Inputs for item 1; the functionals and B1 score in the driver.
+2. **Real data:** the selection on item 1's B1, the grid of §24's run
+   changes; if a choice is at an edge, the grid is extended by doubling at
+   that edge (step 1's rule) until it is not.
+3. **SBG-M:** for each setting, the selection (3 replicates), then the
+   final phase at the chosen pair (10 replicates, realized and ceiling).
+4. **Real data, final** at its choice.
+
+### 4. Reported, and the rules (fixed before results)
+
+* **Recovery:** SBG-M's chosen `c` and `τ` each within one grid step of the
+  true values in both settings; otherwise the selection rule is revisited
+  before any final result is used.
+* **Coverage** (SBG-M final, against the truth): step 4c's bands, B1 at
+  the standard band (`[0.85, 0.95]` at 90%, `[0.42, 0.58]` at 50%), B2 at
+  its wider band; per class and per relation group.
+* **Transfer** (real data): B2's score at B1's choice against B2's best
+  pair, per relation group.
+* **The alternation:** the units that stop at the cap are listed with
+  their traces; damping is not added without a separate decision.
+
+### 5. For approval
+
+1. Item 1's split, the relation groups and the per-table score.
+2. SBG-M's truth (item 2), its two settings, and keeping today's SBG only
+   for the record.
+3. Extending an edge choice by doubling (item 3).
+4. The recovery rule (one grid step) and the bands (item 4).
+5. Cost: item 1 adds 25 tables to the functionals (their cell count not
+   yet taken); draws may slow with them (not measured). SBG-M adds 150
+   selection units (25 pairs, 3 replicates, 2 settings) and 20 final units
+   per setting.
+
