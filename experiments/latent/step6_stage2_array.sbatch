@@ -23,12 +23,19 @@
 #   A="--config experiments/embed/stage1_v2.json --run $R/embed/stage1_v2/d16_g0.5_r0.01
 #      --step1 $R/latent/step1_sigma --step3b $R/latent/step3b --inputs $R/latent/step6/inputs
 #      --puma 4701502 --all-problem $R/latent/step6/sigma_check/4701502/problem_all
-#      --out $R/latent/step6/stage2 --rounds 8"
-#   python experiments/latent/step6_stage2.py $A --phase select --units-per-task 2 --list-units
-#   J=$(sbatch --parsable --array=0-49 --cpus-per-task=2 --mem=16G \
-#         experiments/latent/step6_stage2_array.sbatch $A --phase select --units-per-task 2)
+#      --out $R/latent/step6/stage2_s25 --rounds 8"
+#   python experiments/latent/step6_stage2.py $A --phase select --list-units   # indices
+#   # 1. the real data (25 units, one per task):
+#   J=$(sbatch --parsable --array=0-24 experiments/latent/step6_stage2_array.sbatch $A --phase select)
 #   sbatch --dependency=afterany:$J experiments/latent/step6_stage2_array.sbatch $A --phase choose
-#   sbatch --array=0-20 experiments/latent/step6_stage2_array.sbatch $A --phase final
+#   # 2. SBG-M at a setting (75 units, 2 per task), then choose with both kinds:
+#   M="--sources sbgm --true-c <c> --true-tau <m>"
+#   J=$(sbatch --parsable --array=0-37 --cpus-per-task=2 --mem=16G \
+#         experiments/latent/step6_stage2_array.sbatch $A $M --phase select --units-per-task 2)
+#   sbatch --dependency=afterany:$J experiments/latent/step6_stage2_array.sbatch $A $M --phase choose
+#   # 3. the final phase per kind: real (1 unit), SBG-M (20 units)
+#   sbatch --array=0 experiments/latent/step6_stage2_array.sbatch $A --phase final
+#   sbatch --array=0-19 experiments/latent/step6_stage2_array.sbatch $A $M --phase final
 #
 # --array=0-49%N caps the tasks running at once. A failed or timed-out task is
 # rerun by its index alone (--array=I, the same --units-per-task). A unit is skipped only if its

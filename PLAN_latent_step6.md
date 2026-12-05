@@ -24,7 +24,8 @@
 | 15 | 2026-12-04 | §22: the seventh check under §21's SBG (vacancy alone leaves the household totals far too stable; the household module's independence across block groups fails by tract); vacancy determined in CAPI (ch. 7); SBG with CAPI subsampling at published rates; a household module per tract (approved) |
 | 16 | 2026-12-04 | §23: the eighth check's results (vacant counts' variance function matched; the replicate variances' overstatement confirmed on the PUMA; households by tract still far too stable); the real tract housing units not held to the frame; option 2 (the user): SBG's frame step kept, the gap recorded, no deletes or householder factor modelled |
 | 17 | 2026-12-04 | §24: the stage 2 driver (approved): leaves observed, `Σ` dense per tract from B at the fitted mean, the household module as the totals module's covariance, option 1's alternation from the published values, `ω²` kept, composition only as a large finite `κ`, tract functionals drawn jointly, the ceiling beside it in SBG |
-| 18 | 2026-12-05 | §25 (draft): the second selection's results; B1 and B2 enlarged from step 1's added tables; SBG-M, a model-true simulation at the real data's `(c, τ)`, for recovery and coverage |
+| 18 | 2026-12-05 | §25 (approved): the second selection's results; B1 and B2 enlarged from step 1's added tables; SBG-M, a model-true simulation at the real data's `(c, τ)`, for recovery and coverage |
+| 19 | 2026-12-05 | §25 amended at the build: only added tables with Census variance replicate files (14 of 25), the split rebalanced; built |
 >
 > "Derived here" marks derivations made for this project, not taken from
 > the literature. "From memory" marks a literature claim not yet checked
@@ -1217,7 +1218,7 @@ or `experiments/latent/`, no uncommitted changes there, and the same inputs
 and settings; otherwise it is rerun. The choose step uses only such units
 and the final phase refuses a `choice.json` of other provenance.
 
-## 25. Realistic simulation and a wider held-out set (version 18, draft)
+## 25. Realistic simulation and a wider held-out set (version 18)
 
 ### Why
 
@@ -1340,4 +1341,45 @@ here from it):
    yet taken); draws may slow with them (not measured). SBG-M adds 150
    selection units (25 pairs, 3 replicates, 2 settings) and 20 final units
    per setting.
+
+**Approved** by the user (2026-12-05), as drafted.
+
+**Amended at the build (version 19).** The held-out tables' published
+variances come from the Census variance replicate files (as every table's
+here). Of the 25 added tables, the 2024 5-year directory listings (summary
+levels 150 and 140, Tennessee) have them for 9 at block group and tract
+(B25014, B25075, B25063, B11005, B23025, B25070, B25091, B27010, B08303) and
+the 5 tract-only ones; none for B25032, B25036, B25020, B25042, B08134,
+B11016, B25007, B25009, B19037, C16002. The user chose the replicate tables
+alone (2026-12-05), not an API path with variances from the MOEs. The split,
+rebalanced (B08303 in B08134's place):
+
+| relation | B1 (choosing) | B2 (scoring) |
+|---|---|---|
+| near | B23025 employment status | C17002 poverty ratio; B17010A–I race × poverty (tract) |
+| related | B25044 vehicles; B12001 marital status; B25014 occupants per room; B25075 value; B25070 rent burden; B27010 health insurance | B15002 education; C24030 industry; B11005 children present; B25091 owner costs; B25063 gross rent; B08303 travel time |
+| less related | B25040 heating fuel | — |
+| tract only | B09019 relationship; B18101 disability | B14001 school enrollment; B05002 place of birth; B07003 mobility |
+
+The near crosses (tenure by age and by size of household, age by income)
+and the housing-stock tables are lost; "less related" is heating fuel
+alone, in B1.
+
+**Built** (2026-12-05): `latent/heldout_split.py` (the split, the added
+tables at their levels, their statewide contributions, the merges,
+`draw_truth_model`); `step6_added_inputs.py` and its sbatch (`--prefetch`
+on a login node for the replicate files; then the contributions
+`<inputs>/T_added/`, the held-out values `<inputs>/<puma>/added/` and their
+checks); the driver: B1 and B2 from the split, the per-table score
+(`b1_logdens`; `b1_raw` the old sum; `b2_logdens`; `held_tables` per table),
+cells scored where their value and variance exist (per area, no longer
+dropping a cell missing anywhere), sources `sbgm-c<c>-t<m>-<k>`
+(`--sources sbgm --true-c --true-tau`; seeds `(seed, 625, k, c, m)`),
+`--phase choose` keeping other kinds' choices, reporting each table's and
+group's choice, the raw sum's, and the edges with the next grid value;
+`--sources` defaults to the real data. Checks (scratch): the toy runs the
+real data and SBG-M through select and choose; `draw_truth_model`'s counts
+have mean `N_b p_b` (within Monte Carlo error, 4,000 draws) and variance
+`φ_b` times the multinomial's (ratio 0.99–1.01), `φ_b = (N_b + α_b)/(1 +
+α_b)`, `α_b = κ N_b/N_A`.
 

@@ -1,5 +1,5 @@
-"""Step 6's stage 2 at block-group scale (``PLAN_latent_step6.md`` version 17,
-§24): the cut form with ``Σ`` dense per tract from B at the fitted mean.
+"""Step 6's stage 2 at block-group scale (``PLAN_latent_step6.md`` version 18,
+§24–25): the cut form with ``Σ`` dense per tract from B at the fitted mean.
 
     python experiments/latent/step6_stage2.py --config experiments/embed/stage1_v2.json \\
         --run $PMEDM_VB_RUNS/embed/stage1_v2/d16_g0.5_r0.01 \\
@@ -9,21 +9,30 @@
         --out $PMEDM_VB_RUNS/latent/step6/stage2 --phase select --workers 12
 
 **Units** ``<out>/<puma>/<phase>/<source>/c<c>/t<m>/<arm>/``: ``source`` is
-``real`` or ``sbg<k>`` (SBG replicate ``k``: the truth from today's PMEDM's
-allocation, the survey of §22, seeds ``(seed, TAG, k)``); ``arm`` is
+``real``, ``sbg<k>`` (SBG replicate ``k``: the truth from today's PMEDM's
+allocation, the survey of §22, seeds ``(seed, TAG, k)``; kept for the record)
+or ``sbgm-c<c>-t<m>-<k>`` (SBG-M, §25 item 2: the truth drawn from the model
+at ``c`` and ``τ = m τ_ref``,
+:func:`~pmedm_vb.latent.heldout_split.draw_truth_model`, the same survey;
+``--sources sbgm --true-c --true-tau``); ``arm`` is
 ``realized`` (option 1's alternation) or ``ceiling`` (SBG only: ``Σ`` at the
 truth, no alternation; §24 item 7). A unit is skipped only if its
 ``done.json`` records the same provenance as this run: the last commit that
 touched ``src/`` or ``experiments/latent/``, no uncommitted changes there, and
 the same inputs and settings (:func:`provenance`); otherwise it is rerun.
 
-* ``--phase select``: every ``(c, τ)`` of §3's grid for ``real`` and the
-  first ``--select-replicates`` SBG replicates, ``realized`` only,
-  ``--select-draws`` draws; then ``choice.json``: per source kind (SBG
-  summed over its replicates; the real data alone) the pair with the
-  largest B1 posterior predictive log density.
-* ``--phase final``: the chosen pair, ``--replicates`` SBG replicates (both
-  arms) and the real data, ``--draws`` draws.
+* ``--phase select``: every ``(c, τ)`` of the grid for ``--sources``
+  (``real``; ``--select-replicates`` replicates of each simulation),
+  ``realized`` only, ``--select-draws`` draws.
+* ``--phase choose``: ``choice.json``, per source kind (a simulation summed
+  over its replicates) the pair with the largest B1 score (§25: each B1
+  table's log density averaged over its cells and areas, summed over
+  tables), with each table's and relation group's own choice, the raw sum's,
+  and the edges (``extend_*``: the next grid value, doubling); kinds already
+  there with this provenance are kept.
+* ``--phase final``: each kind's chosen pair, the real data and
+  ``--replicates`` replicates of each simulation (both arms), ``--draws``
+  draws.
 
 **A unit** (§24): the variance functions fitted once to the source's pairs
 (:func:`~pmedm_vb.latent.stage2_sigma.variance_model`); from ``m̂⁰ = Y``
@@ -38,8 +47,10 @@ than ``--tol`` or after ``--rounds``. Then the realized MAP and the cut
 posterior's draws, a tract's block groups drawn jointly.
 
 **Functionals** (over the atoms): the default set's cells (``fitted``) and
-the held-out tables' (``B1``: B25044, B12001, B25040; ``B2``: the others;
-§9 item 3), each at block-group level where published there and at tract
+the held-out tables' (``B1`` and ``B2`` of §25's split,
+:data:`~pmedm_vb.latent.heldout_split.SPLIT`: the default held-out tables and
+step 1's added ones, ``step6_added_inputs.py``), each at block-group level
+where published there and at tract
 level for tract-only cells; ``rare`` and ``joint`` (step 4c's) and the
 units total, at block-group level. Tract values are sums of the joint
 draws.
@@ -63,6 +74,7 @@ import argparse
 import json
 import multiprocessing
 import os
+import re
 import time
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
@@ -81,12 +93,52 @@ C_GRID = (0.125, 0.25, 0.5, 1.0, 2.0)
 # the arguments a unit's results depend on (beyond its path and the code)
 UNIT_ARGS = ("config", "run", "step1", "step3b", "inputs", "puma", "all_problem", "rounds",
              "tol", "map_gtol", "map_max_iter", "cond_tol", "cond_max_iter", "seed")
-B1_TABLES = ("B25044", "B12001", "B25040")
 BASIS = "kern30"
 PRIOR_SD = 3.0
 FLOOR = "zero"
 TAG = 624
+TAG_M = 625                     # SBG-M (§25 item 2)
 _S: dict = {}
+
+
+def parse_source(source: str) -> tuple:
+    """``(kind, k, c_true, tau_multiple_true)``: ``real``; ``sbg<k>``;
+    ``sbgm-c<c>-t<m>-<k>`` (SBG-M, §25 item 2), whose kind carries its setting."""
+    if source == "real":
+        return "real", None, None, None
+    m = re.fullmatch(r"sbg(\d+)", source)
+    if m:
+        return "sbg", int(m.group(1)), None, None
+    m = re.fullmatch(r"sbgm-c([\d.]+)-t([\d.]+)-(\d+)", source)
+    if m:
+        c, t = float(m.group(1)), float(m.group(2))
+        return f"sbgm-c{c:g}-t{t:g}", int(m.group(3)), c, t
+    raise ValueError(f"unknown source {source!r}")
+
+
+def source_names(args, n: int) -> list:
+    """The simulated sources of ``args.sources`` with ``n`` replicates each."""
+    out = []
+    if "sbg" in args.sources:
+        out += [f"sbg{k}" for k in range(n)]
+    if "sbgm" in args.sources:
+        if args.true_c is None or args.true_tau is None:
+            raise SystemExit("--sources sbgm needs --true-c and --true-tau")
+        out += [f"sbgm-c{args.true_c:g}-t{args.true_tau:g}-{k}" for k in range(n)]
+    return out
+
+
+def cell_log_density(samples: np.ndarray, observed: np.ndarray, published_var: np.ndarray
+                     ) -> np.ndarray:
+    """Per area and cell, ``log N(y; mean, var_post + var_published)``
+    (:func:`~pmedm_vb.latent.overdispersed.predictive_log_density`'s terms);
+    NaN where ``y`` or its variance is missing or the total variance is not
+    positive."""
+    mean, var = samples.mean(axis=0), samples.var(axis=0, ddof=1)
+    total = var + published_var
+    with np.errstate(invalid="ignore", divide="ignore"):
+        out = -0.5 * np.log(2 * np.pi * total) - 0.5 * (observed - mean) ** 2 / total
+    return np.where(np.isfinite(observed) & np.isfinite(total) & (total > 0), out, np.nan)
 
 
 def stacked_rows(Y_T: np.ndarray, Y_B: np.ndarray) -> np.ndarray:
@@ -107,6 +159,7 @@ class FunctionalSet:
 
 def build_functional_set(data, contributions) -> FunctionalSet:
     from pmedm_vb.embed.puma_check import RARE
+    from pmedm_vb.latent.heldout_split import held_set
     from pmedm_vb.latent.posterior import Functionals
 
     T = contributions.T.tocsc()
@@ -121,7 +174,7 @@ def build_functional_set(data, contributions) -> FunctionalSet:
             c = cell_of[j]
             table = c.split(".", 1)[0]
             kind = "fitted" if contributions.kind[j] == "constraint" else (
-                "B1" if table in B1_TABLES else "B2")
+                held_set(table))
             cls.append(kind)
             fnames.append(f"{lv}:{c}")
             level.append(lv)
@@ -243,7 +296,8 @@ def real_data() -> SourceData:
                       gq_var_tract=gq_var, pub=pub)
 
 
-def sbg_data(k: int) -> SourceData:
+def sbg_data(k: int, c_true: float | None = None, m_true: float | None = None
+             ) -> SourceData:
     from pmedm_vb.assemble.allcells import table_leaves
     from pmedm_vb.latent.area import HOUSEHOLD_TABLE
     from pmedm_vb.latent.block_groups import draw_survey_capi, draw_truth_allocation
@@ -251,8 +305,20 @@ def sbg_data(k: int) -> SourceData:
     s, args = _S, _S["args"]
     pdef, ho = s["pdef"], s["heldout"]
     nT, B, bg_tract = s["nT"], s["B"], s["bg_tract"]
-    rng = np.random.default_rng([args.seed, TAG, k])
-    truth = draw_truth_allocation(s["W"], s["N_int"], rng)
+    extra = {}
+    if c_true is None:
+        rng = np.random.default_rng([args.seed, TAG, k])
+        truth = draw_truth_allocation(s["W"], s["N_int"], rng)
+    else:
+        from pmedm_vb.latent.heldout_split import draw_truth_model
+
+        rng = np.random.default_rng([args.seed, TAG_M, k, round(c_true * 1000),
+                                     round(m_true * 1000)])
+        truth, U_true = draw_truth_model(s["base_records"], s["G_dev_records"],
+                                         m_true * s["tau_ref_g"], c_true * s["n_A"],
+                                         s["N_int"], rng)
+        extra = {"true_c": c_true, "true_tau_multiple": m_true,
+                 "true_U_rms": float(np.sqrt(np.mean(U_true ** 2)))}
     sv = draw_survey_capi(truth, s["V_b"], s["X_B"], s["X_T"], s["Xcal"], bg_tract, nT, rng)
     cut_B, cut_T = s["cuts_B"], s["cuts_T"]
 
@@ -289,8 +355,8 @@ def sbg_data(k: int) -> SourceData:
                       tot_var_floor=tot_var, households=households, gq=gq, gq_var_tract=gq_var,
                       pub=pub, truth=tr, true_rows=stacked_rows(tT[0], tB[0]),
                       true_households=true_households,
-                      info={k_: sv.info[k_] for k_ in sv.info
-                            if np.isscalar(sv.info[k_])})
+                      info={**{k_: sv.info[k_] for k_ in sv.info
+                               if np.isscalar(sv.info[k_])}, **extra})
 
 
 # --------------------------------------------------------------------------
@@ -387,7 +453,7 @@ def unit_done(path: Path, prov: dict, draws: int | None = None) -> bool:
 def run_unit(unit: tuple) -> str:
     from pmedm_vb.latent.calibration import interval_stats
     from pmedm_vb.latent.free_shares import cut_totals, fit_cut_U, shares_to_psi
-    from pmedm_vb.latent.overdispersed import dirmult_phi, predictive_log_density
+    from pmedm_vb.latent.overdispersed import dirmult_phi
     from pmedm_vb.latent.stage2_sigma import (
         HOUSEHOLDS,
         sigma_blocks,
@@ -411,8 +477,8 @@ def run_unit(unit: tuple) -> str:
     (out / "done.json").unlink(missing_ok=True)       # stale: rerun, overwriting
     out.mkdir(parents=True, exist_ok=True)
     t0 = time.perf_counter()
-    k = None if source == "real" else int(source[3:])
-    d = real_data() if k is None else sbg_data(k)
+    kind, k, c_true, m_true = parse_source(source)
+    d = real_data() if kind == "real" else sbg_data(k, c_true, m_true)
     rs, keep, omega2 = s["rs"], s["keep"], s["omega2"]
     model = variance_model(rs, d.Y, d.v_fit, d.tot_est, d.tot_var)
     model.leaf_fallback = np.asarray(d.v_floor, float).copy()
@@ -494,8 +560,7 @@ def run_unit(unit: tuple) -> str:
     S_tr = np.zeros((draws, s["nT"], fs.fun.F))
     for j, t in enumerate(tracts_kept):
         S_tr[:, t] += S_bg[:, j]
-    frames, b1 = [], 0.0
-    b1_idx = np.flatnonzero(fs.fun.cls == "B1")
+    frames, held = [], {"B1": {}, "B2": {}}
     for level, Sl, areas in (("block group", S_bg, kept), ("tract", S_tr, np.arange(s["nT"]))):
         cols = np.flatnonzero((fs.level == level) | (level == "tract"))
         pv, pvar = d.pub[level]
@@ -515,13 +580,24 @@ def run_unit(unit: tuple) -> str:
             for key in ("cover50", "cover90", "z", "pit", "width50", "width90"):
                 fr[key] = np.asarray(stt[key]).ravel()
         frames.append(pd.DataFrame(fr))
-        # B1: block-group cells at block-group level, tract-only cells at tract level
-        sel = [j for j, col in enumerate(cols)
-               if col in b1_idx and fs.level[col] == level and np.all(np.isfinite(pv[:, j]))]
-        if sel:
-            b1 += predictive_log_density(Ssub[:, :, sel], pv[:, sel], pvar[:, sel])
+        # held-out log densities (§25): block-group cells at block-group level,
+        # tract-only cells at tract level; per table, summed with their count
+        own = [j for j, col in enumerate(cols)
+               if fs.fun.cls[col] in held and fs.level[col] == level]
+        if own:
+            ld = cell_log_density(Ssub[:, :, own], pv[:, own], pvar[:, own])
+            for jj, j in enumerate(own):
+                col = cols[j]
+                vals = ld[:, jj][np.isfinite(ld[:, jj])]
+                acc = held[fs.fun.cls[col]].setdefault(fs.cell[col].split(".", 1)[0], [0.0, 0])
+                acc[0] += float(vals.sum())
+                acc[1] += int(vals.size)
     scores = pd.concat(frames, ignore_index=True)
     scores.to_csv(out / "scores.csv.gz", index=False)
+    per_table = {cls_: {t: {"mean": a[0] / a[1], "sum": a[0], "n": a[1]}
+                        for t, a in sorted(tabs.items()) if a[1] > 0}
+                 for cls_, tabs in held.items()}
+    b1 = float(sum(v["mean"] for v in per_table["B1"].values()))
     save_npz(out / "map.npz", U=fit.U, shares=shares, totals_mean=mean, totals_cov=cov, x=x,
              Sx=Sx, m=m_new, realized_shares=res.shares)
     info = {"phase": phase, "source": source, "c": c, "tau_multiple": m, "tau": tau,
@@ -530,7 +606,9 @@ def run_unit(unit: tuple) -> str:
             "map_converged": bool(fit.converged), "map_grad_max": fit.grad_max,
             "realized_converged": bool(res.converged), "realized_gap": res.gap,
             "realized_share_change_units": float(np.abs(res.shares - shares).max() * N_A),
-            "b1_logdens": b1, "draws": draws, "negative_variances": sample.negative_variances,
+            "b1_logdens": b1, "b1_raw": float(sum(v["sum"] for v in per_table["B1"].values())),
+            "b2_logdens": float(sum(v["mean"] for v in per_table["B2"].values())),
+            "held_tables": per_table, "draws": draws, "negative_variances": sample.negative_variances,
             "seconds_per_draw": sample.seconds_per_draw,
             "seconds": time.perf_counter() - t0, "survey": d.info,
             "provenance": s["provenance"]}
@@ -563,6 +641,7 @@ def setup(args) -> None:
     from pmedm_vb.latent.collapsed import PairOperator
     from pmedm_vb.latent.deviation_basis import deviation_basis
     from pmedm_vb.latent.geography import atom_distance
+    from pmedm_vb.latent.heldout_split import merge_contributions, merge_heldout
     from pmedm_vb.latent.reference import log_base
     from pmedm_vb.latent.table_covariance import row_structure
     from pmedm_vb.latent.tract_shares import diagonal_sigma
@@ -581,6 +660,11 @@ def setup(args) -> None:
     if contributions.serial is None or not contributions.serial.equals(
             pd.Index(atoms.serial.astype(str), name="SERIALNO")):
         raise SystemExit("step 6's T rows are not the atoms")
+    # §25 item 1: the added held-out tables (step6_added_inputs.py)
+    if not ((args.inputs / "T_added" / "T_cells.json").exists()
+            and HeldOut.exists(src / "added")):
+        raise SystemExit("the added held-out tables are missing: run step6_added_inputs.py")
+    contributions = merge_contributions(contributions, Contributions.load(args.inputs / "T_added"))
     bases = step1.root / "inputs" / "bases"
     H = load_basis(bases, step1.h, atoms, args.run)
     G, basis_info = deviation_basis(BASIS, atoms, bases, args.run)
@@ -589,7 +673,7 @@ def setup(args) -> None:
     logb = log_base(atoms.q, atom_distance(step1.distances, puma, atoms.puma), step1.gamma)
 
     pdef = PMEDMInputs.load(src / "problem")
-    heldout = HeldOut.load(src / "problem")
+    heldout = merge_heldout(HeldOut.load(src / "problem"), HeldOut.load(src / "added"))
     all_dir = args.all_problem
     if (all_dir / "manifest.json").exists():
         pall = PMEDMInputs.load(all_dir)
@@ -625,6 +709,9 @@ def setup(args) -> None:
         atom_row, Xcal = rec["atom_row"], rec["Xcal"]
     with np.load(src / "pmedm_map.npz", allow_pickle=True) as fit:
         W = fit["W"]
+    # SBG-M's truth over the PUMA's records (§25 item 2)
+    base_records = logb[atom_row] + np.asarray(H[atom_row] @ theta).ravel()
+    G_dev_records = np.asarray(G[atom_row], float)
     with np.load(src / "vacancy.npz") as vz:
         if not np.array_equal(vz["bg_geoid"].astype(str), np.array(template.block_groups)):
             raise SystemExit("vacancy.npz's block groups are not the problem's")
@@ -649,9 +736,9 @@ def setup(args) -> None:
               tau_ref_g=tau_ref_g, n_A=int(pdef.n), fs=fs,
               G_records=fs.fun.G.tocsr()[atom_row], W=W, N_int=np.rint(households + gq).astype(
                   np.int64), V_b=V_b, Xcal=Xcal, X_B=X_B, X_T=X_T, cuts_B=cuts_B, cuts_T=cuts_T,
-              grid=grid)
+              grid=grid, base_records=base_records, G_dev_records=G_dev_records)
     write_text(args.out / puma / "settings.json", json.dumps({
-        "plan": "PLAN_latent_step6.md version 17, section 24", "basis": basis_info,
+        "plan": "PLAN_latent_step6.md version 18, sections 24-25", "basis": basis_info,
         "tau_ref_g": tau_ref_g, "omega2": omega2, "B": B, "B_kept": int(keep.sum()), "nT": nT,
         "rows": int(rs.n_rows), "leaves": int(rs.n_x), "functionals": int(fs.fun.F),
         "functional_classes": pd.Series(fs.fun.cls).value_counts().to_dict(),
@@ -670,28 +757,53 @@ def run_units(units: list, args) -> None:
             run_unit(unit)
 
 
+def _edges(best: dict, grid: list, name: str) -> dict:
+    """Whether ``best[name]`` is at an edge of ``grid``, and the next value
+    beyond it (doubling; §25 item 3)."""
+    lo, hi = min(grid), max(grid)
+    out = {f"top_{name}": bool(np.isclose(best[name], hi)),
+           f"bottom_{name}": bool(np.isclose(best[name], lo))}
+    if out[f"top_{name}"]:
+        out[f"extend_{name}"] = 2 * hi
+    elif out[f"bottom_{name}"]:
+        out[f"extend_{name}"] = lo / 2
+    return out
+
+
 def choose(args) -> dict:
+    """``choice.json``: per source kind (simulated sources summed over their
+    replicates) the pair with the largest B1 score (§25: each table's log
+    density averaged over its cells and areas, summed over tables); beside
+    it each table's and each relation group's own choice, the raw sum's
+    choice, and the edges. Kinds already in ``choice.json`` with this
+    provenance are kept unless recomputed."""
+    from pmedm_vb.latent.heldout_split import relation
+
     root = args.out / str(args.puma) / "select"
     rows = []
     prov = provenance(args)
+    sources = (["real"] if "real" in args.sources else []) + source_names(
+        args, args.select_replicates)
     for path in root.glob("*/c*/t*/realized/done.json"):
         if not unit_done(path.parent, prov):
             continue
         info = json.loads(path.read_text())
-        rows.append({"kind": "real" if info["source"] == "real" else "sbg",
-                     "source": info["source"], "c": info["c"],
-                     "tau_multiple": info["tau_multiple"], "b1": info["b1_logdens"]})
-    frame = pd.DataFrame(rows, columns=["kind", "source", "c", "tau_multiple", "b1"])
-    sources = ["real"] + [f"sbg{k}" for k in range(args.select_replicates)]
-    frame = frame[frame["source"].isin(sources)
-                  & np.isclose(frame["c"].to_numpy(float)[:, None], args.c_grid).any(axis=1)
-                  & np.isclose(frame["tau_multiple"].to_numpy(float)[:, None],
-                               args.tau_multiples).any(axis=1)]
+        if info["source"] not in sources:
+            continue
+        rows.append({"kind": parse_source(info["source"])[0], "source": info["source"],
+                     "c": info["c"], "tau_multiple": info["tau_multiple"],
+                     "b1": info["b1_logdens"], "b1_raw": info.get("b1_raw", np.nan),
+                     "tables": {t: v["mean"] for t, v in info["held_tables"]["B1"].items()}})
+    frame = pd.DataFrame(rows, columns=["kind", "source", "c", "tau_multiple", "b1", "b1_raw",
+                                        "tables"])
+    if len(frame):
+        frame = frame[np.isclose(frame["c"].to_numpy(float)[:, None], args.c_grid).any(axis=1)
+                      & np.isclose(frame["tau_multiple"].to_numpy(float)[:, None],
+                                   args.tau_multiples).any(axis=1)]
     expected = {}
-    if "real" in args.sources:
-        expected["real"] = 1
-    if "sbg" in args.sources:
-        expected["sbg"] = args.select_replicates
+    for src in sources:
+        kind = parse_source(src)[0]
+        expected[kind] = expected.get(kind, 0) + 1
     missing = []
     for kind, n in expected.items():
         for c in args.c_grid:
@@ -703,17 +815,37 @@ def choose(args) -> dict:
     if missing:
         raise SystemExit("choose: selection units missing or from another commit or "
                          "settings:\n  " + "\n  ".join(missing))
+    path = args.out / str(args.puma) / "choice.json"
     out = {}
-    for kind, sub in frame[frame["kind"].isin(list(expected))].groupby("kind"):
-        total = sub.groupby(["c", "tau_multiple"])["b1"].agg(["sum", "count"]).reset_index()
-        best = total.loc[total["sum"].idxmax()]
-        out[kind] = {"c": float(best["c"]), "tau_multiple": float(best["tau_multiple"]),
-                     "b1_sum": float(best["sum"]), "units": int(best["count"]),
-                     "grid": total.to_dict(orient="records"),
-                     "top_tau": bool(best["tau_multiple"] == max(args.tau_multiples)),
-                     "top_c": bool(best["c"] == max(args.c_grid))}
+    if path.exists():
+        old = json.loads(path.read_text())
+        if old.get("provenance") == prov:
+            out = {k: v for k, v in old.items() if k != "provenance"}
+    for kind, sub in frame.groupby("kind"):
+        total = sub.groupby(["c", "tau_multiple"])[["b1", "b1_raw"]].sum()
+        total["count"] = sub.groupby(["c", "tau_multiple"]).size()
+        best_pair = total["b1"].idxmax()
+        raw_pair = total["b1_raw"].idxmax()
+        tab = pd.DataFrame([{**r["tables"], "c": r["c"], "tau_multiple": r["tau_multiple"]}
+                            for _, r in sub.iterrows()]).groupby(["c", "tau_multiple"]).sum()
+        per_table = {t: dict(zip(("c", "tau_multiple"), map(float, tab[t].idxmax())))
+                     for t in tab.columns}
+        groups = {}
+        for t in tab.columns:
+            groups.setdefault(relation(t), []).append(t)
+        per_group = {g: dict(zip(("c", "tau_multiple"), map(float, tab[ts].sum(axis=1).idxmax())))
+                     for g, ts in sorted(groups.items())}
+        best = {"c": float(best_pair[0]), "tau_multiple": float(best_pair[1])}
+        out[kind] = {**best, "b1": float(total.loc[best_pair, "b1"]),
+                     "units": int(total.loc[best_pair, "count"]),
+                     **_edges(best, args.c_grid, "c"),
+                     **_edges(best, args.tau_multiples, "tau_multiple"),
+                     "raw_sum_choice": {"c": float(raw_pair[0]),
+                                        "tau_multiple": float(raw_pair[1])},
+                     "per_table": per_table, "per_group": per_group,
+                     "grid": total.reset_index().to_dict(orient="records")}
     out["provenance"] = prov
-    write_text(args.out / str(args.puma) / "choice.json", json.dumps(out, indent=1))
+    write_text(path, json.dumps(out, indent=1))
     return out
 
 
@@ -721,8 +853,8 @@ def phase_units(args) -> list:
     """The phase's units in a fixed order (sources, then c, then τ, then arm);
     ``--unit`` indexes this list."""
     if args.phase == "select":
-        sources = (["real"] if "real" in args.sources else []) + (
-            [f"sbg{k}" for k in range(args.select_replicates)] if "sbg" in args.sources else [])
+        sources = (["real"] if "real" in args.sources else []) + source_names(
+            args, args.select_replicates)
         return [("select", src, c, m, "realized", args.select_draws)
                 for src in sources for c in args.c_grid for m in args.tau_multiples]
     choice = json.loads((args.out / str(args.puma) / "choice.json").read_text())
@@ -733,11 +865,13 @@ def phase_units(args) -> list:
     if "real" in args.sources:
         ch = choice["real"]
         units.append(("final", "real", ch["c"], ch["tau_multiple"], "realized", args.draws))
-    if "sbg" in args.sources:
-        ch = choice["sbg"]
-        for k in range(args.replicates):
-            for arm in ("realized", "ceiling"):
-                units.append(("final", f"sbg{k}", ch["c"], ch["tau_multiple"], arm, args.draws))
+    for src in source_names(args, args.replicates):
+        kind = parse_source(src)[0]
+        if kind not in choice:
+            raise SystemExit(f"choice.json has no choice for {kind}: run --phase choose")
+        ch = choice[kind]
+        for arm in ("realized", "ceiling"):
+            units.append(("final", src, ch["c"], ch["tau_multiple"], arm, args.draws))
     return units
 
 
@@ -760,8 +894,13 @@ def main() -> None:
                         help="units per --unit task, run side by side on --workers")
     parser.add_argument("--list-units", action="store_true",
                         help="print the phase's units with their indices and exit")
-    parser.add_argument("--sources", nargs="+", default=["real", "sbg"],
-                        choices=("real", "sbg"))
+    parser.add_argument("--sources", nargs="+", default=["real"],
+                        choices=("real", "sbg", "sbgm"),
+                        help="sbg: §24's simulation (kept for the record); sbgm: §25's "
+                             "model-true one at --true-c, --true-tau")
+    parser.add_argument("--true-c", type=float, default=None, help="SBG-M's c")
+    parser.add_argument("--true-tau", type=float, default=None,
+                        help="SBG-M's tau, as a multiple of tau_ref")
     parser.add_argument("--tau-multiples", type=float, nargs="+", default=list(TAU_MULTIPLES))
     parser.add_argument("--c-grid", type=float, nargs="+", default=list(C_GRID))
     parser.add_argument("--select-replicates", type=int, default=3)
