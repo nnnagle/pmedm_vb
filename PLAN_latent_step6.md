@@ -29,6 +29,7 @@
 | 20 | 2026-12-06 | §26: the real data's selection did not settle (22 of 30 units at the 8-round cap, a few targets in a 2-cycle); the alternation damped (the user, 2026-12-06), 16 rounds; built |
 | 21 | 2026-12-06 | §26: the damped selection's results; the real data's pair set by the user to `c` 2, `τ` 2× (a tie with `c` 4 on B1), not by §25's edge rule; `--final-c`, `--final-tau` built |
 | 22 | 2026-12-06 | §26: the MAP of `U` by the Gauss-Newton-preconditioned L-BFGS alone (plain L-BFGS only if it stops short), not the lower of both every round (the user) |
+| 23 | 2026-12-06 | §27 (draft): SBG-M's selection (recovery fails at `c` 0.25); the held-out values share survey error with the fitted tables; the posterior's spread misallocated (centres too wide, large cells' tails too heavy); diagnostics of `U`'s Laplace posterior, a variance decomposition and the ceiling arm at the true pair |
 >
 > "Derived here" marks derivations made for this project, not taken from
 > the literature. "From memory" marks a literature claim not yet checked
@@ -1454,3 +1455,120 @@ round 0 and warm after; `m10` as well only when `gn` stops short of
 `--map-gtol` (the lower kept); `--map-optimizers both` restores the old
 rule. `trace.csv` records each optimizer's objective, iterations, seconds
 and convergence. The real data's selection and SBG-M rerun under it.
+
+## 27. SBG-M's selection, and the posterior's calibration (version 23, draft)
+
+### 1. Results
+
+**Recovery** (§25 item 4; SBG-M's selection under §26, 3 replicates, the
+grid `c` 0.125–4 × `τ` 0.25–4×, 50 draws). B1 summed over the replicates:
+
+| truth | chosen | each replicate | rule |
+|---|---|---|---|
+| `c` 2, `τ` 2× | `c` 2, `τ` 2× | (2, 2×), (2, 2×), (2, 4×) | met |
+| `c` 0.25, `τ` 2× | `c` 1, `τ` 4× (`τ` at the top edge) | (1, 4×) in all three | **fails**: `c` two grid steps high |
+
+At truth `c` 2 the surface is flat above the truth (`c` 2 against 4 at
+`τ` 2×: 0.08 over 3 replicates; `τ` 2× against 4×: 0.03), as on the real
+data. Every B1 table's own choice of `c` is higher at truth `c` 0.25 than
+the truth or equal to it (B23025 and B25040 recover 0.25; B12001, B25070
+and B27010 choose 2); at truth `c` 2 they range from 0.5 to 4. By the
+rule, the selection is revisited before any final result is used.
+Convergence under §26: 69% and 76% of units met `--tol`; the longest took
+1.6 hours.
+
+**The B1 score's parts** (per B1 table, at the true pair, ratios of mean
+squared errors to mean variances; 1 is calibrated):
+
+* the survey, `(y − truth)²` against the published variance `v`: 0.68–0.89
+  in both settings, the simulated replicate variances too large;
+* the posterior, `(truth − μ)²` against `s²`: 1.05–1.72 (truth `c` 0.25)
+  and 1.36–4.02 (truth `c` 2), ratios of pooled means and so dominated by
+  the largest errors (below);
+* the score's own, `(y − μ)²` against `s² + v`: 0.20–1.30, well below the
+  sum of the two parts for most tables. Derived here: the implied
+  correlation of `y − truth` with `truth − μ` is about −0.8 for B23025,
+  −0.65 for B18101, −0.4 for B12001 and B09019, −0.1 to −0.2 for B25040
+  and B25075. The held-out values come from the same respondents as the
+  fitted tables, so `y` and `μ` share survey error; scored against `y`,
+  `N(μ, s² + v)` is too wide for most tables, and a larger `c` (narrower
+  `s²`) is rewarded.
+
+**Coverage against the truth** (the true pair, 50 draws; no cell has
+posterior sd 0). Centres too wide: the robust z scale (median `|z|`/0.674)
+is 0.35–0.60 at block-group level at truth `c` 0.25 and 0.60–0.87 at truth
+`c` 2 (tract level 0.53–0.71 and 0.82–1.08); 50% coverage 0.54–0.88. Tails
+too heavy: the share of `|z| > 2.576` is 0.017–0.059 against 0.01. The
+`|z| > 3` cells are spread over block groups (the 10 worst of 174 block
+groups × replicates hold 13%) and rise with the cell's size: 0.0001 and
+0.003 for the smallest fifth of cells, 0.078 and 0.067 for the largest
+(about 0.003 nominal). They sit in large tables of many categories
+(B19001, B01001 among the fitted cells, B27010, C24030, B15002, B25003),
+median true counts 30–160.
+
+**A reading** (derived here from the model's form, not checked): the
+allocation's Dirichlet-multinomial noise gives a cell a variance about
+proportional to its mean `m`; an error in `U` gives a relative error, a
+variance about proportional to `m²`. Too much of the first and too little of
+the second gives small cells too wide and large cells too narrow, as
+observed. SBG-M's truth comes from the model with `θ` at its true value,
+so the candidates are `U`'s Laplace approximation, `Û`'s dependence on the
+totals (ignored, §4e), and the alternation's `Σ`.
+
+### 2. Diagnostics (proposed)
+
+All at the true pair, SBG-M's final phase: both settings, 10 replicates,
+both arms (realized; ceiling, `Σ` at the truth with no alternation), 200
+draws: 40 units.
+
+1. **`U` against its truth.** The driver keeps SBG-M's true `U` (drawn
+   again from its seed; ``draw_truth_model`` is deterministic given it) and
+   `U`'s Laplace sd (the diagonal of the inverse of
+   ``cut_information``) in ``map.npz``; per coordinate
+   `z_U = (Û − U_true)/sd`, the block groups the fit keeps only.
+2. **The variance decomposition.** Per cell, the posterior variance split
+   by the law of total variance: the conditional part (the mean over draws
+   of each draw's conditional variance, the diagonal of
+   ``tract_joint_moments``'s blocks) and the between-draw variance of the
+   conditional means; that split again by a second set of draws with the
+   totals held at the module's mean (`U` alone varying), the totals' part
+   the remainder (with the interaction). Each part against the actual
+   squared error, by fifths of the true count. The draws' time about
+   doubles.
+3. **The ceiling arm** against the realized, as reported.
+
+**Code.** ``--final-at-truth`` (SBG-M kinds: the final phase at the kind's
+true pair, ``choice.json`` not read for them; ``pair_from`` records it);
+the final phase writes `U_true`, `U`'s sd and the last round's targets to
+``map.npz`` and the decomposition's columns to ``scores.csv.gz``;
+``tract_cut_posterior_samples`` optionally returns the draws' conditional
+means and variances (its default unchanged). A code commit: earlier units
+become stale under the provenance rule; none needs rerunning for this.
+
+### 3. Reported, and the rules (fixed before results)
+
+* **`U`:** the sd of `z_U` and the share of `|z_U| > 1.96`, per setting and
+  arm. `U`'s posterior is **too tight** if the sd of `z_U` is at least 1.2
+  in both settings (realized arm).
+* **The decomposition:** per fifth of the true count, the ratio of mean
+  squared error to mean posterior variance, and each part's share of the
+  variance. Read, not a rule: it says which part to change.
+* **The ceiling:** the `|z| > 3` share in the largest fifth of cells. The
+  alternation's `Σ` is the **main source** if the ceiling's share is at most
+  half the realized one in both settings.
+* **Coverage** of every class by step 4c's bands, both arms (§25 item 4),
+  for the record.
+
+**What follows.** A fix (to `U`'s posterior, the totals' part or `Σ`, as
+the diagnostics say) is a separate decision. The selection rule is revisited
+after it, since a posterior with misallocated spread misleads any
+criterion; the candidates then include scoring that accounts for the
+survey error shared with the fitted tables (the replicates carry it: the
+real VRE files and ``draw_survey``'s deviations). The real data's final
+unit (`c` 2, `τ` 2×) stands as run, not interpreted until then.
+
+### 4. For approval
+
+1. The diagnostics (item 2) and the 40 units at the true pair.
+2. The rules in item 3.
+3. ``--final-at-truth`` and the added outputs.
