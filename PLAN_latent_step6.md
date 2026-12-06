@@ -28,6 +28,7 @@
 | 19 | 2026-12-05 | §25 amended at the build: only added tables with Census variance replicate files (14 of 25), the split rebalanced; built |
 | 20 | 2026-12-06 | §26: the real data's selection did not settle (22 of 30 units at the 8-round cap, a few targets in a 2-cycle); the alternation damped (the user, 2026-12-06), 16 rounds; built |
 | 21 | 2026-12-06 | §26: the damped selection's results; the real data's pair set by the user to `c` 2, `τ` 2× (a tie with `c` 4 on B1), not by §25's edge rule; `--final-c`, `--final-tau` built |
+| 22 | 2026-12-06 | §26: the MAP of `U` by the Gauss-Newton-preconditioned L-BFGS alone (plain L-BFGS only if it stops short), not the lower of both every round (the user) |
 >
 > "Derived here" marks derivations made for this project, not taken from
 > the literature. "From memory" marks a literature claim not yet checked
@@ -1437,3 +1438,19 @@ about 0.03 from the undamped run. `τ` 2× is best at every `c` from 0.25 to
 `--final-c` and `--final-tau` (phase final) set it; `done.json` records
 `pair_from`. SBG-M's settings are unchanged (`c` 2 and 0.25, `τ` 2×) and
 SBG-M chooses by its own selection.
+
+**One optimizer** (the user, 2026-12-06). Each round's MAP of `U` ran two
+full optimizations (Gauss-Newton-preconditioned L-BFGS, `gn`, and plain
+L-BFGS with 10 pairs, `m10`) and kept the lower objective. The rule comes
+from step 3 (version 2), where the collapsed objective, with `S` depending
+on `U`, had local optima and optimizers stopped up to 24 units apart; step
+4d's cut form fixes `Σ` given the targets, and step 4e kept two starts as a
+precaution without testing it again. Step 4e's `starts.csv` (130 units):
+the two objectives agree to `10⁻⁸` (median `6×10⁻⁹` at `τ` 0.5×, `2×10⁻⁸`
+at 2×; at most `1.3×10⁻⁷`), with `gn` taking 9 and 23 iterations against
+`m10`'s 60 and 202. In step 6 `m10` takes 280–390 iterations a round at
+`τ` 4× (400–670 s), `gn` 40–80 (75–170 s). Now `gn` alone, from `U = 0` at
+round 0 and warm after; `m10` as well only when `gn` stops short of
+`--map-gtol` (the lower kept); `--map-optimizers both` restores the old
+rule. `trace.csv` records each optimizer's objective, iterations, seconds
+and convergence. The real data's selection and SBG-M rerun under it.

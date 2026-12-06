@@ -686,14 +686,19 @@ def cut_information(engine: FreeShareLikelihood, ev: FreeShareEvaluation, tau: f
 
 def fit_cut_U(engine: FreeShareLikelihood, theta: np.ndarray, tau: float, psi: np.ndarray, *,
               gtol: float = 1e-4, ftol: float = 1e-14, max_iter: int = 20000,
-              start: np.ndarray | None = None) -> tuple[FreeShareFit, list]:
-    """The MAP of ``U`` given the shares: the lower objective of two starts at
-    ``U = 0`` (``gn`` and ``m10``), or at ``start`` (``Z × K``; the starts
-    then named ``warm_*``)."""
+              start: np.ndarray | None = None,
+              optimizers: tuple[str, ...] = ("gn", "m10")) -> tuple[FreeShareFit, list]:
+    """The MAP of ``U`` given the shares: the lower objective of the
+    ``optimizers`` (``gn``, Gauss-Newton-preconditioned L-BFGS; ``m10``, plain
+    L-BFGS with 10 pairs), each from ``U = 0`` or from ``start`` (``Z × K``;
+    the starts then named ``warm_*``)."""
     fits = []
     Z, K = engine.Z, engine.K
     label = "zero" if start is None else "warm"
-    for optimizer in ("gn", "m10"):
+    unknown = set(optimizers) - {"gn", "m10"}
+    if unknown or not optimizers:
+        raise ValueError(f"optimizers must be from gn, m10: {optimizers}")
+    for optimizer in optimizers:
         t0 = time.perf_counter()
         obj = CutObjective(engine, theta, tau, psi)
         times: list[float] = []

@@ -47,7 +47,9 @@ totals clipped, B03002/B19001/B25003 composition only), the totals module
 MAP given the module's mean (warm from the previous round); then ``m̂`` and
 the household totals at the fit; the next round's targets and household
 totals the damped mix ``α·new + (1 − α)·old`` (``α`` = ``--damping``,
-§26); until every variance target moves by less than ``--tol`` from the
+§26); ``U``'s MAP by ``gn`` alone, warm after round 0, ``m10`` only if
+``gn`` stops short (``--map-optimizers``, :func:`map_fit`; each optimizer's
+objective, iterations, seconds and convergence in ``trace.csv``); until every variance target moves by less than ``--tol`` from the
 round's targets to those at its fit, or after ``--rounds``. Then the realized MAP and the cut
 posterior's draws, a tract's block groups drawn jointly.
 
@@ -97,7 +99,7 @@ TAU_MULTIPLES = (0.25, 0.5, 1.0, 2.0, 4.0)
 C_GRID = (0.125, 0.25, 0.5, 1.0, 2.0)
 # the arguments a unit's results depend on (beyond its path and the code)
 UNIT_ARGS = ("config", "run", "step1", "step3b", "inputs", "puma", "all_problem", "rounds",
-             "tol", "damping", "map_gtol", "map_max_iter", "cond_tol", "cond_max_iter", "seed")
+             "tol", "damping", "map_optimizers", "map_gtol", "map_max_iter", "cond_tol", "cond_max_iter", "seed")
 BASIS = "kern30"
 PRIOR_SD = 3.0
 FLOOR = "zero"
@@ -455,6 +457,22 @@ def unit_done(path: Path, prov: dict, draws: int | None = None) -> bool:
     return info.get("provenance") == prov
 
 
+def map_fit(fit_cut_U, engine, theta0, tau, psi, U_prev, args) -> tuple:
+    """``U``'s MAP in a round (§26): ``gn`` alone (from ``U = 0`` at round 0,
+    then from the previous round's ``U``), and ``m10`` as well if ``gn``
+    stops short of ``--map-gtol`` (the lower objective kept); both every
+    round with ``--map-optimizers both`` (the old rule)."""
+    kw = {"gtol": args.map_gtol, "max_iter": args.map_max_iter, "start": U_prev}
+    if args.map_optimizers == "both":
+        return fit_cut_U(engine, theta0, tau, psi, **kw)
+    fit, fits = fit_cut_U(engine, theta0, tau, psi, optimizers=("gn",), **kw)
+    if not fit.converged:
+        _, more = fit_cut_U(engine, theta0, tau, psi, optimizers=("m10",), **kw)
+        fits = fits + more
+        fit = min(fits, key=lambda f: f.objective)
+    return fit, fits
+
+
 def run_unit(unit: tuple) -> str:
     from pmedm_vb.latent.calibration import interval_stats
     from pmedm_vb.latent.free_shares import cut_totals, fit_cut_U, shares_to_psi
@@ -521,8 +539,7 @@ def run_unit(unit: tuple) -> str:
         psi = shares_to_psi(shares)
         engine = dense_tract_share_engine(area, s["H"], s["theta"], s["G"], s["logb_zones"],
                                           s["pairs"], N_A, kappa, blocks)
-        fit, _ = fit_cut_U(engine, theta0, tau, psi, gtol=args.map_gtol,
-                                max_iter=args.map_max_iter, start=U_prev)
+        fit, fits = map_fit(fit_cut_U, engine, theta0, tau, psi, U_prev, args)
         ev = engine.evaluate(theta0, fit.U, psi, gradient=False)
         m_new = d.Y.copy()
         m_new[rows_map] = ev.m
@@ -539,6 +556,8 @@ def run_unit(unit: tuple) -> str:
                       "B_max_rel_grad": float(tb["max_rel_grad"].max()),
                       "clipped": len(st.reweighting.clips),
                       "module_converged": int(hm.table["converged"].sum()),
+                      **{f"{f.optimizer}_{key}": getattr(f, key) for f in fits
+                         for key in ("objective", "iterations", "seconds", "converged")},
                       **diag})
         logger.info("%s round %d: objective %.3f, change %.4f", out, rnd, fit.objective, change)
         if arm == "ceiling" or change < args.tol:
@@ -934,6 +953,9 @@ def main() -> None:
                         help="the weight on the new targets between rounds (1: none)")
     parser.add_argument("--map-gtol", type=float, default=1e-4)
     parser.add_argument("--map-max-iter", type=int, default=20000)
+    parser.add_argument("--map-optimizers", choices=("gn", "both"), default="gn",
+                        help="the MAP's optimizers: gn alone (m10 too if gn stops short), "
+                             "or both every round (the lower kept)")
     parser.add_argument("--cond-tol", type=float, default=1e-10)
     parser.add_argument("--cond-max-iter", type=int, default=200)
     parser.add_argument("--seed", type=int, default=1)
