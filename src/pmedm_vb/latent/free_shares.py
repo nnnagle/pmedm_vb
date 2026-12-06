@@ -488,6 +488,7 @@ class FreeSharePosterior:
     negative_variances: int
     seconds: float
     seconds_per_draw: float
+    moments: dict | None = None  # tract_cut_posterior_samples(moments=True)
 
 
 def free_share_posterior_samples(engine: FreeShareLikelihood, theta: np.ndarray,

@@ -395,11 +395,21 @@ def tract_cut_posterior_samples(engine: TractShareLikelihood, theta: np.ndarray,
                                 fit: FreeShareFit, totals_mean: np.ndarray,
                                 totals_cov: np.ndarray, fun: Functionals, T0: sp.spmatrix,
                                 n_draws: int, rng: np.random.Generator, *,
-                                joint: bool = False) -> FreeSharePosterior:
+                                joint: bool = False, moments: bool = False
+                                ) -> FreeSharePosterior:
     """The cut posterior's draws, as
     :func:`~pmedm_vb.latent.free_shares.cut_posterior_samples`, with
     :func:`tract_conditional_moments`; with ``joint``, a tract's block
-    groups drawn jointly (:func:`tract_joint_moments`; §24 item 6)."""
+    groups drawn jointly (:func:`tract_joint_moments`; §24 item 6).
+
+    With ``moments`` (``PLAN_latent_step6.md`` §27 item 2), ``.moments``
+    holds, per block group and functional, the mean over draws of each
+    draw's conditional variance (``cond_var``) and the variance over draws of
+    its conditional mean (``mean_var``); the same per tract (``tract_*``, a
+    tract's value the sum of its block groups', its conditional variance the
+    sum of the block's entries, ``tract_members`` the block groups of each
+    row); and ``U_sd``, the Laplace sd of ``U`` (``B × K``). The draws are
+    unchanged."""
     start = time.perf_counter()
     ev0 = engine.evaluate(theta, fit.U, fit.psi, gradient=False)
     R = cholesky(cut_information(engine, ev0, fit.tau), lower=False)
@@ -412,6 +422,12 @@ def tract_cut_posterior_samples(engine: TractShareLikelihood, theta: np.ndarray,
     out = np.empty((n_draws, B, fun.F), dtype=np.float32)
     shares = np.empty((n_draws, B))
     negative = 0
+    if moments:
+        members_of = [list(t["members"]) for t in engine.tracts]
+        nT = len(members_of)
+        acc = {key: np.zeros(shape) for key, shape in (
+            ("m1", (B, fun.F)), ("m2", (B, fun.F)), ("cv", (B, fun.F)),
+            ("t1", (nT, fun.F)), ("t2", (nT, fun.F)), ("tcv", (nT, fun.F)))}
     for k in range(n_draws):
         N = np.maximum(totals[k], floor)
         psi = shares_to_psi(N / N.sum())
@@ -424,8 +440,33 @@ def tract_cut_posterior_samples(engine: TractShareLikelihood, theta: np.ndarray,
             mean, var, neg = tract_conditional_moments(engine, ev, fun, T0, GG)
             out[k] = mean + np.sqrt(var) * rng.standard_normal(mean.shape)
         negative += neg
+        if moments:
+            acc["m1"] += mean
+            acc["m2"] += mean * mean
+            tm = np.stack([mean[mem].sum(axis=0) for mem in members_of])
+            acc["t1"] += tm
+            acc["t2"] += tm * tm
+            if joint:
+                for (mem, C), t in zip(blocks, range(nT), strict=True):
+                    acc["cv"][mem] += np.diagonal(C, axis1=1, axis2=2).T
+                    acc["tcv"][t] += C.sum(axis=(1, 2))
+            else:
+                acc["cv"] += var
+                acc["tcv"] += np.stack([var[mem].sum(axis=0) for mem in members_of])
     seconds = time.perf_counter() - start
-    return FreeSharePosterior(out, shares, negative, seconds, seconds / max(n_draws, 1))
+    extra = None
+    if moments:
+        S = float(n_draws)
+        Rinv = solve_triangular(R, np.eye(R.shape[0]), lower=False)
+        extra = {"cond_var": acc["cv"] / S,
+                 "mean_var": np.maximum(acc["m2"] / S - (acc["m1"] / S) ** 2, 0.0) * S / (S - 1),
+                 "tract_cond_var": acc["tcv"] / S,
+                 "tract_mean_var": np.maximum(acc["t2"] / S - (acc["t1"] / S) ** 2, 0.0)
+                 * S / (S - 1),
+                 "tract_members": members_of,
+                 "U_sd": np.sqrt((Rinv * Rinv).sum(axis=1)).reshape(B, engine.K)}
+    return FreeSharePosterior(out, shares, negative, seconds, seconds / max(n_draws, 1),
+                              moments=extra)
 
 
 def tract_joint_moments(engine: TractShareLikelihood, ev: FreeShareEvaluation, fun: Functionals,

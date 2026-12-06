@@ -35,7 +35,13 @@ the same inputs and settings (:func:`provenance`); otherwise it is rerun.
   draws. ``--final-c`` and ``--final-tau`` set the real data's pair instead
   of ``choice.json`` (the user's choice, §26; ``done.json``'s ``pair_from``
   records which); with ``--sources real`` alone, ``choice.json`` is then not
-  read.
+  read. ``--final-at-truth`` runs SBG-M's kinds at their true pairs (§27).
+  The final phase also writes (§27 item 2) ``map.npz``'s ``U_sd`` (``U``'s
+  Laplace sd), ``targets`` and ``households`` (the last round's), for SBG-M
+  ``U_true`` and ``z_U`` (``done.json``: ``z_U_sd``, ``z_U_over_196``,
+  ``z_U_mean``), and ``scores.csv.gz``'s ``var_cond``, ``var_U`` and
+  ``var_totals`` (:func:`variance_parts`; a second set of draws with the
+  totals at the module's mean).
 
 **A unit** (§24): the variance functions fitted once to the source's pairs
 (:func:`~pmedm_vb.latent.stage2_sigma.variance_model`); from ``m̂⁰ = Y``
@@ -246,6 +252,7 @@ class SourceData:
     true_rows: np.ndarray | None = None
     true_households: np.ndarray | None = None
     info: dict | None = None
+    U_true: np.ndarray | None = None  # SBG-M: the truth's deviations (B × K)
 
 
 def published_matrix(fs: FunctionalSet, level: str, names: list, Y: np.ndarray, v: np.ndarray,
@@ -312,7 +319,7 @@ def sbg_data(k: int, c_true: float | None = None, m_true: float | None = None
     s, args = _S, _S["args"]
     pdef, ho = s["pdef"], s["heldout"]
     nT, B, bg_tract = s["nT"], s["B"], s["bg_tract"]
-    extra = {}
+    extra, U_true = {}, None
     if c_true is None:
         rng = np.random.default_rng([args.seed, TAG, k])
         truth = draw_truth_allocation(s["W"], s["N_int"], rng)
@@ -363,7 +370,7 @@ def sbg_data(k: int, c_true: float | None = None, m_true: float | None = None
                       pub=pub, truth=tr, true_rows=stacked_rows(tT[0], tB[0]),
                       true_households=true_households,
                       info={**{k_: sv.info[k_] for k_ in sv.info
-                               if np.isscalar(sv.info[k_])}, **extra})
+                               if np.isscalar(sv.info[k_])}, **extra}, U_true=U_true)
 
 
 # --------------------------------------------------------------------------
@@ -457,6 +464,26 @@ def unit_done(path: Path, prov: dict, draws: int | None = None) -> bool:
     return info.get("provenance") == prov
 
 
+def variance_parts(full: dict, fixed: dict, tracts_kept: np.ndarray, nT: int) -> dict:
+    """§27 item 2: per level, the posterior variance's parts per (area,
+    functional): ``var_cond`` (the conditional allocation's), ``var_U`` (the
+    conditional means' over draws with the totals at the module's mean) and
+    ``var_totals`` (the rest of the conditional means' variance, with the
+    interaction); block-group rows the kept block groups, tract rows every
+    tract (zero where none is kept)."""
+    out = {"block group": {"var_cond": full["cond_var"], "var_U": fixed["mean_var"],
+                           "var_totals": full["mean_var"] - fixed["mean_var"]}}
+    F = full["cond_var"].shape[1]
+    tr = {key: np.zeros((nT, F)) for key in ("var_cond", "var_U", "var_totals")}
+    for row, members in enumerate(full["tract_members"]):
+        t = int(tracts_kept[members[0]])
+        tr["var_cond"][t] = full["tract_cond_var"][row]
+        tr["var_U"][t] = fixed["tract_mean_var"][row]
+        tr["var_totals"][t] = full["tract_mean_var"][row] - fixed["tract_mean_var"][row]
+    out["tract"] = tr
+    return out
+
+
 def map_fit(fit_cut_U, engine, theta0, tau, psi, U_prev, args) -> tuple:
     """``U``'s MAP in a round (§26): ``gn`` alone (from ``U = 0`` at round 0,
     then from the previous round's ``U``), and ``m10`` as well if ``gn``
@@ -528,6 +555,7 @@ def run_unit(unit: tuple) -> str:
         rounds = args.rounds
     trace, U_prev, change = [], None, np.nan
     for rnd in range(rounds):
+        m_last, x_last = m_full, x_hh                 # this round's targets (§27)
         st = sigma_blocks(rs, model, m_full, s["tract_rows_full"], omega2=omega2)
         blocks = st.for_area(kept_full_rows)
         Sx, hm, v_bg, _ = totals_covariance(model, x_hh, gq_share, d.gq_var_tract,
@@ -577,8 +605,19 @@ def run_unit(unit: tuple) -> str:
                                  round(c * 1000), round(m * 1000),
                                  1 if arm == "ceiling" else 0])
     fs = s["fs"]
+    final = phase == "final"
     sample = tract_cut_posterior_samples(engine, theta0, fit, mean, cov, fs.fun, s["T0"],
-                                         draws, rng, joint=True)
+                                         draws, rng, joint=True, moments=final)
+    decomp = None
+    if final:                       # §27 item 2: U alone, the totals at the module's mean
+        rng_u = np.random.default_rng([args.seed, TAG, 0 if k is None else k + 1,
+                                       round(c * 1000), round(m * 1000),
+                                       1 if arm == "ceiling" else 0, 27])
+        fixed = tract_cut_posterior_samples(engine, theta0, fit, mean, np.zeros_like(cov),
+                                            fs.fun, s["T0"], draws, rng_u, joint=True,
+                                            moments=True)
+        decomp = variance_parts(sample.moments, fixed.moments, s["bg_tract"][np.flatnonzero(keep)],
+                                s["nT"])
     S_bg = sample.samples.astype(float)                             # (draws, B_kept, F)
     kept = np.flatnonzero(keep)
     tracts_kept = s["bg_tract"][kept]
@@ -598,6 +637,9 @@ def run_unit(unit: tuple) -> str:
               "mean": Ssub.mean(axis=0).ravel(), "sd": Ssub.std(axis=0, ddof=1).ravel(),
               "q05": q05.ravel(), "q25": q25.ravel(), "q50": q50.ravel(), "q75": q75.ravel(),
               "q95": q95.ravel(), "published": pv.ravel(), "published_var": pvar.ravel()}
+        if decomp is not None:
+            for key, arr in decomp[level].items():
+                fr[key] = arr[areas][:, cols].ravel()
         if d.truth is not None:
             tv = d.truth[level][areas][:, cols]
             stt = interval_stats(Ssub, tv)
@@ -623,8 +665,17 @@ def run_unit(unit: tuple) -> str:
                         for t, a in sorted(tabs.items()) if a[1] > 0}
                  for cls_, tabs in held.items()}
     b1 = float(sum(v["mean"] for v in per_table["B1"].values()))
+    extra_npz, u_stats = {}, {}
+    if final:
+        extra_npz = {"U_sd": sample.moments["U_sd"], "targets": m_last, "households": x_last}
+        if d.U_true is not None:
+            U_true = d.U_true[keep]
+            z_U = (fit.U - U_true) / sample.moments["U_sd"]
+            extra_npz.update(U_true=U_true, z_U=z_U)
+            u_stats = {"z_U_sd": float(z_U.std()), "z_U_over_196": float(np.mean(np.abs(z_U) > 1.96)),
+                       "z_U_mean": float(z_U.mean())}
     save_npz(out / "map.npz", U=fit.U, shares=shares, totals_mean=mean, totals_cov=cov, x=x,
-             Sx=Sx, m=m_new, realized_shares=res.shares)
+             Sx=Sx, m=m_new, realized_shares=res.shares, **extra_npz)
     info = {"phase": phase, "source": source, "c": c, "tau_multiple": m, "tau": tau,
             "kappa": kappa, "phi": phi, "arm": arm, "N_A": N_A, "rounds": len(trace),
             "damping": args.damping,
@@ -639,7 +690,8 @@ def run_unit(unit: tuple) -> str:
             "seconds": time.perf_counter() - t0, "survey": d.info,
             "pair_from": None if phase != "final" else (
                 "--final-c/--final-tau" if source == "real" and args.final_c is not None
-                else "choice.json"),
+                else "truth" if source != "real" and args.final_at_truth else "choice.json"),
+            **u_stats,
             "provenance": s["provenance"]}
     write_text(out / "done.json", json.dumps(info, default=float))
     logger.info("%s: B1 log density %.1f in %.0fs", out, b1, info["seconds"])
@@ -889,7 +941,7 @@ def phase_units(args) -> list:
                 for src in sources for c in args.c_grid for m in args.tau_multiples]
     sims = source_names(args, args.replicates)
     choice = {}
-    if sims or args.final_c is None:
+    if (sims and not args.final_at_truth) or ("real" in args.sources and args.final_c is None):
         choice = json.loads((args.out / str(args.puma) / "choice.json").read_text())
         if choice.get("provenance") != provenance(args):
             raise SystemExit("choice.json comes from another code commit or settings (or "
@@ -902,12 +954,17 @@ def phase_units(args) -> list:
             c, m = choice["real"]["c"], choice["real"]["tau_multiple"]
         units.append(("final", "real", c, m, "realized", args.draws))
     for src in sims:
-        kind = parse_source(src)[0]
-        if kind not in choice:
-            raise SystemExit(f"choice.json has no choice for {kind}: run --phase choose")
-        ch = choice[kind]
+        kind, _, c_true, m_true = parse_source(src)
+        if args.final_at_truth:                       # §27: SBG-M at its true pair
+            if c_true is None:
+                raise SystemExit(f"{src}: --final-at-truth needs SBG-M (a true pair)")
+            c, m = c_true, m_true
+        else:
+            if kind not in choice:
+                raise SystemExit(f"choice.json has no choice for {kind}: run --phase choose")
+            c, m = choice[kind]["c"], choice[kind]["tau_multiple"]
         for arm in ("realized", "ceiling"):
-            units.append(("final", src, ch["c"], ch["tau_multiple"], arm, args.draws))
+            units.append(("final", src, c, m, arm, args.draws))
     return units
 
 
@@ -939,6 +996,8 @@ def main() -> None:
                         help="the real data's final c, instead of choice.json's")
     parser.add_argument("--final-tau", type=float, default=None,
                         help="the real data's final tau multiple, instead of choice.json's")
+    parser.add_argument("--final-at-truth", action="store_true",
+                        help="SBG-M's final phase at each kind's true pair, not choice.json's")
     parser.add_argument("--true-tau", type=float, default=None,
                         help="SBG-M's tau, as a multiple of tau_ref")
     parser.add_argument("--tau-multiples", type=float, nargs="+", default=list(TAU_MULTIPLES))
@@ -968,6 +1027,8 @@ def main() -> None:
         raise SystemExit("--final-c and --final-tau go together")
     if args.final_c is not None and args.phase != "final":
         raise SystemExit("--final-c and --final-tau are for --phase final")
+    if args.final_at_truth and args.phase != "final":
+        raise SystemExit("--final-at-truth is for --phase final")
     os.environ.setdefault(OFFLINE_ENV, "1")
     (args.out / str(args.puma)).mkdir(parents=True, exist_ok=True)
     if args.phase == "choose":

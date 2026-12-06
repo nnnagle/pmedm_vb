@@ -29,7 +29,7 @@
 | 20 | 2026-12-06 | §26: the real data's selection did not settle (22 of 30 units at the 8-round cap, a few targets in a 2-cycle); the alternation damped (the user, 2026-12-06), 16 rounds; built |
 | 21 | 2026-12-06 | §26: the damped selection's results; the real data's pair set by the user to `c` 2, `τ` 2× (a tie with `c` 4 on B1), not by §25's edge rule; `--final-c`, `--final-tau` built |
 | 22 | 2026-12-06 | §26: the MAP of `U` by the Gauss-Newton-preconditioned L-BFGS alone (plain L-BFGS only if it stops short), not the lower of both every round (the user) |
-| 23 | 2026-12-06 | §27 (draft): SBG-M's selection (recovery fails at `c` 0.25); the held-out values share survey error with the fitted tables; the posterior's spread misallocated (centres too wide, large cells' tails too heavy); diagnostics of `U`'s Laplace posterior, a variance decomposition and the ceiling arm at the true pair |
+| 23 | 2026-12-06 | §27 (approved 2026-12-06, built): SBG-M's selection (recovery fails at `c` 0.25); the held-out values share survey error with the fitted tables; the posterior's spread misallocated (centres too wide, large cells' tails too heavy); diagnostics of `U`'s Laplace posterior, a variance decomposition and the ceiling arm at the true pair |
 >
 > "Derived here" marks derivations made for this project, not taken from
 > the literature. "From memory" marks a literature claim not yet checked
@@ -1456,7 +1456,7 @@ round 0 and warm after; `m10` as well only when `gn` stops short of
 rule. `trace.csv` records each optimizer's objective, iterations, seconds
 and convergence. The real data's selection and SBG-M rerun under it.
 
-## 27. SBG-M's selection, and the posterior's calibration (version 23, draft)
+## 27. SBG-M's selection, and the posterior's calibration (version 23)
 
 ### 1. Results
 
@@ -1572,3 +1572,19 @@ unit (`c` 2, `τ` 2×) stands as run, not interpreted until then.
 1. The diagnostics (item 2) and the 40 units at the true pair.
 2. The rules in item 3.
 3. ``--final-at-truth`` and the added outputs.
+
+**Approved** by the user (2026-12-06), as drafted.
+
+**Built** (2026-12-06): ``tract_cut_posterior_samples(moments=True)``
+(``FreeSharePosterior.moments``: per block group and per tract the mean
+conditional variance and the conditional means' variance over draws, and
+`U`'s Laplace sd; the draws unchanged); in the driver, ``--final-at-truth``,
+the final phase's second set of draws (totals at the module's mean, its own
+seed) and ``variance_parts`` (``scores.csv.gz``'s ``var_cond``, ``var_U``,
+``var_totals``; ``var_totals`` is a difference of two Monte Carlo variances
+and can be negative for a cell, so it is read pooled over cells), and
+``map.npz``'s ``U_sd``, ``targets``, ``households``, and for SBG-M
+``U_true`` and ``z_U`` (``done.json``: ``z_U_sd``, ``z_U_over_196``,
+``z_U_mean``; the kept block groups). Check (scratch, the toy): SBG-M's
+final phase at its true pair, both arms; the three parts sum to the draws'
+variance (median ratio 1.0 at both levels, 40 draws).

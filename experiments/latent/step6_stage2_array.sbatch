@@ -37,6 +37,8 @@
 #   sbatch --array=0 experiments/latent/step6_stage2_array.sbatch $A --phase final \
 #         --final-c 2 --final-tau 2     # the real data's pair set by the user (§26)
 #   sbatch --array=0-19 experiments/latent/step6_stage2_array.sbatch $A $M --phase final
+#   # §27: SBG-M's final phase at its true pair (20 units per setting)
+#   sbatch --array=0-19 --time=08:00:00 experiments/latent/step6_stage2_array.sbatch $A $M --phase final --final-at-truth
 #
 # --array=0-49%N caps the tasks running at once. A failed or timed-out task is
 # rerun by its index alone (--array=I, the same --units-per-task). A unit is skipped only if its
