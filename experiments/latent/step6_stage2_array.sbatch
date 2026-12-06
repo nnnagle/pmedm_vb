@@ -34,7 +34,8 @@
 #         experiments/latent/step6_stage2_array.sbatch $A $M --phase select --units-per-task 2)
 #   sbatch --dependency=afterany:$J experiments/latent/step6_stage2_array.sbatch $A $M --phase choose
 #   # 3. the final phase per kind: real (1 unit), SBG-M (20 units)
-#   sbatch --array=0 experiments/latent/step6_stage2_array.sbatch $A --phase final
+#   sbatch --array=0 experiments/latent/step6_stage2_array.sbatch $A --phase final \
+#         --final-c 2 --final-tau 2     # the real data's pair set by the user (§26)
 #   sbatch --array=0-19 experiments/latent/step6_stage2_array.sbatch $A $M --phase final
 #
 # --array=0-49%N caps the tasks running at once. A failed or timed-out task is

@@ -27,6 +27,7 @@
 | 18 | 2026-12-05 | §25 (approved): the second selection's results; B1 and B2 enlarged from step 1's added tables; SBG-M, a model-true simulation at the real data's `(c, τ)`, for recovery and coverage |
 | 19 | 2026-12-05 | §25 amended at the build: only added tables with Census variance replicate files (14 of 25), the split rebalanced; built |
 | 20 | 2026-12-06 | §26: the real data's selection did not settle (22 of 30 units at the 8-round cap, a few targets in a 2-cycle); the alternation damped (the user, 2026-12-06), 16 rounds; built |
+| 21 | 2026-12-06 | §26: the damped selection's results; the real data's pair set by the user to `c` 2, `τ` 2× (a tie with `c` 4 on B1), not by §25's edge rule; `--final-c`, `--final-tau` built |
 >
 > "Derived here" marks derivations made for this project, not taken from
 > the literature. "From memory" marks a literature claim not yet checked
@@ -1420,3 +1421,19 @@ the relative change falling about 0.5× per round from the second.
 
 **Runs.** The real data's selection again (every unit reruns: the commit
 and settings changed), then SBG-M's two settings, then §25 item 4's rules.
+
+**The damped selection** (2026-12-06; 29 of 30 units, `c` 4 at `τ` 4×
+rerun after the 4-hour limit). 19 of the 29 met `--tol`; the 10 others
+all have `τ ≥ 1×`. The median target change falls about 0.55× per round in
+the unsettled units (not 0.8 as expected above); what remains is a few small
+race cells in a 2-cycle (`c` 2, `τ` 2×: 91 targets over `--tol` at the
+last round; `c` 2 at 4× and `c` 4 at 2×: 770–920). B1 moved by at most
+about 0.03 from the undamped run. `τ` 2× is best at every `c` from 0.25 to
+4; at `τ` 2×, `c` 2 and `c` 4 differ by 0.0002 (−43.6543 and −43.6541).
+
+**The real data's pair** (the user, 2026-12-06): `c` 2, `τ` 2×. Since `c`
+2 and 4 tie on B1, this replaces §25 item 3's edge rule for the real data
+(the rule would extend the grid to `c` 8 if the choose step picks `c` 4).
+`--final-c` and `--final-tau` (phase final) set it; `done.json` records
+`pair_from`. SBG-M's settings are unchanged (`c` 2 and 0.25, `τ` 2×) and
+SBG-M chooses by its own selection.

@@ -32,7 +32,10 @@ the same inputs and settings (:func:`provenance`); otherwise it is rerun.
   there with this provenance are kept.
 * ``--phase final``: each kind's chosen pair, the real data and
   ``--replicates`` replicates of each simulation (both arms), ``--draws``
-  draws.
+  draws. ``--final-c`` and ``--final-tau`` set the real data's pair instead
+  of ``choice.json`` (the user's choice, §26; ``done.json``'s ``pair_from``
+  records which); with ``--sources real`` alone, ``choice.json`` is then not
+  read.
 
 **A unit** (§24): the variance functions fitted once to the source's pairs
 (:func:`~pmedm_vb.latent.stage2_sigma.variance_model`); from ``m̂⁰ = Y``
@@ -615,6 +618,9 @@ def run_unit(unit: tuple) -> str:
             "held_tables": per_table, "draws": draws, "negative_variances": sample.negative_variances,
             "seconds_per_draw": sample.seconds_per_draw,
             "seconds": time.perf_counter() - t0, "survey": d.info,
+            "pair_from": None if phase != "final" else (
+                "--final-c/--final-tau" if source == "real" and args.final_c is not None
+                else "choice.json"),
             "provenance": s["provenance"]}
     write_text(out / "done.json", json.dumps(info, default=float))
     logger.info("%s: B1 log density %.1f in %.0fs", out, b1, info["seconds"])
@@ -862,15 +868,21 @@ def phase_units(args) -> list:
             args, args.select_replicates)
         return [("select", src, c, m, "realized", args.select_draws)
                 for src in sources for c in args.c_grid for m in args.tau_multiples]
-    choice = json.loads((args.out / str(args.puma) / "choice.json").read_text())
-    if choice.get("provenance") != provenance(args):
-        raise SystemExit("choice.json comes from another code commit or settings (or "
-                         "uncommitted changes): rerun the selection and --phase choose")
+    sims = source_names(args, args.replicates)
+    choice = {}
+    if sims or args.final_c is None:
+        choice = json.loads((args.out / str(args.puma) / "choice.json").read_text())
+        if choice.get("provenance") != provenance(args):
+            raise SystemExit("choice.json comes from another code commit or settings (or "
+                             "uncommitted changes): rerun the selection and --phase choose")
     units = []
     if "real" in args.sources:
-        ch = choice["real"]
-        units.append(("final", "real", ch["c"], ch["tau_multiple"], "realized", args.draws))
-    for src in source_names(args, args.replicates):
+        if args.final_c is not None:                  # the user's pair (§26)
+            c, m = args.final_c, args.final_tau
+        else:
+            c, m = choice["real"]["c"], choice["real"]["tau_multiple"]
+        units.append(("final", "real", c, m, "realized", args.draws))
+    for src in sims:
         kind = parse_source(src)[0]
         if kind not in choice:
             raise SystemExit(f"choice.json has no choice for {kind}: run --phase choose")
@@ -904,6 +916,10 @@ def main() -> None:
                         help="sbg: §24's simulation (kept for the record); sbgm: §25's "
                              "model-true one at --true-c, --true-tau")
     parser.add_argument("--true-c", type=float, default=None, help="SBG-M's c")
+    parser.add_argument("--final-c", type=float, default=None,
+                        help="the real data's final c, instead of choice.json's")
+    parser.add_argument("--final-tau", type=float, default=None,
+                        help="the real data's final tau multiple, instead of choice.json's")
     parser.add_argument("--true-tau", type=float, default=None,
                         help="SBG-M's tau, as a multiple of tau_ref")
     parser.add_argument("--tau-multiples", type=float, nargs="+", default=list(TAU_MULTIPLES))
@@ -926,6 +942,10 @@ def main() -> None:
     args = parser.parse_args()
     if not 0 < args.damping <= 1:
         raise SystemExit("--damping must be in (0, 1]")
+    if (args.final_c is None) != (args.final_tau is None):
+        raise SystemExit("--final-c and --final-tau go together")
+    if args.final_c is not None and args.phase != "final":
+        raise SystemExit("--final-c and --final-tau are for --phase final")
     os.environ.setdefault(OFFLINE_ENV, "1")
     (args.out / str(args.puma)).mkdir(parents=True, exist_ok=True)
     if args.phase == "choose":
