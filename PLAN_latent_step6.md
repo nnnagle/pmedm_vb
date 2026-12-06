@@ -26,6 +26,7 @@
 | 17 | 2026-12-04 | §24: the stage 2 driver (approved): leaves observed, `Σ` dense per tract from B at the fitted mean, the household module as the totals module's covariance, option 1's alternation from the published values, `ω²` kept, composition only as a large finite `κ`, tract functionals drawn jointly, the ceiling beside it in SBG |
 | 18 | 2026-12-05 | §25 (approved): the second selection's results; B1 and B2 enlarged from step 1's added tables; SBG-M, a model-true simulation at the real data's `(c, τ)`, for recovery and coverage |
 | 19 | 2026-12-05 | §25 amended at the build: only added tables with Census variance replicate files (14 of 25), the split rebalanced; built |
+| 20 | 2026-12-06 | §26: the real data's selection did not settle (22 of 30 units at the 8-round cap, a few targets in a 2-cycle); the alternation damped (the user, 2026-12-06), 16 rounds; built |
 >
 > "Derived here" marks derivations made for this project, not taken from
 > the literature. "From memory" marks a literature claim not yet checked
@@ -1383,3 +1384,39 @@ have mean `N_b p_b` (within Monte Carlo error, 4,000 draws) and variance
 `φ_b` times the multinomial's (ratio 0.99–1.01), `φ_b = (N_b + α_b)/(1 +
 α_b)`, `α_b = κ N_b/N_A`.
 
+## 26. Damping the alternation (version 20, 2026-12-06)
+
+**Why.** The real data's selection under §25 (grid `c` 0.125–4, `τ`
+0.25–4×, 8 rounds): 8 of 30 units met `--tol` (0.01), all at small `c` and
+`τ`; the 22 others stopped at the cap, among them every unit with `c ≥ 1`
+and `τ ≥ 1×`, the choice (`c` 2, `τ` 2×; final change 22) included. Their
+traces (`c` 2 and 4 at 2×, `c` 2 at 4×) show two things: a slow drift (the
+median target change falling about 0.6× per round at `c` 2, `τ` 2×; flat
+near 0.03 at 4×), and a few targets in a 2-cycle whose amplitude does not
+fall (area 30's `B03002.nh_black` between about 18 and 372 at `c` 2,
+`τ` 2×; area 38's `B03002.hispanic` between 0.5 and 109 at `τ`
+4×). A settled unit (`c` 0.25, `τ` 1×) oscillates with ratio about −0.4
+and settles. B1 is scored after the last round only, so how far the
+unsettled units' scores would move is not known.
+
+**Change** (the user, 2026-12-06). Between rounds the realized arm's
+targets and household totals become `α·new + (1 − α)·old`, `α` =
+`--damping` (default 0.5; 1 is the old update). The stopping rule is
+unchanged: the largest relative change from the round's variance targets to
+those at its fit, a fixed-point residual that damping does not shrink by
+itself. The round cap's default is 16. `α` is recorded in `done.json` and
+`settings.json` and is part of a unit's settings (a change reruns it).
+
+**Expected effect** (derived here, for a linear map with one mode of
+ratio `λ`; not checked on the PUMA): the damped ratio is `1 − α + αλ`. At
+`α` 0.5 a 2-cycle (`λ` = −1) goes to 0 and the settled units' −0.4 to 0.3,
+but a slow drift of 0.6 becomes 0.8, so the drift may still not settle in
+16 rounds.
+
+**Built** (2026-12-06): `--damping` in `step6_stage2.py`; the array
+sbatch's usage (30 real units, 90 SBG-M units per setting). Check
+(scratch, the toy): the realized arm runs damped through select and choose,
+the relative change falling about 0.5× per round from the second.
+
+**Runs.** The real data's selection again (every unit reruns: the commit
+and settings changed), then SBG-M's two settings, then §25 item 4's rules.

@@ -23,14 +23,14 @@
 #   A="--config experiments/embed/stage1_v2.json --run $R/embed/stage1_v2/d16_g0.5_r0.01
 #      --step1 $R/latent/step1_sigma --step3b $R/latent/step3b --inputs $R/latent/step6/inputs
 #      --puma 4701502 --all-problem $R/latent/step6/sigma_check/4701502/problem_all
-#      --out $R/latent/step6/stage2_s25 --rounds 8"
+#      --out $R/latent/step6/stage2 --c-grid 0.125 0.25 0.5 1 2 4"   # 16 rounds, damping 0.5 by default
 #   python experiments/latent/step6_stage2.py $A --phase select --list-units   # indices
-#   # 1. the real data (25 units, one per task):
-#   J=$(sbatch --parsable --array=0-24 experiments/latent/step6_stage2_array.sbatch $A --phase select)
+#   # 1. the real data (30 units, one per task):
+#   J=$(sbatch --parsable --array=0-29 experiments/latent/step6_stage2_array.sbatch $A --phase select)
 #   sbatch --dependency=afterany:$J experiments/latent/step6_stage2_array.sbatch $A --phase choose
-#   # 2. SBG-M at a setting (75 units, 2 per task), then choose with both kinds:
+#   # 2. SBG-M at a setting (90 units, 2 per task), then choose with both kinds:
 #   M="--sources sbgm --true-c <c> --true-tau <m>"
-#   J=$(sbatch --parsable --array=0-37 --cpus-per-task=2 --mem=16G \
+#   J=$(sbatch --parsable --array=0-44 --cpus-per-task=2 --mem=16G \
 #         experiments/latent/step6_stage2_array.sbatch $A $M --phase select --units-per-task 2)
 #   sbatch --dependency=afterany:$J experiments/latent/step6_stage2_array.sbatch $A $M --phase choose
 #   # 3. the final phase per kind: real (1 unit), SBG-M (20 units)

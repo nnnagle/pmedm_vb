@@ -42,8 +42,10 @@ totals clipped, B03002/B19001/B25003 composition only), the totals module
 (:func:`~pmedm_vb.latent.stage2_sigma.totals_covariance`, then
 :func:`~pmedm_vb.latent.free_shares.cut_totals` on ``Σ_b N_b = N_A``), ``U``'s
 MAP given the module's mean (warm from the previous round); then ``m̂`` and
-the household totals at the fit; until every variance target moves by less
-than ``--tol`` or after ``--rounds``. Then the realized MAP and the cut
+the household totals at the fit; the next round's targets and household
+totals the damped mix ``α·new + (1 − α)·old`` (``α`` = ``--damping``,
+§26); until every variance target moves by less than ``--tol`` from the
+round's targets to those at its fit, or after ``--rounds``. Then the realized MAP and the cut
 posterior's draws, a tract's block groups drawn jointly.
 
 **Functionals** (over the atoms): the default set's cells (``fitted``) and
@@ -92,7 +94,7 @@ TAU_MULTIPLES = (0.25, 0.5, 1.0, 2.0, 4.0)
 C_GRID = (0.125, 0.25, 0.5, 1.0, 2.0)
 # the arguments a unit's results depend on (beyond its path and the code)
 UNIT_ARGS = ("config", "run", "step1", "step3b", "inputs", "puma", "all_problem", "rounds",
-             "tol", "map_gtol", "map_max_iter", "cond_tol", "cond_max_iter", "seed")
+             "tol", "damping", "map_gtol", "map_max_iter", "cond_tol", "cond_max_iter", "seed")
 BASIS = "kern30"
 PRIOR_SD = 3.0
 FLOOR = "zero"
@@ -538,7 +540,8 @@ def run_unit(unit: tuple) -> str:
         logger.info("%s round %d: objective %.3f, change %.4f", out, rnd, fit.objective, change)
         if arm == "ceiling" or change < args.tol:
             break
-        m_full, x_hh, U_prev = m_new, x_new, fit.U
+        a = args.damping
+        m_full, x_hh, U_prev = a * m_new + (1 - a) * m_full, a * x_new + (1 - a) * x_hh, fit.U
     write_text(out / "trace.csv", pd.DataFrame(trace).to_csv(index=False))
     write_text(out / "B_groups.csv", st.reweighting.table.to_csv(index=False))
     write_text(out / "clips.csv", st.reweighting.clips.to_csv(index=False))
@@ -602,6 +605,7 @@ def run_unit(unit: tuple) -> str:
              Sx=Sx, m=m_new, realized_shares=res.shares)
     info = {"phase": phase, "source": source, "c": c, "tau_multiple": m, "tau": tau,
             "kappa": kappa, "phi": phi, "arm": arm, "N_A": N_A, "rounds": len(trace),
+            "damping": args.damping,
             "final_change": change, "map_objective": fit.objective,
             "map_converged": bool(fit.converged), "map_grad_max": fit.grad_max,
             "realized_converged": bool(res.converged), "realized_gap": res.gap,
@@ -738,12 +742,13 @@ def setup(args) -> None:
                   np.int64), V_b=V_b, Xcal=Xcal, X_B=X_B, X_T=X_T, cuts_B=cuts_B, cuts_T=cuts_T,
               grid=grid, base_records=base_records, G_dev_records=G_dev_records)
     write_text(args.out / puma / "settings.json", json.dumps({
-        "plan": "PLAN_latent_step6.md version 18, sections 24-25", "basis": basis_info,
+        "plan": "PLAN_latent_step6.md version 20, sections 24-26", "basis": basis_info,
         "tau_ref_g": tau_ref_g, "omega2": omega2, "B": B, "B_kept": int(keep.sum()), "nT": nT,
         "rows": int(rs.n_rows), "leaves": int(rs.n_x), "functionals": int(fs.fun.F),
         "functional_classes": pd.Series(fs.fun.cls).value_counts().to_dict(),
         "tau_multiples": list(args.tau_multiples), "c_grid": list(args.c_grid),
-        "rounds": args.rounds, "tol": args.tol, "seed": args.seed}, indent=1, default=str))
+        "rounds": args.rounds, "tol": args.tol, "damping": args.damping,
+        "seed": args.seed}, indent=1, default=str))
 
 
 def run_units(units: list, args) -> None:
@@ -907,8 +912,10 @@ def main() -> None:
     parser.add_argument("--replicates", type=int, default=10)
     parser.add_argument("--select-draws", type=int, default=50)
     parser.add_argument("--draws", type=int, default=200)
-    parser.add_argument("--rounds", type=int, default=5)
+    parser.add_argument("--rounds", type=int, default=16)
     parser.add_argument("--tol", type=float, default=0.01)
+    parser.add_argument("--damping", type=float, default=0.5,
+                        help="the weight on the new targets between rounds (1: none)")
     parser.add_argument("--map-gtol", type=float, default=1e-4)
     parser.add_argument("--map-max-iter", type=int, default=20000)
     parser.add_argument("--cond-tol", type=float, default=1e-10)
@@ -917,6 +924,8 @@ def main() -> None:
     parser.add_argument("--workers", type=int, default=1)
     parser.add_argument("--threads", type=int, default=1)
     args = parser.parse_args()
+    if not 0 < args.damping <= 1:
+        raise SystemExit("--damping must be in (0, 1]")
     os.environ.setdefault(OFFLINE_ENV, "1")
     (args.out / str(args.puma)).mkdir(parents=True, exist_ok=True)
     if args.phase == "choose":
