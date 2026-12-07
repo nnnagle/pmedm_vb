@@ -29,9 +29,9 @@ is visible; and projects their total per draw. The per-block-group ``k``
 matrices (sparse products over the atoms) are not benchmarked: their CPU
 time is in ``profile.json``.
 
-Timers are inclusive (``evaluate`` contains its Cholesky factors). The
-first call of ``tract_joint_moments`` is also run by the original function
-and the two compared (``joint_check``).
+Timers are inclusive (``evaluate`` contains its Cholesky factors). On the
+first draw the ``k`` matrices from ``atom_products`` are compared with the
+per-block-group sparse products they replaced (``k_check``).
 """
 
 from __future__ import annotations
@@ -116,74 +116,46 @@ def install_timers(ts, fsh, s2, drv) -> None:
     drv.setup = timed("driver setup (inputs, functionals)", drv.setup)
     drv.run_unit = timed("unit (all of run_unit)", drv.run_unit)
 
+    ts.atom_products = timed("atom_products (H, once per draw set)", ts.atom_products)
+    parts = ts.block_group_parts
+
+    def parts_timed(ev, G, GG, H, J0):
+        """``block_group_parts`` with a timer; on its first call, its ``k``
+        matrices compared with the per-block-group sparse products it
+        replaced (``k_check``)."""
+        t0 = time.perf_counter()
+        out = parts(ev, G, GG, H, J0)
+        _add("  joint: k matrices, all block groups (H @ p)", time.perf_counter() - t0)
+        if not CHECK and "_T0" in SIZES:
+            T0 = SIZES["_T0"]
+            K = out[2]
+            diff = scale = 0.0
+            for b in range(K.shape[2]):
+                old = np.asarray((T0.multiply(ev.p[:, [b]]).T @ G).todense())
+                diff = max(diff, float(np.abs(K[:, :, b] - old).max()))
+                scale = max(scale, float(np.abs(old).max()))
+            CHECK["k_max_rel_diff"] = diff / max(scale, 1e-300)
+        return out
+
+    ts.block_group_parts = parts_timed
     original = ts.tract_joint_moments
 
-    def joint_timed(engine, ev, fun, T0, GG=None):
-        """``tract_joint_moments`` as in tract_shares.py, with timers."""
-        t_all = time.perf_counter()
-        G = fun.G
-        GG = G.multiply(G).tocsc() if GG is None else GG
-        T0 = sp.csr_matrix(T0)
-        B = engine.area.B
-        t0 = time.perf_counter()
-        w0 = engine.residual_weights(ev.r)
-        _add("  joint: residual weights", time.perf_counter() - t0)
-        mean = np.zeros((B, fun.F))
-        blocks, negative = [], 0
-        t0 = time.perf_counter()
-        inverses = engine.tract_inverses(ev)
-        _add("  joint: tract inverses", time.perf_counter() - t0)
-        t_k = t_pair = 0.0
-        for ti, tract in enumerate(engine.tracts):
-            members = tract["members"]
-            n = len(members)
-            kgs, spreads = [], []
-            t0 = time.perf_counter()
-            for b in members:
-                p = ev.p[:, b]
-                Eg = np.asarray(G.T @ p).ravel()
-                E2 = np.asarray(GG.T @ p).ravel()
-                k1 = np.asarray((T0.multiply(p[:, None]).T @ G).todense())
-                kg = k1 - np.outer(ev.mu[:, b], Eg)
-                mean[b] = ev.n[b] * Eg + ev.c[b] * (kg.T @ w0[:, b])
-                kgs.append(kg)
-                spread = E2 - Eg ** 2
-                spreads.append((spread, E2))
-            t_k += time.perf_counter() - t0
-            t0 = time.perf_counter()
-            C = np.zeros((fun.F, n, n))
-            inv = inverses[ti]
-            for i, b in enumerate(members):
-                for j in range(i, n):
-                    bj = members[j]
-                    Gij = engine.fold(inv[np.ix_(tract["local"][i], tract["local"][j])])
-                    term = ev.c[b] * ev.c[bj] * np.einsum("ij,ij->j", kgs[i], Gij @ kgs[j])
-                    if i == j:
-                        spread, E2 = spreads[i]
-                        vb = ev.c[b] * spread - term
-                        constant = spread <= 1e-12 * np.maximum(E2, 1.0)
-                        negative += int(((vb < 0) & ~constant).sum())
-                        C[:, i, i] = vb
-                    else:
-                        C[:, i, j] = C[:, j, i] = -term
-            t_pair += time.perf_counter() - t0
-            blocks.append((np.asarray(members), C))
-        _add("  joint: per-block-group k matrices (sparse products)", t_k)
-        _add("  joint: per-pair products (dense)", t_pair)
-        _add("tract_joint_moments (one draw)", time.perf_counter() - t_all)
+    def joint_timed(engine, ev, fun, T0, GG=None, H=None):
+        """``tract_joint_moments`` with a timer; records the sizes."""
         if not SIZES:
+            T0c = sp.csr_matrix(T0)
             SIZES.update({
                 "J0": int(engine.pairs.J0), "F": int(fun.F), "K": int(engine.K),
-                "atoms": int(T0.shape[0]), "T0_nnz": int(T0.nnz), "G_nnz": int(G.nnz),
-                "B": int(B), "tracts": [{"rows": int(tr["rows"].size),
-                                          "n": len(tr["members"])} for tr in engine.tracts]})
-        if not CHECK:
-            m2, b2, _ = original(engine, ev, fun, T0, GG)
-            scale = max(float(np.abs(m2).max()), 1.0)
-            CHECK["mean_max_rel_diff"] = float(np.abs(mean - m2).max() / scale)
-            CHECK["blocks_max_abs_diff"] = max(float(np.abs(c1 - c2).max())
-                                               for (_, c1), (_, c2) in zip(blocks, b2, strict=True))
-        return mean, blocks, negative
+                "atoms": int(T0c.shape[0]), "T0_nnz": int(T0c.nnz), "G_nnz": int(fun.G.nnz),
+                "H_nnz": None if H is None else int(H.nnz),
+                "B": int(engine.area.B), "tracts": [{"rows": int(tr["rows"].size),
+                                                     "n": len(tr["members"])}
+                                                    for tr in engine.tracts],
+                "_T0": T0c})
+        t0 = time.perf_counter()
+        out = original(engine, ev, fun, T0, GG, H)
+        _add("tract_joint_moments (one draw)", time.perf_counter() - t0)
+        return out
 
     ts.tract_joint_moments = joint_timed
 
@@ -209,6 +181,7 @@ def profile(profile_out: Path, driver_args: list[str]) -> None:
     wall = time.perf_counter() - t0
     profile_out.mkdir(parents=True, exist_ok=True)
     rows = sorted(TIMERS.items(), key=lambda kv: -kv[1][1])
+    SIZES.pop("_T0", None)
     result = {"wall_seconds": wall, "threads": threads_info(), "sizes": SIZES,
               "joint_check": CHECK, "driver_args": args,
               "timers": {name: {"count": c, "seconds": s, "per_call": s / max(c, 1)}

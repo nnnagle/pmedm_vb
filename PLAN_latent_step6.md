@@ -30,6 +30,7 @@
 | 21 | 2026-12-06 | §26: the damped selection's results; the real data's pair set by the user to `c` 2, `τ` 2× (a tie with `c` 4 on B1), not by §25's edge rule; `--final-c`, `--final-tau` built |
 | 22 | 2026-12-06 | §26: the MAP of `U` by the Gauss-Newton-preconditioned L-BFGS alone (plain L-BFGS only if it stops short), not the lower of both every round (the user) |
 | 23 | 2026-12-06 | §27 (approved 2026-12-06, built): SBG-M's selection (recovery fails at `c` 0.25); the held-out values share survey error with the fitted tables; the posterior's spread misallocated (centres too wide, large cells' tails too heavy); diagnostics of `U`'s Laplace posterior, a variance decomposition and the ceiling arm at the true pair |
+| 24 | 2026-12-07 | §27: the draws' per-block-group `T0'diag(p_b)G` from one precomputed sparse matrix (a speed change; the values equal to rounding) |
 >
 > "Derived here" marks derivations made for this project, not taken from
 > the literature. "From memory" marks a literature claim not yet checked
@@ -1588,3 +1589,15 @@ and can be negative for a cell, so it is read pooled over cells), and
 ``z_U_mean``; the kept block groups). Check (scratch, the toy): SBG-M's
 final phase at its true pair, both arms; the three parts sum to the draws'
 variance (median ratio 1.0 at both levels, 40 draws).
+
+**Speed** (2026-12-07, version 24). A profile of one real unit (sk131604)
+put about 99% of a draw's 52 s in the block groups' ``T0'diag(p_b)G``
+(sparse-sparse products, one per block group). They now come from
+``atom_products``: the ``(J0·F) × M`` matrix whose column ``i`` is
+``T0[i,:] ⊗ G[i,:]``, built once per set of draws, times the ``M × B``
+shares in one sparse-dense product. The arithmetic is unchanged
+(``Σ_i nnz(T0_i) nnz(G_i)`` per block group); the per-product overhead is
+gone. Check (scratch): synthetic matrices of the unit's sizes and nonzeros
+per atom (10.2 and 43.4), relative difference 6e-16, 35.6 s to 4.1 s per
+draw single-threaded in this container; small random cases, 3e-16. The
+profile's ``k_check`` repeats the comparison on real data.

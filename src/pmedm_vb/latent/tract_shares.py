@@ -362,25 +362,69 @@ def dense_tract_share_engine(area: AreaInputs, H: np.ndarray, theta: np.ndarray,
 # --------------------------------------------------------------------------
 
 
+
+def atom_products(T0: sp.spmatrix, G: sp.spmatrix, chunk: int = 20000) -> sp.csc_matrix:
+    """The ``(J0·F, M)`` matrix whose column ``i`` is ``T0[i, :] ⊗ G[i, :]``,
+    so that ``(H @ p).reshape(J0, F) = T0'diag(p)G`` for every column of
+    ``p`` in one sparse-dense product. Its nonzeros are
+    ``Σ_i nnz(T0[i]) nnz(G[i])``; built in chunks of atoms, already sorted,
+    so no conversion is needed."""
+    T0, G = sp.csr_matrix(T0, dtype=float), sp.csr_matrix(G, dtype=float)
+    T0.sum_duplicates()
+    G.sum_duplicates()
+    M, J0 = T0.shape
+    F = G.shape[1]
+    a, g = np.diff(T0.indptr), np.diff(G.indptr)
+    per_atom = a.astype(np.int64) * g
+    indptr = np.concatenate([[0], np.cumsum(per_atom)])
+    nnz = int(indptr[-1])
+    idx_dtype = np.int32 if max(nnz, J0 * F) < 2 ** 31 else np.int64
+    indices = np.empty(nnz, dtype=idx_dtype)
+    data = np.empty(nnz)
+    for lo in range(0, M, chunk):
+        hi = min(lo + chunk, M)
+        t_lo, t_hi = T0.indptr[lo], T0.indptr[hi]
+        cnt = np.repeat(g[lo:hi], a[lo:hi])               # per T0 entry, its row's G entries
+        atom = np.repeat(np.arange(lo, hi), a[lo:hi])
+        te = np.repeat(np.arange(t_lo, t_hi), cnt)
+        within = np.arange(cnt.sum()) - np.repeat(np.cumsum(cnt) - cnt, cnt)
+        gpos = np.repeat(G.indptr[atom], cnt) + within
+        out = slice(indptr[lo], indptr[hi])
+        indices[out] = T0.indices[te].astype(np.int64) * F + G.indices[gpos]
+        data[out] = T0.data[te] * G.data[gpos]
+    return sp.csc_matrix((data, indices, indptr.astype(idx_dtype)), shape=(J0 * F, M))
+
+
+def block_group_parts(ev: FreeShareEvaluation, G: sp.spmatrix, GG: sp.spmatrix,
+                      H: sp.spmatrix, J0: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Every block group's ``E_p g`` and ``E_p g²`` (``F × B``) and
+    ``T0'diag(p_b)G`` (``J0 × F × B``), from :func:`atom_products`."""
+    P = np.asarray(ev.p, dtype=float)
+    Eg = np.asarray(G.T @ P)
+    E2 = np.asarray(GG.T @ P)
+    K = np.asarray(H @ P).reshape(J0, G.shape[1], P.shape[1])
+    return Eg, E2, K
+
+
 def tract_conditional_moments(engine: TractShareLikelihood, ev: FreeShareEvaluation,
                               fun: Functionals, T0: sp.spmatrix,
-                              GG: sp.spmatrix | None = None
+                              GG: sp.spmatrix | None = None, H: sp.spmatrix | None = None
                               ) -> tuple[np.ndarray, np.ndarray, int]:
     """``(B, F)`` conditional means and variances of every block group's
-    functionals given ``Y`` and the shares (module notes)."""
+    functionals given ``Y`` and the shares (module notes); ``H`` from
+    :func:`atom_products` (built if not given)."""
     G = fun.G
     GG = G.multiply(G).tocsc() if GG is None else GG
     T0 = sp.csr_matrix(T0)
+    H = atom_products(T0, G) if H is None else H
+    EgB, E2B, K = block_group_parts(ev, G, GG, H, T0.shape[1])
     B = engine.area.B
     w0 = engine.residual_weights(ev.r)
     mean, var = np.zeros((B, fun.F)), np.zeros((B, fun.F))
     negative = 0
     for b in range(B):
-        p = ev.p[:, b]
-        Eg = np.asarray(G.T @ p).ravel()
-        E2 = np.asarray(GG.T @ p).ravel()
-        k1 = np.asarray((T0.multiply(p[:, None]).T @ G).todense())   # (J0, F)
-        kg = k1 - np.outer(ev.mu[:, b], Eg)
+        Eg, E2 = EgB[:, b], E2B[:, b]
+        kg = K[:, :, b] - np.outer(ev.mu[:, b], Eg)                  # (J0, F)
         Gb = engine.fold(engine.zone_inverse(ev, b))
         mean[b] = ev.n[b] * Eg + ev.c[b] * (kg.T @ w0[:, b])
         spread = E2 - Eg ** 2
@@ -418,6 +462,7 @@ def tract_cut_posterior_samples(engine: TractShareLikelihood, theta: np.ndarray,
     totals = draw_cut_totals(totals_mean, totals_cov, n_draws, rng)
     floor = 1e-6 * engine.N_A
     GG = fun.G.multiply(fun.G).tocsc()
+    H = atom_products(T0, fun.G)
     B = engine.area.B
     out = np.empty((n_draws, B, fun.F), dtype=np.float32)
     shares = np.empty((n_draws, B))
@@ -434,10 +479,10 @@ def tract_cut_posterior_samples(engine: TractShareLikelihood, theta: np.ndarray,
         ev = engine.evaluate(theta, Us[k].reshape(B, engine.K), psi, gradient=False)
         shares[k] = ev.shares
         if joint:
-            mean, blocks, neg = tract_joint_moments(engine, ev, fun, T0, GG)
+            mean, blocks, neg = tract_joint_moments(engine, ev, fun, T0, GG, H)
             out[k] = draw_joint(mean, blocks, rng)
         else:
-            mean, var, neg = tract_conditional_moments(engine, ev, fun, T0, GG)
+            mean, var, neg = tract_conditional_moments(engine, ev, fun, T0, GG, H)
             out[k] = mean + np.sqrt(var) * rng.standard_normal(mean.shape)
         negative += neg
         if moments:
@@ -470,18 +515,21 @@ def tract_cut_posterior_samples(engine: TractShareLikelihood, theta: np.ndarray,
 
 
 def tract_joint_moments(engine: TractShareLikelihood, ev: FreeShareEvaluation, fun: Functionals,
-                        T0: sp.spmatrix, GG: sp.spmatrix | None = None
-                        ) -> tuple[np.ndarray, list, int]:
+                        T0: sp.spmatrix, GG: sp.spmatrix | None = None,
+                        H: sp.spmatrix | None = None) -> tuple[np.ndarray, list, int]:
     """Every block group's functionals given ``Y`` and the shares, jointly
     within a tract (``PLAN_latent_step6.md`` §12 item 3, derived here):
     ``Cov(f_b, f_b') = δ_bb' c_b Var_{p_b}(g) − c_b c_b' κ_b'G_bb' κ_b'``,
     ``G_bb' = E'D_b'[S⁻¹]_tt D_b'E``. Returns the ``(B, F)`` means (as
     :func:`tract_conditional_moments`), per tract its block groups and the
     ``(F, n, n)`` covariances, and the count of negative variances (as
-    :func:`tract_conditional_moments`)."""
+    :func:`tract_conditional_moments`); ``H`` from :func:`atom_products`
+    (built if not given)."""
     G = fun.G
     GG = G.multiply(G).tocsc() if GG is None else GG
     T0 = sp.csr_matrix(T0)
+    H = atom_products(T0, G) if H is None else H
+    EgB, E2B, K = block_group_parts(ev, G, GG, H, T0.shape[1])
     B = engine.area.B
     w0 = engine.residual_weights(ev.r)
     mean = np.zeros((B, fun.F))
@@ -492,11 +540,8 @@ def tract_joint_moments(engine: TractShareLikelihood, ev: FreeShareEvaluation, f
         n = len(members)
         kgs, spreads = [], []
         for b in members:
-            p = ev.p[:, b]
-            Eg = np.asarray(G.T @ p).ravel()
-            E2 = np.asarray(GG.T @ p).ravel()
-            k1 = np.asarray((T0.multiply(p[:, None]).T @ G).todense())
-            kg = k1 - np.outer(ev.mu[:, b], Eg)
+            Eg, E2 = EgB[:, b], E2B[:, b]
+            kg = K[:, :, b] - np.outer(ev.mu[:, b], Eg)
             mean[b] = ev.n[b] * Eg + ev.c[b] * (kg.T @ w0[:, b])
             kgs.append(kg)
             spread = E2 - Eg ** 2
