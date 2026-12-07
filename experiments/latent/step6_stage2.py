@@ -637,9 +637,9 @@ def run_unit(unit: tuple) -> str:
               "mean": Ssub.mean(axis=0).ravel(), "sd": Ssub.std(axis=0, ddof=1).ravel(),
               "q05": q05.ravel(), "q25": q25.ravel(), "q50": q50.ravel(), "q75": q75.ravel(),
               "q95": q95.ravel(), "published": pv.ravel(), "published_var": pvar.ravel()}
-        if decomp is not None:
+        if decomp is not None:          # rows as Sl's: kept block groups; every tract
             for key, arr in decomp[level].items():
-                fr[key] = arr[areas][:, cols].ravel()
+                fr[key] = arr[:, cols].ravel()
         if d.truth is not None:
             tv = d.truth[level][areas][:, cols]
             stt = interval_stats(Ssub, tv)
