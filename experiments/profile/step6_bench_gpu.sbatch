@@ -1,6 +1,6 @@
 #!/bin/bash
 #SBATCH --job-name=s6-bench-gpu
-#SBATCH --account=isaac-utk0496
+#SBATCH --account=isaac-utk0533
 #SBATCH --partition=campus-gpu
 #SBATCH --qos=campus-gpu
 #SBATCH --gpus=v100s:1
@@ -17,11 +17,11 @@
 #
 #   sbatch experiments/profile/step6_bench_gpu.sbatch --profile-out $P/gpu --bench $P/t1/sizes.json
 #
-# As main's HMC jobs: campus-gpu, a V100 pinned by type (the partition also
-# has T4s, much slower in float64), account isaac-utk0496, main's environment
-# (a CUDA build of torch; bench mode imports no project code). Another
-# partition (ai-tenn) needs --partition, --qos, --account and --gpus given on
-# the sbatch line.
+# campus-gpu with a V100 pinned by type, as main's HMC jobs (the partition
+# also has T4s, much slower in float64), on this project's account
+# isaac-utk0533 (which also has ai-tenn; isaac-utk0496 does not), and main's
+# environment (a CUDA build of torch; bench mode imports no project code).
+# ai-tenn needs --partition, --qos and --gpus given on the sbatch line.
 
 set -eo pipefail
 REPO=${PMEDM_VB_REPO:-/lustre/isaac24/proj/UTK0533/pmedm_vb_embed}
