@@ -607,7 +607,8 @@ def run_unit(unit: tuple) -> str:
     fs = s["fs"]
     final = phase == "final"
     sample = tract_cut_posterior_samples(engine, theta0, fit, mean, cov, fs.fun, s["T0"],
-                                         draws, rng, joint=True, moments=final)
+                                         draws, rng, joint=True, moments=final,
+                                         threads=args.threads)
     decomp = None
     if final:                       # §27 item 2: U alone, the totals at the module's mean
         rng_u = np.random.default_rng([args.seed, TAG, 0 if k is None else k + 1,
@@ -615,7 +616,7 @@ def run_unit(unit: tuple) -> str:
                                        1 if arm == "ceiling" else 0, 27])
         fixed = tract_cut_posterior_samples(engine, theta0, fit, mean, np.zeros_like(cov),
                                             fs.fun, s["T0"], draws, rng_u, joint=True,
-                                            moments=True)
+                                            moments=True, threads=args.threads)
         decomp = variance_parts(sample.moments, fixed.moments, s["bg_tract"][np.flatnonzero(keep)],
                                 s["nT"])
     S_bg = sample.samples.astype(float)                             # (draws, B_kept, F)

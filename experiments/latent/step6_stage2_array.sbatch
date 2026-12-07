@@ -39,6 +39,9 @@
 #   sbatch --array=0-19 experiments/latent/step6_stage2_array.sbatch $A $M --phase final
 #   # §27: SBG-M's final phase at its true pair (20 units per setting)
 #   sbatch --array=0-19 --time=08:00:00 experiments/latent/step6_stage2_array.sbatch $A $M --phase final --final-at-truth
+#   # with 8 threads per unit for the draws (any phase):
+#   PMEDM_VB_THREADS=8 sbatch --array=0-19 --cpus-per-task=8 --mem=16G --time=08:00:00 \
+#         experiments/latent/step6_stage2_array.sbatch $A $M --phase final --final-at-truth
 #
 # --array=0-49%N caps the tasks running at once. A failed or timed-out task is
 # rerun by its index alone (--array=I, the same --units-per-task). A unit is skipped only if its
@@ -74,11 +77,18 @@ case "$($PY -c 'import pmedm_vb; print(pmedm_vb.__file__)')" in
     *) echo "ERROR: pmedm_vb is not imported from $REPO/src" >&2; exit 1 ;;
 esac
 
+# PMEDM_VB_THREADS (default 1) threads per unit for the draws' sparse
+# products; the units side by side are --cpus-per-task / PMEDM_VB_THREADS.
+THREADS=${PMEDM_VB_THREADS:-1}
+WORKERS=$(( SLURM_CPUS_PER_TASK / THREADS ))
+[ "$WORKERS" -ge 1 ] || { echo "ERROR: PMEDM_VB_THREADS exceeds --cpus-per-task" >&2; exit 1; }
+
 cd "$REPO"
+echo "threads per unit $THREADS, units side by side $WORKERS"
 echo "node $(hostname), task ${SLURM_ARRAY_TASK_ID:-none}, ${SLURM_CPUS_PER_TASK} cores, commit $(git rev-parse --short HEAD), $(date)"
 if [ -n "${SLURM_ARRAY_TASK_ID:-}" ]; then
     $PY -u experiments/latent/step6_stage2.py "$@" --unit "$SLURM_ARRAY_TASK_ID" \
-        --workers "$SLURM_CPUS_PER_TASK"
+        --workers "$WORKERS" --threads "$THREADS"
 else
     $PY -u experiments/latent/step6_stage2.py "$@"
 fi

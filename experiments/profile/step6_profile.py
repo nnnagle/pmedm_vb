@@ -147,7 +147,8 @@ def install_timers(ts, fsh, s2, drv) -> None:
             SIZES.update({
                 "J0": int(engine.pairs.J0), "F": int(fun.F), "K": int(engine.K),
                 "atoms": int(T0c.shape[0]), "T0_nnz": int(T0c.nnz), "G_nnz": int(fun.G.nnz),
-                "H_nnz": None if H is None else int(H.nnz),
+                "H_nnz": None if H is None else int(sum(h.nnz for h in H)
+                                                       if isinstance(H, list) else H.nnz),
                 "B": int(engine.area.B), "tracts": [{"rows": int(tr["rows"].size),
                                                      "n": len(tr["members"])}
                                                     for tr in engine.tracts],

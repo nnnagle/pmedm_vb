@@ -1600,4 +1600,7 @@ shares in one sparse-dense product. The arithmetic is unchanged
 gone. Check (scratch): synthetic matrices of the unit's sizes and nonzeros
 per atom (10.2 and 43.4), relative difference 6e-16, 35.6 s to 4.1 s per
 draw single-threaded in this container; small random cases, 3e-16. The
-profile's ``k_check`` repeats the comparison on real data.
+profile's ``k_check`` repeats the comparison on real data. With ``--threads`` (the array's ``PMEDM_VB_THREADS``) the product runs on
+that many threads over blocks of ``H``'s rows (scipy releases the GIL;
+4 threads, 4.1 s to 1.4 s in the same check); the values are the same to
+rounding, so ``--threads`` is not a unit setting.

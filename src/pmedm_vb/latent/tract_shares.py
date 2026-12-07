@@ -62,6 +62,8 @@ unchanged.
 from __future__ import annotations
 
 import time
+from concurrent.futures import ThreadPoolExecutor
+from itertools import pairwise
 
 import numpy as np
 import scipy.sparse as sp
@@ -395,20 +397,35 @@ def atom_products(T0: sp.spmatrix, G: sp.spmatrix, chunk: int = 20000) -> sp.csc
     return sp.csc_matrix((data, indices, indptr.astype(idx_dtype)), shape=(J0 * F, M))
 
 
+def split_rows(H: sp.spmatrix, parts: int) -> list:
+    """``H`` (from :func:`atom_products`) as ``parts`` CSR blocks of rows,
+    for :func:`block_group_parts` on that many threads."""
+    H = sp.csr_matrix(H)
+    cuts = np.linspace(0, H.shape[0], parts + 1).astype(int)
+    return [H[lo:hi] for lo, hi in pairwise(cuts)]
+
+
 def block_group_parts(ev: FreeShareEvaluation, G: sp.spmatrix, GG: sp.spmatrix,
-                      H: sp.spmatrix, J0: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+                      H: sp.spmatrix | list, J0: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Every block group's ``E_p g`` and ``E_p g²`` (``F × B``) and
-    ``T0'diag(p_b)G`` (``J0 × F × B``), from :func:`atom_products`."""
+    ``T0'diag(p_b)G`` (``J0 × F × B``), from :func:`atom_products`; ``H`` a
+    list (:func:`split_rows`) runs its blocks on as many threads (scipy's
+    sparse product releases the GIL)."""
     P = np.asarray(ev.p, dtype=float)
     Eg = np.asarray(G.T @ P)
     E2 = np.asarray(GG.T @ P)
-    K = np.asarray(H @ P).reshape(J0, G.shape[1], P.shape[1])
+    if isinstance(H, list) and len(H) > 1:
+        with ThreadPoolExecutor(len(H)) as pool:
+            HP = np.vstack(list(pool.map(lambda A: A @ P, H)))
+    else:
+        HP = (H[0] if isinstance(H, list) else H) @ P
+    K = np.asarray(HP).reshape(J0, G.shape[1], P.shape[1])
     return Eg, E2, K
 
 
 def tract_conditional_moments(engine: TractShareLikelihood, ev: FreeShareEvaluation,
                               fun: Functionals, T0: sp.spmatrix,
-                              GG: sp.spmatrix | None = None, H: sp.spmatrix | None = None
+                              GG: sp.spmatrix | None = None, H: sp.spmatrix | list | None = None
                               ) -> tuple[np.ndarray, np.ndarray, int]:
     """``(B, F)`` conditional means and variances of every block group's
     functionals given ``Y`` and the shares (module notes); ``H`` from
@@ -439,7 +456,7 @@ def tract_cut_posterior_samples(engine: TractShareLikelihood, theta: np.ndarray,
                                 fit: FreeShareFit, totals_mean: np.ndarray,
                                 totals_cov: np.ndarray, fun: Functionals, T0: sp.spmatrix,
                                 n_draws: int, rng: np.random.Generator, *,
-                                joint: bool = False, moments: bool = False
+                                joint: bool = False, moments: bool = False, threads: int = 1
                                 ) -> FreeSharePosterior:
     """The cut posterior's draws, as
     :func:`~pmedm_vb.latent.free_shares.cut_posterior_samples`, with
@@ -453,7 +470,10 @@ def tract_cut_posterior_samples(engine: TractShareLikelihood, theta: np.ndarray,
     tract's value the sum of its block groups', its conditional variance the
     sum of the block's entries, ``tract_members`` the block groups of each
     row); and ``U_sd``, the Laplace sd of ``U`` (``B × K``). The draws are
-    unchanged."""
+    unchanged.
+
+    ``threads``: the block groups' ``T0'diag(p_b)G`` on that many threads
+    (:func:`split_rows`); the values are the same to rounding."""
     start = time.perf_counter()
     ev0 = engine.evaluate(theta, fit.U, fit.psi, gradient=False)
     R = cholesky(cut_information(engine, ev0, fit.tau), lower=False)
@@ -463,6 +483,8 @@ def tract_cut_posterior_samples(engine: TractShareLikelihood, theta: np.ndarray,
     floor = 1e-6 * engine.N_A
     GG = fun.G.multiply(fun.G).tocsc()
     H = atom_products(T0, fun.G)
+    if threads > 1:
+        H = split_rows(H, threads)
     B = engine.area.B
     out = np.empty((n_draws, B, fun.F), dtype=np.float32)
     shares = np.empty((n_draws, B))
@@ -516,7 +538,7 @@ def tract_cut_posterior_samples(engine: TractShareLikelihood, theta: np.ndarray,
 
 def tract_joint_moments(engine: TractShareLikelihood, ev: FreeShareEvaluation, fun: Functionals,
                         T0: sp.spmatrix, GG: sp.spmatrix | None = None,
-                        H: sp.spmatrix | None = None) -> tuple[np.ndarray, list, int]:
+                        H: sp.spmatrix | list | None = None) -> tuple[np.ndarray, list, int]:
     """Every block group's functionals given ``Y`` and the shares, jointly
     within a tract (``PLAN_latent_step6.md`` §12 item 3, derived here):
     ``Cov(f_b, f_b') = δ_bb' c_b Var_{p_b}(g) − c_b c_b' κ_b'G_bb' κ_b'``,
