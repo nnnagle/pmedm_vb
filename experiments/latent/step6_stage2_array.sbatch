@@ -42,6 +42,10 @@
 #   # with 8 threads per unit for the draws (any phase):
 #   PMEDM_VB_THREADS=8 sbatch --array=0-19 --cpus-per-task=8 --mem=16G --time=08:00:00 \
 #         experiments/latent/step6_stage2_array.sbatch $A $M --phase final --final-at-truth
+#   # §28 item 1: the oracle arms (after step6_oracle_sigma.sbatch at the setting)
+#   PMEDM_VB_THREADS=8 sbatch --array=0-19 --cpus-per-task=8 --mem=16G --time=08:00:00 \
+#         --constraint=intel experiments/latent/step6_stage2_array.sbatch $A $M --phase final \
+#         --final-at-truth --arms oracle oracle-block --oracle $R/latent/step6/oracle
 #
 # --array=0-49%N caps the tasks running at once. A failed or timed-out task is
 # rerun by its index alone (--array=I, the same --units-per-task). A unit is skipped only if its

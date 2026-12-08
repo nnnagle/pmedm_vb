@@ -15,8 +15,12 @@ or ``sbgm-c<c>-t<m>-<k>`` (SBG-M, §25 item 2: the truth drawn from the model
 at ``c`` and ``τ = m τ_ref``,
 :func:`~pmedm_vb.latent.heldout_split.draw_truth_model`, the same survey;
 ``--sources sbgm --true-c --true-tau``); ``arm`` is
-``realized`` (option 1's alternation) or ``ceiling`` (SBG only: ``Σ`` at the
-truth, no alternation; §24 item 7). A unit is skipped only if its
+``realized`` (option 1's alternation), ``ceiling`` (SBG only: ``Σ`` at the
+truth, no alternation; §24 item 7), or ``oracle`` / ``oracle-block`` (SBG-M,
+§28 item 1: as ``ceiling`` with the leaves' covariance from
+``step6_oracle_sigma.py``'s redraws, ``--oracle``, across tables or within
+them; :func:`~pmedm_vb.latent.oracle_sigma.oracle_blocks`); the final
+phase's arms are ``--arms``. A unit is skipped only if its
 ``done.json`` records the same provenance as this run: the last commit that
 touched ``src/`` or ``experiments/latent/``, no uncommitted changes there, and
 the same inputs and settings (:func:`provenance`); otherwise it is rerun.
@@ -105,7 +109,10 @@ TAU_MULTIPLES = (0.25, 0.5, 1.0, 2.0, 4.0)
 C_GRID = (0.125, 0.25, 0.5, 1.0, 2.0)
 # the arguments a unit's results depend on (beyond its path and the code)
 UNIT_ARGS = ("config", "run", "step1", "step3b", "inputs", "puma", "all_problem", "rounds",
-             "tol", "damping", "map_optimizers", "map_gtol", "map_max_iter", "cond_tol", "cond_max_iter", "seed")
+             "tol", "damping", "map_optimizers", "map_gtol", "map_max_iter", "cond_tol", "cond_max_iter", "seed",
+             "oracle")
+ARMS = ("realized", "ceiling", "oracle", "oracle-block")
+ORACLE_ARMS = ("oracle", "oracle-block")
 BASIS = "kern30"
 PRIOR_SD = 3.0
 FLOOR = "zero"
@@ -310,29 +317,45 @@ def real_data() -> SourceData:
                       gq_var_tract=gq_var, pub=pub)
 
 
+def sbg_truth(k: int, c_true: float | None = None, m_true: float | None = None
+              ) -> tuple:
+    """``(truth, U_true, rng)``: replicate ``k``'s truth (SBG, or SBG-M at
+    ``c_true``, ``m_true``) and the generator after it, which draws the
+    survey."""
+    from pmedm_vb.latent.block_groups import draw_truth_allocation
+
+    s, args = _S, _S["args"]
+    if c_true is None:
+        rng = np.random.default_rng([args.seed, TAG, k])
+        return draw_truth_allocation(s["W"], s["N_int"], rng), None, rng
+    from pmedm_vb.latent.heldout_split import draw_truth_model
+
+    rng = np.random.default_rng([args.seed, TAG_M, k, round(c_true * 1000), round(m_true * 1000)])
+    truth, U_true = draw_truth_model(s["base_records"], s["G_dev_records"],
+                                     m_true * s["tau_ref_g"], c_true * s["n_A"], s["N_int"], rng)
+    return truth, U_true, rng
+
+
+def default_rows(M_T: np.ndarray, M_B: np.ndarray) -> np.ndarray:
+    """The default tables' stacked rows from the survey's (or the truth's)
+    tract and block-group matrices over every simulated table."""
+    cut_B, cut_T = _S["cuts_B"], _S["cuts_T"]
+    return stacked_rows(M_T[:, cut_T[0]:cut_T[1]], M_B[:, cut_B[0]:cut_B[1]])
+
+
 def sbg_data(k: int, c_true: float | None = None, m_true: float | None = None
              ) -> SourceData:
     from pmedm_vb.assemble.allcells import table_leaves
     from pmedm_vb.latent.area import HOUSEHOLD_TABLE
-    from pmedm_vb.latent.block_groups import draw_survey_capi, draw_truth_allocation
+    from pmedm_vb.latent.block_groups import draw_survey_capi
 
-    s, args = _S, _S["args"]
+    s = _S
     pdef, ho = s["pdef"], s["heldout"]
     nT, B, bg_tract = s["nT"], s["B"], s["bg_tract"]
-    extra, U_true = {}, None
-    if c_true is None:
-        rng = np.random.default_rng([args.seed, TAG, k])
-        truth = draw_truth_allocation(s["W"], s["N_int"], rng)
-    else:
-        from pmedm_vb.latent.heldout_split import draw_truth_model
-
-        rng = np.random.default_rng([args.seed, TAG_M, k, round(c_true * 1000),
-                                     round(m_true * 1000)])
-        truth, U_true = draw_truth_model(s["base_records"], s["G_dev_records"],
-                                         m_true * s["tau_ref_g"], c_true * s["n_A"],
-                                         s["N_int"], rng)
-        extra = {"true_c": c_true, "true_tau_multiple": m_true,
-                 "true_U_rms": float(np.sqrt(np.mean(U_true ** 2)))}
+    truth, U_true, rng = sbg_truth(k, c_true, m_true)
+    extra = {} if U_true is None else {
+        "true_c": c_true, "true_tau_multiple": m_true,
+        "true_U_rms": float(np.sqrt(np.mean(U_true ** 2)))}
     sv = draw_survey_capi(truth, s["V_b"], s["X_B"], s["X_T"], s["Xcal"], bg_tract, nT, rng)
     cut_B, cut_T = s["cuts_B"], s["cuts_T"]
 
@@ -371,6 +394,26 @@ def sbg_data(k: int, c_true: float | None = None, m_true: float | None = None
                       true_households=true_households,
                       info={**{k_: sv.info[k_] for k_ in sv.info
                                if np.isscalar(sv.info[k_])}, **extra}, U_true=U_true)
+
+
+def oracle_path(args, source: str) -> Path:
+    """``step6_oracle_sigma.py``'s file for an SBG-M source."""
+    return args.oracle / str(args.puma) / f"{source}.npz"
+
+
+def load_oracle(args, source: str, true_rows: np.ndarray) -> list:
+    """Per tract ``(leaf rows, C)`` from ``step6_oracle_sigma.py`` (§28 item
+    1), checked against this unit's truth."""
+    if args.oracle is None:
+        raise SystemExit("the oracle arms need --oracle")
+    path = oracle_path(args, source)
+    with np.load(path) as z:
+        n = int(z["n_tracts"])
+        out = [(z[f"rows_{t}"], z[f"cov_{t}"]) for t in range(n)]
+        rows = np.concatenate([r for r, _ in out])
+        if not np.array_equal(z["true_leaf"], np.asarray(true_rows, float)[rows]):
+            raise SystemExit(f"{path}: drawn for another truth (seed or inputs differ)")
+    return out
 
 
 # --------------------------------------------------------------------------
@@ -521,6 +564,7 @@ def run_unit(unit: tuple) -> str:
 
     phase, source, c, m, arm, draws = unit
     s, args = _S, _S["args"]
+    fixed_arm = arm != "realized"                     # Σ at the truth, one round
     out = unit_dir(args, unit)
     if unit_done(out, s["provenance"], draws):
         return f"{out}: done"
@@ -547,7 +591,8 @@ def run_unit(unit: tuple) -> str:
                          where=tract_gq[s["bg_tract"]] > 0)
     f_bg = model.function(HOUSEHOLDS, "block group", "totals")
     theta0 = np.zeros(s["G"].shape[1])
-    if arm == "ceiling":
+    oracle = load_oracle(args, source, d.true_rows) if arm in ORACLE_ARMS else None
+    if fixed_arm:
         m_full, x_hh = d.true_rows, d.true_households
         rounds = 1
     else:
@@ -557,6 +602,10 @@ def run_unit(unit: tuple) -> str:
     for rnd in range(rounds):
         m_last, x_last = m_full, x_hh                 # this round's targets (§27)
         st = sigma_blocks(rs, model, m_full, s["tract_rows_full"], omega2=omega2)
+        if oracle is not None:                        # §28 item 1
+            from pmedm_vb.latent.oracle_sigma import oracle_blocks
+
+            st = oracle_blocks(st, rs, oracle, omega2, cross_table=arm == "oracle")
         blocks = st.for_area(kept_full_rows)
         Sx, hm, v_bg, _ = totals_covariance(model, x_hh, gq_share, d.gq_var_tract,
                                                s["bg_tract"], keep, omega2=omega2)
@@ -588,7 +637,7 @@ def run_unit(unit: tuple) -> str:
                          for key in ("objective", "iterations", "seconds", "converged")},
                       **diag})
         logger.info("%s round %d: objective %.3f, change %.4f", out, rnd, fit.objective, change)
-        if arm == "ceiling" or change < args.tol:
+        if fixed_arm or change < args.tol:
             break
         a = args.damping
         m_full, x_hh, U_prev = a * m_new + (1 - a) * m_full, a * x_new + (1 - a) * x_hh, fit.U
@@ -602,8 +651,7 @@ def run_unit(unit: tuple) -> str:
     res = solve_conditional_fixed_shares_tracts(engine, s["T0"], p, shares, N_A, N_A / phi,
                                                 tol=args.cond_tol, max_iter=args.cond_max_iter)
     rng = np.random.default_rng([args.seed, TAG, 0 if k is None else k + 1,
-                                 round(c * 1000), round(m * 1000),
-                                 1 if arm == "ceiling" else 0])
+                                 round(c * 1000), round(m * 1000), ARMS.index(arm)])
     fs = s["fs"]
     final = phase == "final"
     sample = tract_cut_posterior_samples(engine, theta0, fit, mean, cov, fs.fun, s["T0"],
@@ -612,8 +660,7 @@ def run_unit(unit: tuple) -> str:
     decomp = None
     if final:                       # §27 item 2: U alone, the totals at the module's mean
         rng_u = np.random.default_rng([args.seed, TAG, 0 if k is None else k + 1,
-                                       round(c * 1000), round(m * 1000),
-                                       1 if arm == "ceiling" else 0, 27])
+                                       round(c * 1000), round(m * 1000), ARMS.index(arm), 27])
         fixed = tract_cut_posterior_samples(engine, theta0, fit, mean, np.zeros_like(cov),
                                             fs.fun, s["T0"], draws, rng_u, joint=True,
                                             moments=True, threads=args.threads)
@@ -964,12 +1011,15 @@ def phase_units(args) -> list:
             if kind not in choice:
                 raise SystemExit(f"choice.json has no choice for {kind}: run --phase choose")
             c, m = choice[kind]["c"], choice[kind]["tau_multiple"]
-        for arm in ("realized", "ceiling"):
+        for arm in args.arms:
+            if arm in ORACLE_ARMS and c_true is None:
+                raise SystemExit(f"{src}: the oracle arms are for SBG-M")
             units.append(("final", src, c, m, arm, args.draws))
     return units
 
 
-def main() -> None:
+def build_parser() -> argparse.ArgumentParser:
+    """The driver's arguments (also ``step6_oracle_sigma.py``'s)."""
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--config", required=True, type=Path)
     parser.add_argument("--run", required=True, type=Path, help="stage 1 run directory")
@@ -1001,6 +1051,11 @@ def main() -> None:
                         help="SBG-M's final phase at each kind's true pair, not choice.json's")
     parser.add_argument("--true-tau", type=float, default=None,
                         help="SBG-M's tau, as a multiple of tau_ref")
+    parser.add_argument("--arms", nargs="+", choices=ARMS, default=["realized", "ceiling"],
+                        help="the final phase's simulated arms (oracle, oracle-block: §28 "
+                             "item 1, with --oracle and --final-at-truth)")
+    parser.add_argument("--oracle", type=Path, default=None,
+                        help="step6_oracle_sigma.py's --oracle (the oracle arms' covariances)")
     parser.add_argument("--tau-multiples", type=float, nargs="+", default=list(TAU_MULTIPLES))
     parser.add_argument("--c-grid", type=float, nargs="+", default=list(C_GRID))
     parser.add_argument("--select-replicates", type=int, default=3)
@@ -1021,7 +1076,11 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--workers", type=int, default=1)
     parser.add_argument("--threads", type=int, default=1)
-    args = parser.parse_args()
+    return parser
+
+
+def main() -> None:
+    args = build_parser().parse_args()
     if not 0 < args.damping <= 1:
         raise SystemExit("--damping must be in (0, 1]")
     if (args.final_c is None) != (args.final_tau is None):
@@ -1030,6 +1089,8 @@ def main() -> None:
         raise SystemExit("--final-c and --final-tau are for --phase final")
     if args.final_at_truth and args.phase != "final":
         raise SystemExit("--final-at-truth is for --phase final")
+    if set(args.arms) & set(ORACLE_ARMS) and not (args.final_at_truth and args.oracle):
+        raise SystemExit("the oracle arms need --final-at-truth and --oracle")
     os.environ.setdefault(OFFLINE_ENV, "1")
     (args.out / str(args.puma)).mkdir(parents=True, exist_ok=True)
     if args.phase == "choose":

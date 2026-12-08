@@ -33,6 +33,7 @@
 | 24 | 2026-12-07 | §27: the draws' per-block-group `T0'diag(p_b)G` from one precomputed sparse matrix (a speed change; the values equal to rounding) |
 | 25 | 2026-12-08 | §27: the 40 units' results; item 2's grouping by the true count selects on the outcome, the diagnostics redone by the posterior mean and by the expected count under the truth; the survey's errors and their correlation across tables; the realized MAP on AMD nodes |
 | 26 | 2026-12-08 | §28 drafted: the goal set as a posterior that matches SBG-M's data-generating process; an oracle-`Σ` test of the survey errors' correlation across tables first |
+| 27 | 2026-12-08 | §28 approved (the user: "thresholds are good. build"); step A built (§28 item 8): the redraws, the oracle arms, the report against §0 |
 >
 > "Derived here" marks derivations made for this project, not taken from
 > the literature. "From memory" marks a literature claim not yet checked
@@ -1711,7 +1712,7 @@ most 10⁻¹⁰, absolute) does not fire, the answer is unaffected. Units run
 with ``--constraint=intel``; a stopping rule is to be set after recording
 the iterations' objective and decrement on both kinds of node.
 
-## 28. A posterior that matches the data-generating process (version 26, draft)
+## 28. A posterior that matches the data-generating process (version 26; approved 2026-12-08, step A built in version 27)
 
 ### 0. The goal and the standard
 
@@ -1818,3 +1819,41 @@ stale under the provenance rule; none needs rerunning.
 2. Step A: the oracle, its two arms, 40 units, and the reading.
 3. The order: B after A; `U` and the allocation's shape after B, as the
    standard requires.
+
+
+### 8. Step A as built (version 27)
+
+* **The oracle** (``latent/oracle_sigma.py``). Per tract, the errors on its
+  leaf rows over the redraws; their **second moment about the truth**
+  (not centred: the likelihood's mean is the truth, so a survey bias belongs
+  in the oracle; its share is recorded), shrunk toward its diagonal by
+  standardizing each row by its root mean square and shrinking the
+  correlation toward the identity with the Ledoit–Wolf intensity, then
+  rescaling. The intensity's formula was checked against scikit-learn
+  1.9.1's ``ledoit_wolf_shrinkage`` source (which cites Ledoit and Wolf
+  2004, *J. Multivariate Anal.* 88, 365–411) and against a direct
+  computation of its definition on random data (equal to rounding). A row
+  whose errors are all 0 (a true zero: the survey publishes 0) keeps
+  variance 0, so its `Σ` entry is `ω²` alone: the oracle says the cell is
+  known.
+* **Into `Σ`:** in each tract's block of ``sigma_blocks`` at the truth, the
+  leaf entries replaced by the oracle plus `ω²I` (``oracle-block``: the
+  entries between tables set to 0 first), then the composition tables'
+  ``KAPPA`` inflation along their totals on their own block, as
+  ``sigma_blocks`` does; non-leaf rows unchanged. Checked in scratch on a
+  small stand-in.
+* **Redraws** (``step6_oracle_sigma.py``, ``.sbatch``): the truth drawn as
+  the driver draws it (a shared helper, the same generator), 400 surveys
+  with seeds `(seed, 625, k, c, τ, 628, i)` on `--workers` processes; per
+  replicate an ``.npz`` (the per-tract oracle, the true values on its rows,
+  which the driver checks against the unit's truth) and a ``.json`` (time,
+  the intensities, the bias's share, the redraws' variance over the unit's
+  variance model at the truth by true count: a direct check of item 5's
+  model diagonal).
+* **Units:** the driver's ``--arms`` (final phase; default ``realized
+  ceiling``) and ``--oracle``; the oracle arms at the truth, one round, the
+  totals module as the ceiling's; their draws' seeds differ from the other
+  arms' by the arm's index.
+* **Report** (``step6_s28_report.py``): §0's bins by expected count, items
+  1–3 marked per bin from 3, a verdict per setting and arm (cells; totals
+  beside), and §1's two facts when both oracle arms are given.
