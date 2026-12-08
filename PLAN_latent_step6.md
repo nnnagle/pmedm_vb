@@ -35,6 +35,7 @@
 | 26 | 2026-12-08 | §28 drafted: the goal set as a posterior that matches SBG-M's data-generating process; an oracle-`Σ` test of the survey errors' correlation across tables first |
 | 27 | 2026-12-08 | §28 approved (the user: "thresholds are good. build"); step A built (§28 item 8): the redraws, the oracle arms, the report against §0 |
 | 28 | 2026-12-08 | §28 step A's result (the oracle fails §0 and is not a faithful `Σ`; the posterior's spread misscaled with count in every arm); §29 drafted: the model's components tested one at a time against SBG-M's truth |
+| 29 | 2026-12-08 | §29 revised and approved (the user): DGP-A over every atom; surveys with an exact `Σ` (S0 Gaussian, S1 a Bernoulli sample), tested themselves (C4), the CAPI survey last; built stage by stage |
 >
 > "Derived here" marks derivations made for this project, not taken from
 > the literature. "From memory" marks a literature claim not yet checked
@@ -1901,7 +1902,7 @@ stale under the provenance rule; none needs rerunning.
     3–10, 1.87 at 100–300): the spread is misscaled with count whatever
     the survey's `Σ`.
 
-## 29. The model's components against the truth, one at a time (version 28, draft)
+## 29. The model's components against the truth, one at a time (version 29; approved 2026-12-08)
 
 ### 0. Why, and the rule
 
@@ -1921,55 +1922,88 @@ ladder resumes there. Two kinds of test:
   (simulation-based calibration). A pass separates the code from the
   model's misspecification.
 
-### 1. The components and their tests
+### 1. The data-generating process and the surveys (the user, 2026-12-08)
 
-SBG-M, both settings (c 2 and 0.25, τ 2×), the replicates' truths from the
-driver's seeds; "pass" pooled over replicates unless said.
+The true `Σ` of SBG-M's CAPI survey is not known (§28), so every test
+through it is confounded. The components are therefore tested on surveys
+whose `Σ` is known exactly, the CAPI survey last; and the DGP's support is
+the model's.
+
+* **DGP-A (all atoms).** As SBG-M (§25 item 2: `U_b ~ N(0, τ²I)`, the
+  Dirichlet-multinomial with `α_b = κ (N_b/N_A) p_b`, the same seeds), but
+  over **every atom**: `p_b ∝ exp(log b + Hθ + G U_b)` with the model's log
+  base (`log q + d log γ`, ``log_base``), computed by the DGP's own code,
+  not the engine's (so that C2 compares two computations). The truth's
+  tables are `T0'` counts through the columns' map (checked by C1 on the
+  PUMA's records), its functionals `G'` counts. Group quarters as now.
+* **S0 (Gaussian, `Σ` by construction).** The leaves: true + `N(0, Σ_L)`,
+  `Σ_L` the model's leaf covariance at the truth (``sigma_blocks`` at the
+  true rows, composition inflation off); the rows that are not leaves the
+  sums of the noisy leaves; the household totals the sum of the household
+  table's noisy leaves, the totals module given that sum's exact covariance
+  in place of its variance functions; group quarters exact. The model given
+  `Σ_L` (composition totals inflated as always: their information goes
+  through the totals module).
+* **S1 (Bernoulli sample, `Σ` exact by design).** Every unit of the
+  realized population (households and group-quarters persons) sampled
+  independently with `π` = the CAPI design's effective interview rate,
+  `1/8 × (0.55 + 0.45 × 0.63/3) = 0.0806`; Horvitz–Thompson estimates of
+  every row and of the household totals; no raking, no nonresponse
+  adjustment. Given the truth, per block group
+  `Cov = (1 − π)/π · Σ_units t_i t_i'` (`t_i` a unit's row contributions;
+  tract rows the sums; the standard variance of a Horvitz–Thompson total
+  under Bernoulli sampling); the model given it on the leaves and the
+  totals module the households' exact covariance. Errors discrete and
+  skewed for small cells, cross-table correlation included.
+* **CAPI** (today's survey) last: only `Σ`'s estimation is then new (§28
+  step B).
+
+### 2. The components and their tests
+
+DGP-A unless said; both settings (c 2 and 0.25, τ 2×); the replicates'
+seeds as the driver's; "pass" pooled over replicates unless said.
 
 | | component | kind | test | pass |
 |---|---|---|---|---|
-| C1 | tables from counts (`T0`, the columns' map, `E`, `D_b`) | M, exact | the model's operator on the true counts against ``truth.tables`` on the default rows | max abs difference ≤ 1e-6 |
-| C2 | mean structure: `p_b(U)` and `n_b E_p[g]` | M, exact | at `U_true`, the engine's `p_b` over atoms against the DGP's over the PUMA's records (summed to atoms), and the functionals' means both ways | max abs difference ≤ 1e-10 (p), relative ≤ 1e-8 (means) |
-| C3 | counts given `U` and `N_b` (Dirichlet-multinomial ↔ Gaussian `c_b Var_p(g)`) | M, simulation | 1000 DGP draws per block group at `U_true`, 3 replicates per setting: each functional's mean and variance against the model's `n_b E_p[g]` and `c_b Var_p(g)` at the true shares | per expected-count bin, variance ratio 0.95–1.05 and mean difference within 3 Monte Carlo se; shape below 3 reported |
-| C4 | survey given counts (`Σ`) | M, simulation | §28 item 8 (done): diagonal 0.59–1.16 of the model's by size; cross-table correlation | recorded, not ruled on here: the `Σ` to carry is decided after C5–C9 |
-| C5 | totals module (`N_b`) | M | the module's mean and covariance of the block groups' units against the true `N_b`, every replicate | z sd 0.9–1.1, 90% coverage 0.85–0.95 |
-| C6 | conditional allocation given `Y`, `U`, shares | I | `U_true`, true shares, the ceiling's `Σ`; counts' functionals drawn from the model's Gaussian prior, `Y = T0'x + N(0, Σ)`; the exact conditional moments (``tract_joint_moments``, no sampling) give each functional's z | §0 items 1–3 in **every** bin (exact Gaussian conditioning: below 3 too) |
-| C7 | conditional allocation on the DGP | M | as C6 with the true counts and the unit's own survey | §0 items 1–3 |
-| C8 | `U`'s MAP and Laplace | I | `Y` simulated from the model's collapsed likelihood at `U_true` and the true shares; MAP and Laplace; `z_U` | z sd 0.9–1.1, share \|z\| > 1.96 0.04–0.06, \|mean\| ≤ 0.05 |
-| C9 | `U` on the DGP | M | the same fit to the unit's own survey (true shares) | as C8 |
-| C10 | the assembly (draws of `U` and the totals, then the allocation) | I, then M | the full posterior on model-simulated data, then on the DGP (the units already run) | §0 |
+| C1 | tables from counts (`T0`, the columns' map, `E`, `D_b`) | M, exact | the model's operator on the current SBG-M truth (the PUMA's records) against ``truth.tables`` (the problem's own `X`) on the default rows | max abs difference ≤ 1e-6 |
+| C2 | mean structure `p_b(U)`, `n_b E_p[g]` | M, exact | at `U_true`, the engine's `p_b` against DGP-A's; and, recorded only, against today's SBG-M (records only: the support difference, §3) | max abs difference ≤ 1e-10 (p), relative ≤ 1e-8 (means) |
+| C3 | counts given `U` and `N_b` | M, closed form + simulation | the Dirichlet-multinomial's mean and covariance in closed form against the model's `n_b E_p[g]`, `c_b Var_p(g)` per functional at the true shares; 1000 draws per block group for the small cells' shape | variance ratio per expected-count bin 0.99–1.01 (exact: no Monte Carlo); mean equal to 1e-8; shape below 3 reported |
+| C4 | the survey's `Σ` | M, simulation | S0 and S1: 400 redraws per replicate, the truth fixed: per row the variance against the exact `Σ`; per tract, each unit's own survey `q = e'S⁻¹e` against its exact expectation `tr(S⁻¹Σ)` (`S` = `Σ` + `ω²I`, as the model) | variance ratio by bin 0.95–1.05; pooled `q / E q` 0.97–1.03 |
+| C5 | totals module | M | S0, S1: its mean and covariance of `N_b` against the truth | z sd 0.9–1.1; 90% coverage 0.85–0.95 |
+| C6 | conditional allocation | I | `U_true`, true shares, `Σ_L`; the functionals drawn from the model's own Gaussian prior, `Y = T0'x + N(0, Σ_L)`; the exact conditional moments (``tract_joint_moments``, no sampling) | §0 items 1–3 in **every** bin |
+| C7 | conditional allocation on the DGP | M | as C6 with DGP-A's counts and the S0, then S1, survey | §0 items 1–3 |
+| C8 | `U`'s MAP and Laplace | I | `Y` from the model's collapsed likelihood at `U_true` and the true shares; `z_U` | z sd 0.9–1.1; share \|z\| > 1.96 0.04–0.06; \|mean\| ≤ 0.05 |
+| C9 | `U` on the DGP | M | the same fit to S0's, then S1's, survey of DGP-A (true shares) | as C8 |
+| C10 | the assembly (the draws of `U` and the totals, then the allocation) | I, then M | the full posterior on model-simulated data; then DGP-A with S0, then S1 | §0 |
 
-### 2. Differences already visible in the code (to be measured, not assumed)
+The stages: **no survey** (C1–C3), **S0** (C4–C10), **S1** (C4, C5, C7,
+C9, C10), **CAPI** (`Σ`'s estimation). The rule of §0 throughout.
 
-Read from the code, not yet measured on the data:
+### 3. Differences already visible in the code (measured, not assumed)
 
-1. **Support (C2).** The DGP draws counts over the PUMA's records only
-   (``draw_truth_model``: `base_records` = the log base and `Hθ` at the
-   records' atoms). The model's `p_b` is a softmax over **every** atom with
-   a finite log base, `log q + d log γ` (``log_base``, ``probabilities``),
-   which includes other PUMAs' atoms unless `γ` is 0. If so, the model's
-   mean structure is not the DGP's, which would give an error that grows
-   with the count. C2 measures it.
-2. **The overdispersion factor (C3).** The DGP's Dirichlet in block group
-   `b` has total concentration `α_b = κ N_b / N_A`, so its variance factor
-   is `(N_b + α_b)/(1 + α_b)` (from the Dirichlet-multinomial's variance,
-   standard). The model uses one factor for every block group,
-   `φ = (N_A + κ)/(1 + κ)` (``dirmult_phi``). Their ratio, DGP over model,
-   is `κ r_b (1 + 1/κ)/(1 + κ r_b)` with `r_b = N_b / N_A` (derived here),
-   near 1 when `κ r_b` is large and below 1 otherwise. C3 measures it.
+1. **Support.** Today's SBG-M draws counts over the PUMA's records only;
+   the model's `p_b` is over every atom with a finite log base, which
+   includes other PUMAs' atoms unless `γ` is 0. DGP-A removes the
+   difference; C2 records its size against today's SBG-M (whether the
+   model's support is realistic is a question for the real data, later).
+2. **The overdispersion factor: no difference** (corrected in version 29;
+   the draft said otherwise). The engine's ``covariance_weights`` gives
+   each block group its own `c_b = N_A (N_A + κ) s_b² / (1 + κ s_b)`, which
+   is the DGP's `N_b (N_b + α_b)/(1 + α_b)` with `N_b = N_A s_b`,
+   `α_b = κ s_b` (algebra, and equal to rounding on a small example). The
+   single `φ = (N_A + κ)/(1 + κ)` (``dirmult_phi``) enters only the realized
+   MAP, whose shares are recorded, not drawn from. C3 checks it on the data.
 
-### 3. Code and order
+### 4. Code and order
 
-One script, ``experiments/latent/step6_components.py``, the driver's setup
-and a ``--component`` per test, each writing a short report. Order: C1–C2
-(seconds), C3 and C5 (one job), C6 and C8 (self-consistency; C8 runs MAP
-fits as the units do), then C7, C9 and C10. C4 is done. Each result goes
-into this section before the next is run.
+``experiments/latent/step6_components.py``: the driver's setup, DGP-A,
+S0 and S1, and a ``--component`` per test, each writing a short report;
+the DGP and the surveys in ``latent/`` (``latent/components.py``). Built
+and run stage by stage: first DGP-A and C1–C3 (one short job); S0 and
+C4–C10 after their results are in this section; then S1.
 
-### 4. For approval
-
-1. The rule (one component at a time, everything upstream at the truth; stop
-   at the first failure).
-2. The ten components, their tests and pass rules.
-3. The order.
-
+* **Stage 1 as built** (version 29): ``latent/components.py`` (DGP-A, its
+  own ``p_b``; the Dirichlet-multinomial's closed-form moments, checked
+  against 40,000 simulated draws on a small example: within 1%);
+  ``step6_components.py --components c1 c2 c3``. C3's shape: 1000 draws in
+  10 block groups spread over the kept ones, replicate 0 of each setting.
