@@ -34,6 +34,7 @@
 | 25 | 2026-12-08 | §27: the 40 units' results; item 2's grouping by the true count selects on the outcome, the diagnostics redone by the posterior mean and by the expected count under the truth; the survey's errors and their correlation across tables; the realized MAP on AMD nodes |
 | 26 | 2026-12-08 | §28 drafted: the goal set as a posterior that matches SBG-M's data-generating process; an oracle-`Σ` test of the survey errors' correlation across tables first |
 | 27 | 2026-12-08 | §28 approved (the user: "thresholds are good. build"); step A built (§28 item 8): the redraws, the oracle arms, the report against §0 |
+| 28 | 2026-12-08 | §28 step A's result (the oracle fails §0 and is not a faithful `Σ`; the posterior's spread misscaled with count in every arm); §29 drafted: the model's components tested one at a time against SBG-M's truth |
 >
 > "Derived here" marks derivations made for this project, not taken from
 > the literature. "From memory" marks a literature claim not yet checked
@@ -1880,3 +1881,95 @@ stale under the provenance rule; none needs rerunning.
     c 2, 35% at c 0.25), which the published data cannot show (a published
     0 can be a sampled 0). Bins below 3 are therefore read with that in
     mind; they are reported only (§0 item 4).
+
+* **Step A's result** (version 28; `~/s6_s28.txt`, `~/s6_oracle_check.txt`):
+  - neither oracle arm meets §0 in either setting (§1's reading: "neither");
+    the order of every bin's mean `e²` is realized < ceiling ≤ oracle-block
+    < oracle (e.g. c 0.25, block groups, 30–100: 1.56, 2.13, 2.86, 5.38);
+  - the substitution is aligned: the oracle's `Σ`, variances only, against
+    each unit's own survey (`qd`, over rows with truth > 0) 0.88 (c 2) and
+    0.86 (c 0.25), as the ceiling's 0.90 and 0.88 (the 12–14% below 1 not
+    explained: `ω²` added, or rows whose error is always 0, unchecked);
+  - but the oracle is not a faithful `Σ`: its full form gives `q` 0.67 and
+    0.42 against its own `qd`. Unchecked reading: the survey's errors have
+    near-exact combinations (raking, shared totals) that 400 redraws over
+    215–455 rows cannot resolve and the shrinkage inflates;
+  - the oracle moved the centres (raw squared error up to 3.4× the realized
+    arm's at c 0.25), so the arm tests nothing about the correlation;
+  - in **every** arm, raw squared error over posterior variance rises with
+    the expected count (realized, c 2, block groups: 0.45 below 1, 1.04 at
+    3–10, 1.87 at 100–300): the spread is misscaled with count whatever
+    the survey's `Σ`.
+
+## 29. The model's components against the truth, one at a time (version 28, draft)
+
+### 0. Why, and the rule
+
+§27–28 changed one part at a time and read the whole posterior, so each
+result had several possible causes. Here each component of the posterior is
+tested **alone**, everything upstream of it held at SBG-M's truth, in the
+order of the data-generating process, each with a pass rule fixed before
+results. **The ladder stops at the first failure**: it is fixed (or the
+difference between model and DGP is decided on with the user) and the
+ladder resumes there. Two kinds of test:
+
+* **(M) model = DGP?** The layer's distribution under the DGP (simulated,
+  or exact where deterministic) against the one the model states, all else
+  at the truth.
+* **(I) inference = model?** Data simulated from the model's **own**
+  assumptions at the truth; the code's posterior should then be calibrated
+  (simulation-based calibration). A pass separates the code from the
+  model's misspecification.
+
+### 1. The components and their tests
+
+SBG-M, both settings (c 2 and 0.25, τ 2×), the replicates' truths from the
+driver's seeds; "pass" pooled over replicates unless said.
+
+| | component | kind | test | pass |
+|---|---|---|---|---|
+| C1 | tables from counts (`T0`, the columns' map, `E`, `D_b`) | M, exact | the model's operator on the true counts against ``truth.tables`` on the default rows | max abs difference ≤ 1e-6 |
+| C2 | mean structure: `p_b(U)` and `n_b E_p[g]` | M, exact | at `U_true`, the engine's `p_b` over atoms against the DGP's over the PUMA's records (summed to atoms), and the functionals' means both ways | max abs difference ≤ 1e-10 (p), relative ≤ 1e-8 (means) |
+| C3 | counts given `U` and `N_b` (Dirichlet-multinomial ↔ Gaussian `c_b Var_p(g)`) | M, simulation | 1000 DGP draws per block group at `U_true`, 3 replicates per setting: each functional's mean and variance against the model's `n_b E_p[g]` and `c_b Var_p(g)` at the true shares | per expected-count bin, variance ratio 0.95–1.05 and mean difference within 3 Monte Carlo se; shape below 3 reported |
+| C4 | survey given counts (`Σ`) | M, simulation | §28 item 8 (done): diagonal 0.59–1.16 of the model's by size; cross-table correlation | recorded, not ruled on here: the `Σ` to carry is decided after C5–C9 |
+| C5 | totals module (`N_b`) | M | the module's mean and covariance of the block groups' units against the true `N_b`, every replicate | z sd 0.9–1.1, 90% coverage 0.85–0.95 |
+| C6 | conditional allocation given `Y`, `U`, shares | I | `U_true`, true shares, the ceiling's `Σ`; counts' functionals drawn from the model's Gaussian prior, `Y = T0'x + N(0, Σ)`; the exact conditional moments (``tract_joint_moments``, no sampling) give each functional's z | §0 items 1–3 in **every** bin (exact Gaussian conditioning: below 3 too) |
+| C7 | conditional allocation on the DGP | M | as C6 with the true counts and the unit's own survey | §0 items 1–3 |
+| C8 | `U`'s MAP and Laplace | I | `Y` simulated from the model's collapsed likelihood at `U_true` and the true shares; MAP and Laplace; `z_U` | z sd 0.9–1.1, share \|z\| > 1.96 0.04–0.06, \|mean\| ≤ 0.05 |
+| C9 | `U` on the DGP | M | the same fit to the unit's own survey (true shares) | as C8 |
+| C10 | the assembly (draws of `U` and the totals, then the allocation) | I, then M | the full posterior on model-simulated data, then on the DGP (the units already run) | §0 |
+
+### 2. Differences already visible in the code (to be measured, not assumed)
+
+Read from the code, not yet measured on the data:
+
+1. **Support (C2).** The DGP draws counts over the PUMA's records only
+   (``draw_truth_model``: `base_records` = the log base and `Hθ` at the
+   records' atoms). The model's `p_b` is a softmax over **every** atom with
+   a finite log base, `log q + d log γ` (``log_base``, ``probabilities``),
+   which includes other PUMAs' atoms unless `γ` is 0. If so, the model's
+   mean structure is not the DGP's, which would give an error that grows
+   with the count. C2 measures it.
+2. **The overdispersion factor (C3).** The DGP's Dirichlet in block group
+   `b` has total concentration `α_b = κ N_b / N_A`, so its variance factor
+   is `(N_b + α_b)/(1 + α_b)` (from the Dirichlet-multinomial's variance,
+   standard). The model uses one factor for every block group,
+   `φ = (N_A + κ)/(1 + κ)` (``dirmult_phi``). Their ratio, DGP over model,
+   is `κ r_b (1 + 1/κ)/(1 + κ r_b)` with `r_b = N_b / N_A` (derived here),
+   near 1 when `κ r_b` is large and below 1 otherwise. C3 measures it.
+
+### 3. Code and order
+
+One script, ``experiments/latent/step6_components.py``, the driver's setup
+and a ``--component`` per test, each writing a short report. Order: C1–C2
+(seconds), C3 and C5 (one job), C6 and C8 (self-consistency; C8 runs MAP
+fits as the units do), then C7, C9 and C10. C4 is done. Each result goes
+into this section before the next is run.
+
+### 4. For approval
+
+1. The rule (one component at a time, everything upstream at the truth; stop
+   at the first failure).
+2. The ten components, their tests and pass rules.
+3. The order.
+
