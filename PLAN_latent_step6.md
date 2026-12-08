@@ -31,6 +31,8 @@
 | 22 | 2026-12-06 | §26: the MAP of `U` by the Gauss-Newton-preconditioned L-BFGS alone (plain L-BFGS only if it stops short), not the lower of both every round (the user) |
 | 23 | 2026-12-06 | §27 (approved 2026-12-06, built): SBG-M's selection (recovery fails at `c` 0.25); the held-out values share survey error with the fitted tables; the posterior's spread misallocated (centres too wide, large cells' tails too heavy); diagnostics of `U`'s Laplace posterior, a variance decomposition and the ceiling arm at the true pair |
 | 24 | 2026-12-07 | §27: the draws' per-block-group `T0'diag(p_b)G` from one precomputed sparse matrix (a speed change; the values equal to rounding) |
+| 25 | 2026-12-08 | §27: the 40 units' results; item 2's grouping by the true count selects on the outcome, the diagnostics redone by the posterior mean and by the expected count under the truth; the survey's errors and their correlation across tables; the realized MAP on AMD nodes |
+| 26 | 2026-12-08 | §28 drafted: the goal set as a posterior that matches SBG-M's data-generating process; an oracle-`Σ` test of the survey errors' correlation across tables first |
 >
 > "Derived here" marks derivations made for this project, not taken from
 > the literature. "From memory" marks a literature claim not yet checked
@@ -1604,3 +1606,215 @@ profile's ``k_check`` repeats the comparison on real data. With ``--threads`` (t
 that many threads over blocks of ``H``'s rows (scipy releases the GIL;
 4 threads, 4.1 s to 1.4 s in the same check); the values are the same to
 rounding, so ``--threads`` is not a unit setting.
+
+### 5. Results and corrections (version 25, 2026-12-08)
+
+**Runs.** The 40 units at the true pair (commit `ee79ae5`, `--threads 8`,
+Intel nodes; 15–43 minutes each). 39 finished. SBG-M `c` 2, replicate 7,
+realized arm failed in round 9 of the alternation: ``maxdet_weights``'s
+least-squares step (``np.linalg.lstsq``, "SVD did not converge"), inside
+``sigma_blocks``; a diagnostic run that saves the failing call's inputs is
+pending. Every realized MAP converged.
+
+**The rules of item 3, as fixed.**
+
+* **`U`:** the sd of `z_U` (realized arm, pooled) is 1.095 at truth `c` 2
+  and 1.206 at `c` 0.25: the rule (at least 1.2 in both) is not met. The
+  share of `|z_U| > 1.96` is 0.074–0.106 (0.05 nominal) and the mean of
+  `z_U` is +0.04 to +0.13 (`Û` above the truth) in every unit: `U` mildly
+  too tight and shifted.
+* **The ceiling:** the `|z| > 3` share in the largest fifth of cells is
+  1.11–1.37 times the realized arm's: the alternation's `Σ` is not the
+  main source.
+
+**An error in item 2 and 3's design.** Cells were grouped by fifths of the
+**true** count. For a calibrated posterior the truth is a draw from it, so
+grouping by the truth selects on the outcome (derived here): cells whose
+truth came out low show the posterior mean above it and small errors, cells
+whose truth came out high the opposite, and a truth of 0 allows only
+positive errors. The pattern of §27 item 1 ("centres too wide, tails heavy,
+the tail rising with the cell's size") and item 3's fifths carry this
+artifact to an unknown degree, and "A reading" in item 1 (variance
+proportional to `m` against `m²`) is withdrawn. Redone (scratch, from the
+units' ``scores.csv.gz`` and ``map.npz``):
+
+* **By fifths of the posterior mean:** the bias disappears (mean of
+  `e = (mean − truth)/sd` −0.12 to 0.00 in the realized arm, to −0.34 in
+  the ceiling; bias at most 1% of the squared error in the realized arm,
+  5% in the ceiling). The ceiling rule, recomputed on these fifths: ratio
+  1.09–1.28, the same conclusion.
+* **By the expected count under the truth**, `N_b E_{p_b(U_true)}[g]`
+  (fixed before the Dirichlet draw and the survey, so no selection; `U_true`
+  redrawn from each replicate's seed and checked against ``map.npz``).
+  Mean `e²` (1 if calibrated), class `total` left out:
+
+  | expected count | < 1 | 1–3 | 3–10 | 10–30 | 30–100 | 100–300 | 300–1000 | ≥ 1000 |
+  |---|---|---|---|---|---|---|---|---|
+  | `c` 2, block group, realized | 0.41 | 1.15 | 1.44 | 1.74 | 1.96 | 2.43 | 2.20 | 1.68 |
+  | `c` 2, tract, realized | 0.40 | 1.06 | 1.24 | 1.74 | 1.97 | 2.22 | 2.60 | 2.60 |
+  | `c` 0.25, block group, realized | 0.50 | 2.01 | 1.61 | 1.74 | 1.56 | 1.65 | 1.73 | 2.02 |
+  | `c` 0.25, tract, realized | 0.83 | 2.03 | 1.49 | 1.80 | 1.76 | 1.73 | 1.79 | 2.06 |
+
+  From an expected count of about 3 the posterior variance is too small by
+  a factor of 1.2–2.6 in the realized arm (the ceiling's is no better);
+  above 30, 50% coverage 0.35–0.54 and 90% coverage 0.71–0.88. Below 1
+  the centre is too wide (50% coverage 0.91–0.99, mean `e²` 0.4–0.8); at
+  1–3 the share of `|e| > 3` is 0.013–0.025 (0.0027 nominal). A small
+  bias: mean `e` +0.01 to +0.19 below 3, mostly −0.06 to −0.48 above 30
+  (at most about 10% of the squared error). Derived here: within
+  groups fixed before the data, a linear conditioning with the right first
+  and second moments is calibrated on average, so the shortfall is in the
+  moments, not in the conditional variance's not responding to the data.
+* **The conditional part** (the allocation given `U` and the totals) is
+  62–96% of the posterior variance up to an expected count of 300; above
+  it `U` 13–41% and the totals up to 44%.
+
+**The survey's errors** (published − true per table row, 10 replicates per
+setting, redrawn from the seeds), against the variance model at the truth:
+ratio of mean squared error to mean variance 0.85–1.30 for true counts
+1–300 (tract leaves of true count 1–2: 1.33–1.85), 0.54–0.86 above 300
+(the model overstates); the published
+(replicate) variances overstate cells of true count 1–10 2–8 times (ratio
+0.13–0.53); a true 0 has error exactly 0. Cell by cell the survey's
+variance can only make the posterior too wide.
+
+**The survey's errors across tables.** Per (replicate, area), the error of
+each table's total over its leaves: block group, the six fitted tables'
+totals correlate with mean 0.72–0.76 pairwise (quartiles 0.61–0.75, a
+sixth of the pairs above 0.8; both settings); tract, the three tract
+tables' pairs have quartiles 0.05–0.66. Leaves of different tables in the
+same area: average correlation 0.027–0.030 at block group (an area's sum of
+standardized leaf errors 2.3–2.5 times the variance independent tables
+give), 0.009–0.011 at tract (1.3 times); leaves of the same table about 0.
+``sigma_blocks`` builds `Σ` per (tract, table) group, zero between tables
+(``table_covariance.total_precisions``), the composition tables' totals
+(B03002, B19001, B25003) carried as uninformative. Every table is a
+tabulation of the same sampled households, so the model treats correlated
+measurements as independent and over-trusts the data in the directions the
+tables share (derived here). It fits the size gradient (large cells lean on
+those directions, small ones on the allocation's prior), the ceiling's not
+helping (the same structure), the magnitude (up to about 2.5 times), and
+item 1's finding that held-out values share survey error with the fitted
+tables. Not yet shown to be the cause: §28.
+
+**Not explained:** at truth `c` 0.25 the ceiling's small cells (expected
+count below 30) have mean `e²` 3.3–6.5 at block group and 3.7–3.9 at tract,
+against 0.5–2.0 in the realized arm; the variance model at the truth matches
+their survey errors, so the explanation offered at the time (a near-zero
+`Σ` at a true count of 0) does not hold.
+
+**The realized MAP on AMD nodes.** On ISAAC's AMD (Bergamo) nodes the
+realized MAP ran to its 200-iteration cap (about 45 minutes) with gap
+−7.7·10⁻¹⁰ and the shares within 2·10⁻¹¹ households of an Intel node's,
+where it stopped in about 14 iterations: the stopping test (decrement at
+most 10⁻¹⁰, absolute) does not fire, the answer is unaffected. Units run
+with ``--constraint=intel``; a stopping rule is to be set after recording
+the iterations' objective and decrement on both kinds of node.
+
+## 28. A posterior that matches the data-generating process (version 26, draft)
+
+### 0. The goal and the standard
+
+The goal (the user, 2026-12-08): in SBG-M, where the data-generating
+process is known, the posterior matches it. Step 6's other work (the
+selection rule, the real data's final unit, C3) waits on this, since a
+miscalibrated posterior misleads every score.
+
+**Calibrated**, for this section (fixed before results): SBG-M at the true
+pair, realized arm, both settings, 10 replicates, 200 draws; cells grouped
+by the expected count under the truth (§27 item 5's bins, class `total`
+separately), each level:
+
+1. mean `e²` within 0.8–1.25 in every bin from an expected count of 3;
+2. 90% coverage within 0.85–0.95 and 50% within 0.42–0.58 in the same bins;
+3. the share of `|e| > 3` at most 0.01 in every bin;
+4. bins below 3 reported, not ruled on (their shape is item 4's).
+
+### 1. Step A: an oracle `Σ` (the test)
+
+For each replicate, the survey redrawn `S` = 400 times with the truth held
+fixed (new seeds; ``draw_survey_capi`` unchanged), and per tract the
+empirical covariance of the errors (published − true) on the tract's leaf
+rows, shrunk toward its diagonal (Ledoit–Wolf, from memory: Ledoit and Wolf
+2004, *J. Multivariate Anal.*; to be checked before use), since a tract has
+215–455 rows. The rows ``sigma_blocks`` carries as unobserved stay so, and
+the composition tables' totals stay uninformative (``KAPPA``), so that only
+the leaves' covariance changes. Two new arms in place of the ceiling:
+
+* **`oracle`:** the oracle `Σ`, cross-table covariances included;
+* **`oracle-block`:** the same with the covariances between tables set to
+  zero (the current structure, the oracle's variances).
+
+Both at the true pair with no alternation (one round, as the ceiling), both
+settings, 10 replicates: 40 units. The draws, the totals module and the
+realized MAP are unchanged.
+
+**Reading** (fixed before results): the survey errors' correlation across
+tables is **the main source** if `oracle` meets items 1–3 of §0 in both
+settings and `oracle-block` fails item 1 in some bin from 30 up. If neither
+meets them, other sources remain (items 3–4) and are taken up before step B
+is finished. If `oracle-block` meets them too, the correlation is not the
+source and the variances are.
+
+### 2. Step B: a `Σ` with the tables' correlation, for use (after A)
+
+Candidates, each compared first with the oracle on the redraws (per tract,
+the variance each gives to the directions the oracle ranks largest, and
+items 1–3 of §0 when used in the fit):
+
+1. **A replicate factor:** `Σ = D + L L'`, `L` the leaves' replicate
+   deviations times `√(4/80)` (SBG-M's survey returns them with
+   ``deviations=True``; the real data's from the Census variance replicate
+   files, where they exist for the fitted tables: to be checked), `D` the
+   diagonal left by the variance model. The engine has a replicate-factor
+   path (``Lr``); the realized MAP refuses it and would be extended.
+2. **A design-based covariance from the atoms** (derived here, unchecked):
+   a cell's survey error is a weighted sum over sampled units, so two cells
+   of a block group covary by about a design factor times the units counted
+   in both, `d_b T0'diag(m_b)T0` over the targets (the same form as the
+   allocation's term in `S`), less the raking's projection onto the
+   controls; `d_b` from the variance model's diagonal. Needs no replicate
+   files.
+
+The choice after A and the comparison, with the real data in view.
+
+### 3. Then `U`
+
+If §0 still fails after B with the shortfall in the bins where `U`'s share
+is large: `U`'s posterior (Laplace, `z_U` sd 1.1–1.2, mean +0.04 to +0.13)
+by a sandwich covariance or by sampling (the repo's HMC); `U`'s
+dependence on the totals (§4e) with it.
+
+### 4. Then the allocation's shape
+
+Bins below 3 (centre too wide, tails heavy): the Gaussian for counts that
+are skewed and bounded at 0. Candidates: the Dirichlet layer kept explicit
+(conjugate given the counts) with only the multinomial part Gaussian; or
+draws on a logistic scale. Taken up after A–B, since the small cells'
+calibration depends on `Σ` too.
+
+### 5. Open items carried
+
+* The ceiling's small cells at truth `c` 0.25 (§27 item 5): looked into
+  with step A's units (the oracle arms replace the ceiling, but the
+  difference between `Σ` at the truth and at the published values is to be
+  explained, as it may be a fault).
+* Replicate 7's failure in ``maxdet_weights`` (§27 item 5).
+* The realized MAP's stopping rule (§27 item 5).
+
+### 6. Code
+
+``step6_oracle_sigma.py`` (experiments/latent/): per SBG-M replicate, the
+redraws and the shrunk per-tract covariance, saved per replicate; in the
+driver, arms ``oracle`` and ``oracle-block`` (SBG-M, final phase, with
+``--final-at-truth``) reading them in place of ``sigma_blocks``; a report
+script for §0 (the expected-count bins, as the scratch check of §27 item 5)
+so every step is read the same way. A code commit: earlier units become
+stale under the provenance rule; none needs rerunning.
+
+### 7. For approval
+
+1. The goal and the standard (§0), its thresholds.
+2. Step A: the oracle, its two arms, 40 units, and the reading.
+3. The order: B after A; `U` and the allocation's shape after B, as the
+   standard requires.
