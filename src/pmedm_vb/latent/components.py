@@ -68,4 +68,19 @@ def dirmult_moments(P: np.ndarray, N: np.ndarray, alpha: np.ndarray, G: sp.spmat
     return N[:, None] * Eg, factor[:, None] * np.maximum(E2 - Eg ** 2, 0.0)
 
 
-__all__ = ["atom_probabilities", "dirmult_moments", "draw_truth_atoms"]
+def gaussian_prior_draw(P: np.ndarray, n: np.ndarray, c: np.ndarray, rng: np.random.Generator
+                        ) -> np.ndarray:
+    """``(M, B)``: one draw of the model's Gaussian for the counts,
+    ``x_b ~ N(n_b p_b, c_b (diag p_b − p_b p_b'))`` (the engine's prior given
+    ``U`` and the shares; §29's (I) tests). Exact: with ``a = √p`` and
+    ``ε ~ N(0, I)``, ``(diag a − p a')ε`` has covariance ``diag p − p p'``
+    (``diag(a) a = p``, ``a'a = 1``; derived here). Each column sums to
+    ``n_b``."""
+    P = np.asarray(P, float)
+    A = np.sqrt(P)
+    E = rng.standard_normal(P.shape)
+    dev = A * E - P * np.sum(A * E, axis=0)[None, :]
+    return P * np.asarray(n, float)[None, :] + dev * np.sqrt(np.asarray(c, float))[None, :]
+
+
+__all__ = ["atom_probabilities", "dirmult_moments", "draw_truth_atoms", "gaussian_prior_draw"]

@@ -2033,3 +2033,25 @@ C4–C10 after their results are in this section; then S1.
     skewness 2.7 and 6.3 at 3–10. So the Gaussian is a poor shape for the
     counts below about 10 (c 2) and 30 (c 0.25), which bears on §0's bins
     from 3 at c 0.25 (§28 item 4).
+* **Stage S0 as built** (version 29; the user's "build it", 2026-12-08):
+  ``latent/components.py`` adds ``gaussian_prior_draw`` (the model's own
+  Gaussian prior per block group, ``n_b p_b`` and ``c_b(diag p_b − p_b p_b')``;
+  checked on a small example over 100,000 draws: every draw sums to ``n_b``,
+  mean error 0.007, covariance relative error 0.003).
+  ``step6_components.py --stage s0 --task k`` runs one setting and replicate
+  (``step6_components.sbatch``, a job array, 8 cores); without ``--task``, the
+  report from the tasks' files. As section 1–2, with these choices:
+  - DGP-A's `U` is SBG-M's (the same seed); `N_b` the problem's units;
+    `N_A` given to the model is the truth's.
+  - `Σ_L` and the model's `Σ` are ``sigma_blocks`` at the **true** rows with
+    the variance model fitted to the real data (as `run_unit`); `Σ_L` with the
+    composition inflation off (`kappa = 0`), the model's with it on. S0 draws
+    the leaves only; aggregate rows are their sums.
+  - Dataset **I** (the model's own assumptions): counts from
+    ``gaussian_prior_draw`` at the truth's `p`, `n`, `c`; rows with noise from
+    the model's `Σ` (inflation and the unobserved rows included); its
+    households for C10, `N + N(0, Sx)`. Dataset **M**: DGP-A's counts with S0.
+  - C4 pools `q/n` over `--redraws` (400) surveys; C10 uses 200 draws on the
+    fitted cells, the totals and B23025, B25044, scored at both levels.
+  - Pass rules as section 2; C6 is ruled in every bin (its truth is
+    Gaussian), C7 and C10 from bin 3.

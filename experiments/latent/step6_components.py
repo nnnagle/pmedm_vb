@@ -1,5 +1,6 @@
 """§29 (``PLAN_latent_step6.md`` version 29): the model's components against
-SBG-M's truth, one at a time. Stage 1 (no survey): C1–C3.
+SBG-M's truth, one at a time. Stage 1 (no survey): C1–C3; stage S0
+(DGP-A with the Gaussian survey): C4–C10.
 
     python experiments/latent/step6_components.py <step6_stage2.py's arguments> \\
         --phase final --settings 2:2 0.25:2 --components c1 c2 c3 --report $HOME/s6_c123.txt
@@ -29,6 +30,31 @@ The driver's setup runs once; nothing is written but the report.
 
 ``--replicates`` per setting (``c:τ multiple``); U as SBG-M's (the same
 seeds).
+
+**Stage S0** (``--stage s0``; §29 sections 1–2): one task per setting and
+replicate (``--task``, replicate fastest; ``step6_components.sbatch``), its
+files in ``--results``/s0/<setting>/r<k>; without ``--task``, the report.
+DGP-A's counts over every atom (:func:`~pmedm_vb.latent.components.draw_truth_atoms`)
+at ``U_true``; ``Σ_L``, ``sigma_blocks`` at the true rows with the
+composition inflation off, the variance model fitted to the real data; S0's
+survey: leaves ``true + N(0, Σ_L)``, aggregates their sums. The model's ``Σ``
+is ``sigma_blocks`` at the true rows (inflation on). Two datasets: **I**, the
+model's own (counts from its Gaussian prior at the truth's ``p``, ``n``, ``c``,
+:func:`~pmedm_vb.latent.components.gaussian_prior_draw`; rows with noise
+from the model's ``Σ``), and **M**, DGP-A's counts with S0's survey.
+
+* **C4**: ``--redraws`` S0 surveys: the leaves' variance against ``Σ_L`` by
+  true count (pass 0.95–1.05), ``q/n`` on the kept leaves (0.97–1.03); the
+  households' against their exact ``Sx``.
+* **C5**: the totals module (``cut_totals`` with ``Sx`` exact, ``N_A`` true) on
+  M's households: z sd 0.9–1.1, 90% coverage 0.85–0.95.
+* **C6** (I) / **C7** (M): the exact Gaussian conditional of every
+  functional (``tract_joint_moments``) at ``U_true`` and the true shares;
+  §0's items in every bin (C6) or bins from 3 (C7).
+* **C8** (I) / **C9** (M): ``U``'s MAP and Laplace sd at the true shares;
+  z_U sd 0.9–1.1, share beyond 1.96 0.04–0.06, |mean| ≤ 0.05.
+* **C10** (I, M): the assembly (totals module, MAP, ``--draws`` joint
+  draws) on the fitted cells, the totals and B23025, B25044; §0 from bin 3.
 """
 
 from __future__ import annotations
@@ -237,16 +263,436 @@ def shape_draws(c, m, P, N, alpha, Gf, mean_m, var_m, args) -> pd.DataFrame:
     return pd.concat(rows, ignore_index=True)
 
 
+# --------------------------------------------------------------------------
+# Stage S0: DGP-A with the Gaussian survey (C4-C10), one (setting, replicate)
+# per task
+# --------------------------------------------------------------------------
+
+TAG_S0 = 631
+REDUCED_HELD = ("B23025", "B25044")          # C10's held-out tables (the user, 2026-12-08)
+
+
+def s0_context():
+    """What every S0 task of a setting shares: the variance model (fitted to
+    the real data's pairs), the kept area and its tract rows."""
+    from pmedm_vb.latent.stage2_sigma import variance_model
+    from pmedm_vb.latent.tract_shares import (
+        diagonal_sigma,
+        drop_block_groups,
+        with_tables,
+    )
+
+    s = drv._S
+    d = drv.real_data()
+    model = variance_model(s["rs"], d.Y, d.v_fit, d.tot_est, d.tot_var)
+    model.leaf_fallback = np.asarray(d.v_floor, float).copy()
+    model.total_fallback = dict(d.tot_var_floor)
+    tmp = s["area_template"]
+    area0 = drop_block_groups(with_tables(tmp, tmp.Y, diagonal_sigma(np.ones(tmp.Y.size), 1.0),
+                                          tmp.households, tmp.gq), s["keep"])
+    kept_full_rows = [s["rows_map"][area0.tract_rows(t)] for t in range(area0.n_tracts)]
+    return model, area0, kept_full_rows
+
+
+def engine_with(Y_full, households, gq, N_A, kappa, blocks):
+    from pmedm_vb.latent.tract_shares import (
+        dense_tract_share_engine,
+        diagonal_sigma,
+        drop_block_groups,
+        with_tables,
+    )
+
+    s = drv._S
+    tmp = s["area_template"]
+    area = drop_block_groups(with_tables(tmp, Y_full, diagonal_sigma(np.ones(tmp.Y.size), 1.0),
+                                         households, gq), s["keep"])
+    return dense_tract_share_engine(area, s["H"], s["theta"], s["G"], s["logb_zones"],
+                                    s["pairs"], N_A, kappa, blocks)
+
+
+def household_rows() -> np.ndarray:
+    """``(B, J_hh)``: each block group's rows of the household table's leaves
+    (full layout)."""
+    from pmedm_vb.assemble.allcells import table_leaves
+    from pmedm_vb.latent.area import HOUSEHOLD_TABLE
+
+    s = drv._S
+    tmp = s["area_template"]
+    cols = np.asarray(table_leaves(s["pdef"].bg_constraints, HOUSEHOLD_TABLE), int)
+    return tmp.J_T * s["nT"] + cols[None, :] * s["B"] + np.arange(s["B"])[:, None]
+
+
+def exact_scores(fs, mean, blocks, truth_bg, expected_bg, kept, bg_tract_kept, nT) -> pd.DataFrame:
+    """Exact Gaussian conditionals (``tract_joint_moments``) scored against
+    ``truth``: per level the e, the coverage and the expected count."""
+    from scipy.stats import norm
+
+    var_bg = np.zeros_like(mean)
+    tr_mean = np.zeros((nT, mean.shape[1]))
+    tr_var = np.zeros_like(tr_mean)
+    for t, (mem, C) in enumerate(blocks):
+        var_bg[mem] = np.diagonal(C, axis1=1, axis2=2).T
+        tr_mean[t] = mean[mem].sum(axis=0)
+        tr_var[t] = C.sum(axis=(1, 2))
+    tr_truth = np.zeros_like(tr_mean)
+    tr_exp = np.zeros_like(tr_mean)
+    np.add.at(tr_truth, bg_tract_kept, truth_bg)
+    np.add.at(tr_exp, bg_tract_kept, expected_bg)
+    frames = []
+    for level, M_, V_, T_, X_ in (("block group", mean, var_bg, truth_bg, expected_bg),
+                                  ("tract", tr_mean, tr_var, tr_truth, tr_exp)):
+        cols = np.flatnonzero((fs.level == level) | (level == "tract"))
+        sd = np.sqrt(np.maximum(V_[:, cols], 0.0))
+        with np.errstate(divide="ignore", invalid="ignore"):
+            e = np.where(sd > 0, (M_[:, cols] - T_[:, cols]) / sd, np.nan)
+        frames.append(pd.DataFrame({
+            "level": level, "cls": np.tile(fs.fun.cls[cols], M_.shape[0]),
+            "expected": X_[:, cols].ravel(), "e": e.ravel(),
+            "cover50": (np.abs(e) <= norm.ppf(0.75)).ravel(),
+            "cover90": (np.abs(e) <= norm.ppf(0.95)).ravel()}))
+    return pd.concat(frames, ignore_index=True)
+
+
+def reduced_functionals(fs):
+    from pmedm_vb.latent.posterior import Functionals
+
+    table = np.array([c.split(".", 1)[0] if c else "" for c in fs.cell])
+    cols = np.flatnonzero((fs.fun.cls == "fitted") | (fs.fun.cls == "total")
+                          | np.isin(table, REDUCED_HELD))
+    sub = drv.FunctionalSet(Functionals(G=fs.fun.G[:, cols].tocsc(), cls=fs.fun.cls[cols],
+                                        names=fs.fun.names[cols]), fs.level[cols], fs.cell[cols])
+    return sub, cols
+
+
+def draw_scores(fs, samples, truth_bg, expected_bg, bg_tract_kept, nT) -> pd.DataFrame:
+    from pmedm_vb.latent.calibration import interval_stats
+
+    S_bg = samples.astype(float)
+    S_tr = np.zeros((S_bg.shape[0], nT, S_bg.shape[2]))
+    for j, t in enumerate(bg_tract_kept):
+        S_tr[:, t] += S_bg[:, j]
+    tr_truth = np.zeros((nT, truth_bg.shape[1]))
+    tr_exp = np.zeros_like(tr_truth)
+    np.add.at(tr_truth, bg_tract_kept, truth_bg)
+    np.add.at(tr_exp, bg_tract_kept, expected_bg)
+    frames = []
+    for level, Sl, T_, X_ in (("block group", S_bg, truth_bg, expected_bg),
+                              ("tract", S_tr, tr_truth, tr_exp)):
+        cols = np.flatnonzero((fs.level == level) | (level == "tract"))
+        st = interval_stats(Sl[:, :, cols], T_[:, cols])
+        sd = st["sd"]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            e = np.where(sd > 0, (st["mean"] - T_[:, cols]) / sd, np.nan)
+        frames.append(pd.DataFrame({
+            "level": level, "cls": np.tile(fs.fun.cls[cols], Sl.shape[1]),
+            "expected": X_[:, cols].ravel(), "e": e.ravel(),
+            "cover50": np.asarray(st["cover50"]).ravel(), "cover90": np.asarray(st["cover90"]).ravel()}))
+    return pd.concat(frames, ignore_index=True)
+
+
+def run_s0_task(args, c: float, m: float, k: int, out_dir: Path) -> None:
+    import json
+    import time
+
+    from scipy.linalg import cholesky, solve_triangular
+
+    from pmedm_vb.latent.components import draw_truth_atoms, gaussian_prior_draw
+    from pmedm_vb.latent.free_shares import (
+        cut_information,
+        cut_totals,
+        fit_cut_U,
+        shares_to_psi,
+    )
+    from pmedm_vb.latent.stage2_sigma import sigma_blocks
+    from pmedm_vb.latent.tract_shares import (
+        atom_products,
+        split_rows,
+        tract_cut_posterior_samples,
+        tract_joint_moments,
+    )
+
+    t0 = time.perf_counter()
+    s = drv._S
+    rs, keep, rows_map, omega2 = s["rs"], s["keep"], s["rows_map"], s["omega2"]
+    nT, B = s["nT"], s["B"]
+    kept = np.flatnonzero(keep)
+    bg_tract_kept = s["bg_tract"][kept]
+    fs, T0, Gf = s["fs"], s["T0"], s["fs"].fun.G.tocsr()
+    tau, kappa = m * s["tau_ref_g"], c * s["n_A"]
+    theta0 = np.zeros(s["G"].shape[1])
+    model, area0, kept_full_rows = s0_context()
+    timing = {}
+
+    # ---- the truth (DGP-A) ---------------------------------------------------
+    N = s["N_int"].astype(np.int64)
+    if np.any(N[keep] <= 0):
+        raise SystemExit("a kept block group has no units in N_int")
+    rng = np.random.default_rng([args.seed, drv.TAG_M, k, round(c * 1000), round(m * 1000)])
+    counts, U_true = draw_truth_atoms(log_base(), s["G"], tau, kappa, N, rng)
+    U_kept = U_true[keep]
+    N_A = float(N[keep].sum())
+    shares = N[keep] / N_A
+    psi_true = shares_to_psi(shares)
+    eng0 = engine_for(c, m)                     # p, n, c and the layout only
+    if not np.isclose(eng0.N_A, N_A):
+        raise SystemExit("engine_for's N_A is not the truth's")
+    ev0 = eng0.evaluate(theta0, U_kept, psi_true, gradient=False)
+    P = ev0.p                                                       # (M, B_kept)
+    expected_bg = ev0.n[:, None] * np.asarray(Gf.T @ P).T           # N_b E_p[g]
+    C_kept = counts[kept].T.astype(float)                           # (M, B_kept)
+    full_true = np.zeros(rs.n_rows)
+    full_true[rows_map] = eng0.stack_weighted(np.asarray(T0.T @ C_kept), np.ones(kept.size))
+    truth_bg = np.asarray(Gf.T @ C_kept).T
+    hh_rows = household_rows()
+    hh_true = full_true[hh_rows].sum(axis=1)
+    gq_true = N - hh_true
+    timing["truth"] = time.perf_counter() - t0
+
+    # ---- Σ: the model's (composition inflated) and S0's (Σ_L, inflation off) --
+    st_model = sigma_blocks(rs, model, full_true, s["tract_rows_full"], omega2=omega2)
+    st_L = sigma_blocks(rs, model, full_true, s["tract_rows_full"], omega2=omega2, kappa=0.0)
+    blocks_model = st_model.for_area(kept_full_rows)
+    leaf = np.asarray(rs.is_leaf, bool)
+    K = rs.K.tocsr()
+    nonleaf = ~leaf & ~np.asarray(rs.dropped, bool)
+    x_true = full_true[rs.leaf_rows]
+    if not np.allclose(K[nonleaf] @ x_true, full_true[nonleaf], atol=1e-6):
+        raise SystemExit("the true aggregate rows are not the sums of the true leaves")
+    leaf_chol = []
+    for rows, S in st_L.blocks:
+        rows = np.asarray(rows, int)
+        sel = leaf[rows]
+        leaf_chol.append((rows[sel], cholesky(S[np.ix_(sel, sel)], lower=True)))
+    # households' exact covariance under S0 (the household table's leaves summed)
+    Sx = np.zeros((B, B))
+    hh_set = {int(r): b for b in range(B) for r in hh_rows[b]}
+    for rows, S in st_L.blocks:
+        rows = np.asarray(rows, int)
+        U = np.zeros((rows.size, B))
+        for i, r in enumerate(rows):
+            if int(r) in hh_set:
+                U[i, hh_set[int(r)]] = 1.0
+        Sx += U.T @ S @ U
+    Sx_kept = Sx[np.ix_(kept, kept)]
+
+    def s0_survey(rng_):
+        Yf = full_true.copy()
+        for rows, L in leaf_chol:
+            Yf[rows] = full_true[rows] + L @ rng_.standard_normal(rows.size)
+        xl = Yf[rs.leaf_rows]
+        Yf[nonleaf] = K[nonleaf] @ xl
+        return Yf
+
+    # ---- C4: S0's survey against its Σ ----------------------------------------
+    rng4 = np.random.default_rng([args.seed, TAG_S0, k, round(c * 1000), round(m * 1000), 3])
+    R4 = args.redraws
+    keptmask = np.zeros(rs.n_rows, bool)
+    keptmask[rows_map] = True
+    lr_all = np.concatenate([r for r, _ in leaf_chol])
+    E = np.empty((R4, lr_all.size))
+    hhE = np.empty((R4, kept.size))
+    for i in range(R4):
+        Yf = s0_survey(rng4)
+        E[i] = Yf[lr_all] - full_true[lr_all]
+        hhE[i] = Yf[hh_rows[kept]].sum(axis=1) - hh_true[kept]
+    var_emp = E.var(axis=0)
+    var_th = np.concatenate([np.diag(L @ L.T) for _, L in leaf_chol])
+    # the own survey's quadratic form on the kept leaves, pooled over the redraws
+    q, n, start = 0.0, 0, 0
+    for rows, L in leaf_chol:
+        sel = keptmask[rows]
+        if sel.any():
+            Ls = cholesky((L @ L.T)[np.ix_(sel, sel)], lower=True)
+            z = solve_triangular(Ls, E[:, start:start + rows.size][:, sel].T, lower=True)
+            q += float((z ** 2).sum())
+            n += int(sel.sum()) * R4
+        start += rows.size
+    zhh = solve_triangular(cholesky(Sx_kept, lower=True), hhE.T, lower=True)
+    c4 = {"var_ratio": pd.DataFrame({"true": full_true[lr_all], "emp": var_emp, "th": var_th}),
+          "q": q, "n": n, "hh_q": float((zhh ** 2).sum()), "hh_n": int(kept.size) * R4,
+          "hh_var_ratio": float(hhE.var(axis=0).sum() / np.diag(Sx_kept).sum())}
+    c4["var_ratio"].to_csv(out_dir / "c4_rows.csv.gz", index=False)
+    (out_dir / "c4.json").write_text(json.dumps({key: v for key, v in c4.items()
+                                                 if key != "var_ratio"}))
+    timing["c4"] = time.perf_counter() - t0
+
+    # ---- the two datasets ------------------------------------------------------
+    rngI = np.random.default_rng([args.seed, TAG_S0, k, round(c * 1000), round(m * 1000), 1])
+    X_I = gaussian_prior_draw(P, ev0.n, ev0.c, rngI)                 # (M, B_kept)
+    rows_I = eng0.stack_weighted(np.asarray(T0.T @ X_I), np.ones(kept.size))   # kept layout
+    Y_I = rows_I.copy()
+    for t, S in enumerate(blocks_model):
+        loc = area0.tract_rows(t)
+        Y_I[loc] += cholesky(S, lower=True) @ rngI.standard_normal(loc.size)
+    Yf_I = np.zeros(rs.n_rows)
+    Yf_I[rows_map] = Y_I
+    truth_I = np.asarray(Gf.T @ X_I).T
+    rngM = np.random.default_rng([args.seed, TAG_S0, k, round(c * 1000), round(m * 1000), 2])
+    Yf_M = s0_survey(rngM)
+    hh_M = Yf_M[hh_rows].sum(axis=1)
+    timing["data"] = time.perf_counter() - t0
+
+    H_atoms = atom_products(T0, fs.fun.G)
+    if args.threads > 1:
+        H_atoms = split_rows(H_atoms, args.threads)
+    GG = fs.fun.G.multiply(fs.fun.G).tocsc()
+    data = {"I": (Yf_I, truth_I), "M": (Yf_M, truth_bg)}
+    engines = {}
+    for tag, (Yf, tr) in data.items():
+        eng = engine_with(Yf, s["area_template"].households, s["area_template"].gq, N_A, kappa,
+                          blocks_model)
+        engines[tag] = eng
+        ev = eng.evaluate(theta0, U_kept, psi_true, gradient=False)
+        mean, blocks, _neg = tract_joint_moments(eng, ev, fs.fun, T0, GG, H_atoms)
+        sc = exact_scores(fs, mean, blocks, tr, expected_bg, kept, bg_tract_kept, nT)
+        sc.to_csv(out_dir / f"{'c6' if tag == 'I' else 'c7'}.csv.gz", index=False)
+        timing[f"c{'6' if tag == 'I' else '7'}"] = time.perf_counter() - t0
+    del H_atoms
+
+    # ---- C8, C9: U's MAP and Laplace at the true shares -------------------------
+    u_out = {}
+    for tag, name in (("I", "c8"), ("M", "c9")):
+        eng = engines[tag]
+        fit, _ = drv.map_fit(fit_cut_U, eng, theta0, tau, psi_true, None, args)
+        ev = eng.evaluate(theta0, fit.U, fit.psi, gradient=False)
+        info = cut_information(eng, ev, tau)
+        U_sd = np.sqrt(np.diag(np.linalg.inv(info))).reshape(fit.U.shape)
+        z = (fit.U - U_kept) / U_sd
+        u_out[name] = {"z": z.ravel(), "converged": bool(fit.converged),
+                       "grad_max": float(fit.grad_max), "iterations": int(fit.iterations)}
+        np.savez(out_dir / f"{name}.npz", z=z, U=fit.U, U_sd=U_sd, U_true=U_kept)
+        timing[name] = time.perf_counter() - t0
+
+    # ---- C10: the assembly (totals module, MAP, draws), reduced functionals -----
+    fs_r, cols_r = reduced_functionals(fs)
+    rng10 = np.random.default_rng([args.seed, TAG_S0, k, round(c * 1000), round(m * 1000), 4])
+    Lx = cholesky(Sx_kept, lower=True)
+    x_pub = {"I": N[keep] + Lx @ rng10.standard_normal(kept.size),
+             "M": hh_M[kept] + gq_true[kept]}
+    c10 = {}
+    for tag in ("I", "M"):
+        mean_t, cov_t = cut_totals(x_pub[tag], Sx_kept, N_A)
+        zt = (mean_t - N[keep]) / np.sqrt(np.maximum(np.diag(cov_t), 1e-300))
+        if tag == "M":
+            pd.DataFrame({"z": zt}).to_csv(out_dir / "c5.csv", index=False)
+        if not np.all(mean_t > 0):
+            raise SystemExit(f"C10 {tag}: the totals module gave a non-positive total")
+        psi = shares_to_psi(mean_t / N_A)
+        eng = engines[tag]
+        fit, _ = drv.map_fit(fit_cut_U, eng, theta0, tau, psi, None, args)
+        rngd = np.random.default_rng([args.seed, TAG_S0, k, round(c * 1000), round(m * 1000),
+                                      5 if tag == "I" else 6])
+        sample = tract_cut_posterior_samples(eng, theta0, fit, mean_t, cov_t, fs_r.fun, T0,
+                                             args.draws, rngd, joint=True, threads=args.threads)
+        tr = data[tag][1][:, cols_r]
+        sc = draw_scores(fs_r, sample.samples, tr, expected_bg[:, cols_r], bg_tract_kept, nT)
+        sc.to_csv(out_dir / f"c10{tag.lower()}.csv.gz", index=False)
+        c10[tag] = {"converged": bool(fit.converged), "seconds_per_draw": sample.seconds_per_draw}
+        timing[f"c10{tag.lower()}"] = time.perf_counter() - t0
+    info = {"setting": f"c{c:g}-t{m:g}", "replicate": k, "timing": timing,
+            "fits": {key: {kk: vv for kk, vv in v.items() if kk != "z"} for key, v in u_out.items()},
+            "c10": c10, "redraws": R4, "draws": args.draws, "provenance": drv.provenance(args)}
+    (out_dir / "done.json").write_text(json.dumps(info, indent=1, default=float))
+
+
+def s0_tasks(settings, replicates) -> list:
+    return [(c, m, k) for c, m in settings for k in range(replicates)]
+
+
+def s0_report(out, settings, args) -> None:
+    import json
+
+    import step6_s28_report as rep
+
+    root = args.results / "s0"
+    out("=== Stage S0 (DGP-A, Gaussian survey) ===")
+    for c, m in settings:
+        tag = f"c{c:g}-t{m:g}"
+        dirs = [root / tag / f"r{k}" for k in range(args.replicates)]
+        done = [d for d in dirs if (d / "done.json").exists()]
+        out()
+        out(f"##### {tag}: {len(done)} of {len(dirs)} replicates done")
+        if not done:
+            continue
+        # C4
+        q = sum(json.loads((d / "c4.json").read_text())["q"] for d in done)
+        n = sum(json.loads((d / "c4.json").read_text())["n"] for d in done)
+        hq = sum(json.loads((d / "c4.json").read_text())["hh_q"] for d in done)
+        hn = sum(json.loads((d / "c4.json").read_text())["hh_n"] for d in done)
+        hv = [json.loads((d / "c4.json").read_text())["hh_var_ratio"] for d in done]
+        rows = pd.concat([pd.read_csv(d / "c4_rows.csv.gz") for d in done], ignore_index=True)
+        rows["bin"] = pd.cut(rows["true"], [-0.5, 0.5, 3, 10, 30, 100, 300, 1000, np.inf], right=False)
+        vr = rows.groupby("bin", observed=True).apply(lambda g: g.emp.sum() / g.th.sum())
+        ok4 = vr.between(0.95, 1.05).all() and 0.97 <= q / n <= 1.03
+        out(f"C4 {'PASS' if ok4 else 'FAIL'}: q/n {q / n:.4f} (pooled, the own survey); "
+            f"households q/n {hq / hn:.3f}, variance ratio {np.mean(hv):.3f}; "
+            "leaf variance ratio by true count:")
+        out(vr.round(4).to_string())
+        # C5
+        z = pd.concat([pd.read_csv(d / "c5.csv") for d in done]).z.to_numpy()
+        cov90 = float(np.mean(np.abs(z) <= 1.6449))
+        ok5 = 0.9 <= z.std() <= 1.1 and 0.85 <= cov90 <= 0.95
+        out(f"C5 {'PASS' if ok5 else 'FAIL'}: totals module z sd {z.std():.3f}, mean "
+            f"{z.mean():.3f}, 90% coverage {cov90:.3f} ({z.size} block groups)")
+        # C6, C7, C10
+        for name, every in (("c6", True), ("c7", False), ("c10i", False), ("c10m", False)):
+            fr = [pd.read_csv(d / f"{name}.csv.gz") for d in done if (d / f"{name}.csv.gz").exists()]
+            if not fr:
+                continue
+            dd = pd.concat(fr, ignore_index=True)
+            bad = ~np.isfinite(dd["e"])
+            dd = dd[~bad]
+            verdict = True
+            out(f"{name.upper()} ({'every bin ruled' if every else 'bins from 3 ruled'}; "
+                f"{int(bad.sum())} cells with sd 0 left out)")
+            for cls_name, sel in (("cells", dd["cls"] != "total"), ("totals", dd["cls"] == "total")):
+                for lev, g in dd[sel].groupby("level"):
+                    t = rep.binned(g)
+                    if every:
+                        t["item1"] = np.where(t["err2"].between(0.8, 1.25), "ok", "FAIL")
+                        t["item2"] = np.where(t["cover90"].between(0.85, 0.95)
+                                              & t["cover50"].between(0.42, 0.58), "ok", "FAIL")
+                        t["item3"] = np.where(t["tail3"] <= 0.01, "ok", "FAIL")
+                    fail = (t[["item1", "item2", "item3"]] == "FAIL").any().any()
+                    if cls_name == "cells":
+                        verdict &= not fail
+                    out(f"  {cls_name}, {lev}")
+                    out(t.round(3).to_string())
+            out(f"{name.upper()} {'PASS' if verdict else 'FAIL'} (cells)")
+        # C8, C9
+        for name in ("c8", "c9"):
+            zs = np.concatenate([np.load(d / f"{name}.npz")["z"].ravel() for d in done
+                                 if (d / f"{name}.npz").exists()])
+            over = float(np.mean(np.abs(zs) > 1.96))
+            ok = 0.9 <= zs.std() <= 1.1 and 0.04 <= over <= 0.06 and abs(zs.mean()) <= 0.05
+            out(f"{name.upper()} {'PASS' if ok else 'FAIL'}: z_U sd {zs.std():.3f}, share "
+                f"|z|>1.96 {over:.3f}, mean {zs.mean():.3f} ({zs.size} coordinates)")
+        conv = [json.loads((d / "done.json").read_text()) for d in done]
+        out("MAP converged: " + ", ".join(
+            f"r{x['replicate']}: c8 {x['fits']['c8']['converged']}, c9 {x['fits']['c9']['converged']},"
+            f" c10i {x['c10']['I']['converged']}, c10m {x['c10']['M']['converged']}" for x in conv))
+
+
 def main() -> None:
     parser = drv.build_parser()
     parser.add_argument("--settings", nargs="+", required=True, help="c:tau_multiple pairs")
-    parser.add_argument("--components", nargs="+", choices=("c1", "c2", "c3"), required=True)
-    parser.add_argument("--report", type=Path, required=True)
+    parser.add_argument("--components", nargs="+", choices=("c1", "c2", "c3"), default=[])
+    parser.add_argument("--report", type=Path, default=None,
+                        help="the report (a stage's task writes task.txt in its directory)")
     parser.add_argument("--c3-draws", type=int, default=1000)
     parser.add_argument("--c3-block-groups", type=int, default=10)
+    parser.add_argument("--stage", choices=("s0",), default=None,
+                        help="s0: DGP-A with the Gaussian survey, C4-C10")
+    parser.add_argument("--task", type=int, default=None,
+                        help="the stage's task (setting, replicate) to run; without it, the "
+                             "stage's report from --results")
+    parser.add_argument("--results", type=Path, default=None)
+    parser.add_argument("--redraws", type=int, default=400, help="C4's survey redraws")
     args = parser.parse_args()
     os.environ.setdefault(OFFLINE_ENV, "1")
     settings = [tuple(map(float, x.split(":"))) for x in args.settings]
+    if args.report is None and args.task is None:
+        raise SystemExit("--report is needed (except for a stage's task)")
     lines = []
 
     def out(text=""):
@@ -255,6 +701,27 @@ def main() -> None:
         write_text(args.report, "\n".join(lines) + "\n")
 
     pd.set_option("display.width", 200)
+    if args.stage is not None:
+        if args.results is None:
+            raise SystemExit("--stage needs --results")
+        tasks = s0_tasks(settings, args.replicates)
+        if args.task is None:
+            s0_report(out, settings, args)
+            out("done")
+            return
+        if not 0 <= args.task < len(tasks):
+            raise SystemExit(f"--task {args.task}: {len(tasks)} tasks (--array=0-{len(tasks) - 1})")
+        c, m, k = tasks[args.task]
+        out_dir = args.results / "s0" / f"c{c:g}-t{m:g}" / f"r{k}"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        (out_dir / "done.json").unlink(missing_ok=True)
+        args.report = out_dir / "task.txt"
+        out(f"§29 stage S0: c{c:g}-t{m:g} replicate {k}")
+        (args.out / str(args.puma)).mkdir(parents=True, exist_ok=True)
+        drv.setup(args)
+        run_s0_task(args, c, m, k, out_dir)
+        out(f"done; {out_dir}")
+        return
     (args.out / str(args.puma)).mkdir(parents=True, exist_ok=True)
     drv.setup(args)
     out(f"§29 stage 1: settings {args.settings}, {args.replicates} replicates, "
