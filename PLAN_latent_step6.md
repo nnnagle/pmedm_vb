@@ -2007,3 +2007,29 @@ C4–C10 after their results are in this section; then S1.
   against 40,000 simulated draws on a small example: within 1%);
   ``step6_components.py --components c1 c2 c3``. C3's shape: 1000 draws in
   10 block groups spread over the kept ones, replicate 0 of each setting.
+* **Stage 1's results** (`~/s6_c123.txt`, commit `80df9fa`; both settings,
+  10 replicates):
+  - **C1 passes exactly** (0 difference on 7880 kept rows, every replicate).
+  - **C2 passes** (max |p| difference 1.5e-15; means 2e-14): DGP-A and the
+    engine have the same mean structure. **But the model's support is not
+    today's SBG-M's.** The log base is finite on all 155,047 atoms
+    (`γ` > 0); the PUMA's records are 2,329 of them, and at `U_true` the
+    model puts a median 0.82 (0.52–0.98 over block groups) of each block
+    group's mass **off** the PUMA's records. Today's SBG-M (records only)
+    therefore differs from the model's mean structure everywhere: by
+    DGP-A's expected count, SBG-M's means are lower for small cells and
+    higher for large (mean relative difference −0.59 below 0.1, −0.18 at
+    3–10, +0.10 to +0.13 above 100; mean |relative| 0.12 above 1000 to 0.92
+    below 0.1), much the same in both settings. Every SBG-M experiment of
+    §25–28 had this misspecification of the mean structure. Whether it
+    explains §27–28's misscaling is for the S0 stage (DGP-A) to show;
+    which support is realistic for the real data is a separate question.
+  - **C3's moments pass exactly** (variance ratio 1 to 4e-16, means equal):
+    the model's Gaussian has the Dirichlet-multinomial's mean and
+    covariance. **The shape** (reported only below 3 by the rule, but
+    notable above): the draws inside the Gaussian's central 50% interval,
+    nominal 0.50, are 0.67 (c 2) and 0.92 (c 0.25) at expected count 3–10,
+    0.52 and 0.87 at 10–30, 0.51 and 0.57 at 30–100, about 0.50 above;
+    skewness 2.7 and 6.3 at 3–10. So the Gaussian is a poor shape for the
+    counts below about 10 (c 2) and 30 (c 0.25), which bears on §0's bins
+    from 3 at c 0.25 (§28 item 4).
