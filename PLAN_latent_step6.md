@@ -1857,3 +1857,26 @@ stale under the provenance rule; none needs rerunning.
 * **Report** (``step6_s28_report.py``): §0's bins by expected count, items
   1–3 marked per bin from 3, a verdict per setting and arm (cells; totals
   beside), and §1's two facts when both oracle arms are given.
+* **The redraws' results** (20 replicates, commit `bb3dd18`; 6040 leaf rows
+  each, 400 redraws in 10–12 s on 8 processes):
+  - rows with every error 0: 1039–1338 (c 2) and 1993–2241 (c 0.25) per
+    replicate, the true zeros' count (on average 1147 and 2141 true-zero
+    leaves);
+  - the bias's share of the second moments 0.21–0.29%;
+  - shrinkage intensity per tract, median 0.20–0.23 (c 2) and 0.11–0.13
+    (c 0.25);
+  - the redraws' variance over the variance model's at the truth, by true
+    count (range over replicates in brackets), much the same in both
+    settings and levels: 1.05–1.16 for 0.5–100 (0.94–1.22), 0.96–1.07 for
+    100–300, 0.78–0.88 for 300–1000 (0.72–0.91), 0.59–0.70 above 1000
+    (0.55–0.77). Item 5's single-survey figures confirmed with the noise
+    removed: the model's diagonal is about 10–15% short below 100 and
+    overstates the largest cells by 1.2–1.7×.
+  - So the large cells' overconfidence (§27 item 5) is not a diagonal that
+    is too small there: it is too large. `oracle-block` keeps the oracle's
+    variances, so the two arms still separate the correlation from the
+    variances.
+  - The oracle knows the true zeros (variance `ω²` alone, 19% of leaves at
+    c 2, 35% at c 0.25), which the published data cannot show (a published
+    0 can be a sampled 0). Bins below 3 are therefore read with that in
+    mind; they are reported only (§0 item 4).
