@@ -8,7 +8,7 @@
 #SBATCH --cpus-per-task=16
 #SBATCH --mem=64G
 #SBATCH --time=12:00:00
-#SBATCH --output=/lustre/isaac24/proj/UTK0533/pmedm_vb_runs/latent/slurm-%j.log
+#SBATCH --output=/lustre/isaac24/proj/UTK0533/pmedm_vb_runs/latent/logs/slurm-%j.log
 
 # Step 5b, phase 3: the regional run of the joint MCMC of U and C given the
 # totals (PLAN_latent_step5b.md version 3, section 4 item 3 and section 8's

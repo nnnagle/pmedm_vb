@@ -8,7 +8,7 @@
 #SBATCH --cpus-per-task=16
 #SBATCH --mem=64G
 #SBATCH --time=12:00:00
-#SBATCH --output=/lustre/isaac24/proj/UTK0533/pmedm_vb_runs/latent/slurm-%j.log
+#SBATCH --output=/lustre/isaac24/proj/UTK0533/pmedm_vb_runs/latent/logs/slurm-%j.log
 
 # Step 5b, phase 2: the pilot of the joint MCMC of U and C given the totals
 # (PLAN_latent_step5b.md section 4 item 2), simulation S, replicate 0, the

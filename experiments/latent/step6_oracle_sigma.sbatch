@@ -8,7 +8,7 @@
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=24G
 #SBATCH --time=02:00:00
-#SBATCH --output=/lustre/isaac24/proj/UTK0533/pmedm_vb_runs/latent/slurm-%A_%a.log
+#SBATCH --output=/lustre/isaac24/proj/UTK0533/pmedm_vb_runs/latent/logs/slurm-%A_%a.log
 
 # §28 item 1 (PLAN_latent_step6.md): the oracle Sigma's redraws
 # (step6_oracle_sigma.py) on --cpus-per-task processes. In a job array, task

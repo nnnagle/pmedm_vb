@@ -8,7 +8,7 @@
 #SBATCH --cpus-per-task=1
 #SBATCH --mem=16G
 #SBATCH --time=02:00:00
-#SBATCH --output=/lustre/isaac24/proj/UTK0533/pmedm_vb_runs/latent/slurm-profile-%j.log
+#SBATCH --output=/lustre/isaac24/proj/UTK0533/pmedm_vb_runs/latent/logs/slurm-profile-%j.log
 
 # Profile one step 6 stage 2 unit on CPU (experiments/profile/step6_profile.py),
 # BLAS threads = --cpus-per-task. Arguments go to the script: its own, then --

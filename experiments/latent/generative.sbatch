@@ -9,7 +9,7 @@
 #SBATCH --mem=32G
 #SBATCH --time=04:00:00
 #SBATCH --constraint=intel
-#SBATCH --output=/lustre/isaac24/proj/UTK0533/pmedm_vb_runs/latent/slurm-%j.log
+#SBATCH --output=/lustre/isaac24/proj/UTK0533/pmedm_vb_runs/latent/logs/slurm-%j.log
 
 # PLAN_generative.md §6: the simulator's checks (experiments/latent/generative.py).
 #

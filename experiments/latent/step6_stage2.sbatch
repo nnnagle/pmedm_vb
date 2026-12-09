@@ -8,7 +8,7 @@
 #SBATCH --cpus-per-task=16
 #SBATCH --mem=160G
 #SBATCH --time=24:00:00
-#SBATCH --output=/lustre/isaac24/proj/UTK0533/pmedm_vb_runs/latent/slurm-%j.log
+#SBATCH --output=/lustre/isaac24/proj/UTK0533/pmedm_vb_runs/latent/logs/slurm-%j.log
 
 # Step 6's stage 2 at block-group scale (PLAN_latent_step6.md version 17,
 # section 24); arguments go to experiments/latent/step6_stage2.py. First the

@@ -8,7 +8,7 @@
 #SBATCH --cpus-per-task=1
 #SBATCH --mem=8G
 #SBATCH --time=04:00:00
-#SBATCH --output=/lustre/isaac24/proj/UTK0533/pmedm_vb_runs/latent/slurm-%A_%a.log
+#SBATCH --output=/lustre/isaac24/proj/UTK0533/pmedm_vb_runs/latent/logs/slurm-%A_%a.log
 
 # Step 6's stage 2 (PLAN_latent_step6.md section 24) as a job array: each
 # task runs --units-per-task units side by side (step6_stage2.py --unit

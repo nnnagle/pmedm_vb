@@ -9,7 +9,7 @@
 #SBATCH --mem=32G
 #SBATCH --time=04:00:00
 #SBATCH --constraint=intel
-#SBATCH --output=/lustre/isaac24/proj/UTK0533/pmedm_vb_runs/latent/slurm-%A_%a.log
+#SBATCH --output=/lustre/isaac24/proj/UTK0533/pmedm_vb_runs/latent/logs/slurm-%A_%a.log
 
 # Section 29's stage S0 (PLAN_latent_step6.md): DGP-A with the Gaussian
 # survey, components C4-C10, one (setting, replicate) per array task

@@ -9,7 +9,7 @@
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=16G
 #SBATCH --time=00:30:00
-#SBATCH --output=/lustre/isaac24/proj/UTK0533/pmedm_vb_runs/latent/slurm-bench-gpu-%j.log
+#SBATCH --output=/lustre/isaac24/proj/UTK0533/pmedm_vb_runs/latent/logs/slurm-bench-gpu-%j.log
 
 # The dense-kernel benchmark of experiments/profile/step6_profile.py (bench
 # mode) on a GPU, at a CPU profile's sizes, float64: numpy on this node's 4
