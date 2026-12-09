@@ -1,6 +1,6 @@
 # Plan: a fully generative model (branch `generative-model`)
 
-> **Status: draft, for approval.** Change it only when the plan itself
+> **Status: approved (version 9).** Change it only when the plan itself
 > changes, and record each change below.
 >
 > | version | date | change |
@@ -13,6 +13,7 @@
 > | 6 | 2026-12-09 | GQ (the user): tract totals `G_t` fixed at the published B26001 (near a frame quantity, D&M §11.5); the split across a tract's block groups drawn concentrated (form open); the GQ weighting constrained to the true `G_t` by tract × major type, with no post-stratification (the ACS's is at state × major type, ignored) |
 > | 7 | 2026-12-09 | the GQ split within a tract by the Dirichlet-multinomial with small `β` (the user); the vacancy effect `e_b` dropped, with a reported check V1 against the real data; households and GQ to differ at every level (the user): the PUMA level (one `θ_P` from step 1) marked open |
 > | 8 | 2026-12-09 | GQ (the user): no PUMA tilt and no block-group tilt (no pooling); a block group's GQ from the statewide GQ distribution with `γ^d`, varying only through the Dirichlet; households keep step 1's `θ_P` and `u^H_b` |
+> | 9 | 2026-12-09 | approved (the user: "sounds good"), with `β` = 0.5 |
 >
 > "Derived here" marks derivations made for this project, not taken from
 > the literature. "From memory" marks a literature claim not yet checked
@@ -212,7 +213,7 @@ post-stratification).
    `kern100`'s 0.2841 (`STEP3b_latent.qmd`).
 2. `A_b`: the published housing units (B25001), rounded.
 3. `s`: the PUMA's published vacancy rate (B25002).
-4. `G_t`: the published B26001, rounded; the split's `β`: open (§8 item 1).
+4. `G_t`: the published B26001, rounded; the split's `β` = 0.5.
 5. Replicates of the truth: 10 per setting (as §29); survey redraws per
    truth: 400 for the checks in §6.
 
@@ -245,9 +246,8 @@ the component ladder of `PLAN_latent_step6.md` §29 against this simulator:
 
 ## 8. For approval
 
-1. §1 L2–L3 for the vacant atom and GQ. Open within it:
-   * **The GQ split's `β`** (a setting: published block-group GQ counts are
-     rare).
+1. §1 L2–L3 for the vacant atom and GQ (`β` = 0.5, a setting: published
+   block-group GQ counts are rare).
 2. §1 L5's order and the controls.
 3. §2's simplifications.
 4. §4's code locations (a new module under `latent/`).
