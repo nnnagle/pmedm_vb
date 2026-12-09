@@ -11,6 +11,7 @@
 > | 4 | 2026-12-09 | the tract frame step restored, for housing units only (the user; D&M §11.11 steps 1 and 5, Table 11-8): GREG to the tract's true housing units in tracts with at least 300, before the PUMA controls; the administrative-record counts left out |
 > | 5 | 2026-12-09 | separate block-group tilts for households and GQ (the user): `u_b^H`, `u_b^G` independent, own variances; the vacancy effect `e_b` and the GQ totals `G_b` marked open (§8: `e_b` may not be separable from the Dirichlet; the working rule spreads GQ across block groups) |
 > | 6 | 2026-12-09 | GQ (the user): tract totals `G_t` fixed at the published B26001 (near a frame quantity, D&M §11.5); the split across a tract's block groups drawn concentrated (form open); the GQ weighting constrained to the true `G_t` by tract × major type, with no post-stratification (the ACS's is at state × major type, ignored) |
+> | 7 | 2026-12-09 | the GQ split within a tract by the Dirichlet-multinomial with small `β` (the user); the vacancy effect `e_b` dropped, with a reported check V1 against the real data; households and GQ to differ at every level (the user): the PUMA level (one `θ_P` from step 1) marked open |
 >
 > "Derived here" marks derivations made for this project, not taken from
 > the literature. "From memory" marks a literature claim not yet checked
@@ -90,9 +91,10 @@ with `p_b^hh` = L2's `p^H_b` and `s_b` the
 block group's vacancy share. By the Dirichlet's aggregation property
 (standard), the vacant count is then `DirMult(A_b, α_b (1 − s_b, s_b))`
 (beta-binomial) and, given the number of households `H_b`, their
-composition is `DirMult(H_b, α_b (1 − s_b) p_b^hh)`. The vacancy share gets
-a logistic-normal block-group effect around the PUMA's rate:
-`logit s_b = r_vac + e_b`, `e_b ~ N(0, τ_s²)`.
+composition is `DirMult(H_b, α_b (1 − s_b) p_b^hh)`. `s_b` = the PUMA's
+rate `s` in every block group (the user, 2026-12-09: no block-group vacancy
+effect; checked by V1, §6), so vacancy varies across block groups through
+the Dirichlet alone.
 
 **GQ persons:** `DirMult(G_b, α^GQ_b p^G_b)`.
 
@@ -201,8 +203,7 @@ post-stratification).
 1. `(c, τ_H)`: as §29, `c` ∈ {2, 0.25}; `τ_H` = 2 × `τ_ref`, `τ_ref` now
    `kern100`'s 0.2841 (`STEP3b_latent.qmd`).
 2. `A_b`: the published housing units (B25001), rounded.
-3. `r_vac`: the logit of the PUMA's published vacancy rate (B25002).
-   `τ_s`: open (§8 item 1).
+3. `s`: the PUMA's published vacancy rate (B25002).
    `τ_G`: open (§8 item 1).
 4. `G_t`: the published B26001, rounded; the split's `β`: open (§8 item 1).
 5. Replicates of the truth: 10 per setting (as §29); survey redraws per
@@ -223,6 +224,7 @@ target.
 | G5 | L5 weights | every control met (each step's targets) in every redraw and replicate; the estimates' mean over redraws against the truth, by cell and expected-count bin | relative gap ≤ 1e-8; bias reported |
 | G6 | L5 replicates | `E v̂` against the redraws' variance of `Ŷ`, by cell and bin; the distribution of `v̂ / Var(Ŷ)` (an empirical `ν`) | reported (a property of the design, not a bug test) |
 | G7 | L6 publication | aggregate rows equal the sums of their leaves; zero estimates carry `w·k` | exact |
+| V1 | L3 vacancy against the real data | on the real B25002 block groups, the spread of vacancy rates beyond their replicate variances, against the Dirichlet-multinomial's alone at `c` 2 and 0.25 (the user: `e_b` dropped, but checked) | reported |
 | G8 | L5–L6 against the real data | by tract and block group, the medians of housing units' replicate variance over their estimate (real: 7.3, 11.9), over occupied units' (0.98, 1.00), and vacant over occupied (0.17, 0.07) (`PLAN_latent_step6.md` §23) | reported |
 
 ## 7. Phase 2, outline only (planned after phase 1)
@@ -237,18 +239,18 @@ the component ladder of `PLAN_latent_step6.md` §29 against this simulator:
 ## 8. For approval
 
 1. §1 L2–L3 for the vacant atom and GQ. Open within it:
-   * **`e_b`** (the vacant atom's tilt, the analogue of `u_b`: the vacant
-     atom has no `z`). For one share, `e_b` and the Dirichlet inflate the same
-     variance and differ only in how it grows with `A_b` (derived here), so
-     they may not be separable. Either drop `e_b`, or keep it only if the
-     real block groups' excess spread in vacancy (B25002, beyond sampling
-     variance) exceeds what the Dirichlet alone gives at `c` 2 and 0.25 (a
-     small check on ISAAC).
-   * **The GQ split within a tract:** the Dirichlet-multinomial with `β`
-     (its value a setting: published block-group GQ counts are rare), or all
-     of a tract's GQ in one block group chosen at random.
-   * **`τ_G`**, and whether GQ need their own `θ_P` (step 1 fitted one `θ_P`
-     over all atoms).
+   * **The GQ split's `β`** (a setting: published block-group GQ counts are
+     rare).
+   * **GQ at the PUMA level.** Households and GQ are to differ at every level
+     (the user). Step 1 fitted one `θ_P` over all atoms. Proposed for phase
+     1: GQ get no PUMA tilt (the statewide GQ distribution with `γ^d`),
+     households keep step 1's `θ_P`.
+   * **`τ_G`**: proposed well below `τ_H`, or 0 (little is published about
+     GQ residents, so a large GQ tilt could not be recovered); a modelling
+     choice, not from data.
+   * **`kern100` over GQ atoms:** whether the basis, built over all atoms'
+     positions, describes the GQ atoms' region; to be checked from step 1's
+     saved basis.
 2. §1 L5's order and the controls.
 3. §2's simplifications.
 4. §4's code locations (a new module under `latent/`).
