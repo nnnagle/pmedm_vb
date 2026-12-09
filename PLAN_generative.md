@@ -12,6 +12,7 @@
 > | 5 | 2026-12-09 | separate block-group tilts for households and GQ (the user): `u_b^H`, `u_b^G` independent, own variances; the vacancy effect `e_b` and the GQ totals `G_b` marked open (§8: `e_b` may not be separable from the Dirichlet; the working rule spreads GQ across block groups) |
 > | 6 | 2026-12-09 | GQ (the user): tract totals `G_t` fixed at the published B26001 (near a frame quantity, D&M §11.5); the split across a tract's block groups drawn concentrated (form open); the GQ weighting constrained to the true `G_t` by tract × major type, with no post-stratification (the ACS's is at state × major type, ignored) |
 > | 7 | 2026-12-09 | the GQ split within a tract by the Dirichlet-multinomial with small `β` (the user); the vacancy effect `e_b` dropped, with a reported check V1 against the real data; households and GQ to differ at every level (the user): the PUMA level (one `θ_P` from step 1) marked open |
+> | 8 | 2026-12-09 | GQ (the user): no PUMA tilt and no block-group tilt (no pooling); a block group's GQ from the statewide GQ distribution with `γ^d`, varying only through the Dirichlet; households keep step 1's `θ_P` and `u^H_b` |
 >
 > "Derived here" marks derivations made for this project, not taken from
 > the literature. "From memory" marks a literature claim not yet checked
@@ -48,18 +49,25 @@ footnote 1); deletes are left out (§2, row 10).
 
 ### L1. PUMA
 
-`q^P_i ∝ q_i γ^{d(P,i)} exp(θ_P'h(z_i))`, `h` = `kern100`, `γ` = 0.5,
-`θ_P` fixed at step 1's value (the truth of the simulator).
+Household atoms: `q^P_i ∝ q_i γ^{d(P,i)} exp(θ_P'h(z_i))`, `h` = `kern100`,
+`γ` = 0.5, `θ_P` fixed at step 1's value (the truth of the simulator; step 1
+fitted it over all atoms). GQ atoms: no tilt (L2).
 
 ### L2. Block group
 
-Separate, independent tilts for household atoms and GQ atoms (the user,
-2026-12-09):
+Households and GQ differ at every level (the user, 2026-12-09):
 
-`p^H_bi ∝ q^P_i exp(u^H_b'g(z_i))` over household atoms, `u^H_b ~ N(0, τ_H²I)`;
-`p^G_bi ∝ q^P_i exp(u^G_b'g(z_i))` over GQ atoms, `u^G_b ~ N(0, τ_G²I)`;
+* **Households:** `p^H_bi ∝ q^P_i exp(u^H_b'g(z_i))` over household atoms,
+  `u^H_b ~ N(0, τ_H²I)`, **`g` = `kern100`** (= `h`; model version 2's
+  case), `q^P` L1's PUMA tilt.
+* **GQ:** no PUMA tilt and no block-group tilt (the user: pooling of GQ is
+  not important; little beyond age and sex is known about GQ residents):
+  `p^G_bi ∝ q_i γ^{d(P,i)}` over GQ atoms, the same in every block group. A
+  block group's GQ vary only through the Dirichlet (L3), whose small
+  concentration draws them from few distinct records, each repeated, much
+  as a facility's residents are alike (derived here).
 
-**`g` = `kern100`** (= `h`; model version 2's case). The share of GQ
+ The share of GQ
 persons among a block group's units does not come from these: housing units
 and GQ persons have separate, fixed totals (L3). The PUMA and block-group levels on one basis
 are identified as a common mean plus deviations, given many block groups.
@@ -204,7 +212,6 @@ post-stratification).
    `kern100`'s 0.2841 (`STEP3b_latent.qmd`).
 2. `A_b`: the published housing units (B25001), rounded.
 3. `s`: the PUMA's published vacancy rate (B25002).
-   `τ_G`: open (§8 item 1).
 4. `G_t`: the published B26001, rounded; the split's `β`: open (§8 item 1).
 5. Replicates of the truth: 10 per setting (as §29); survey redraws per
    truth: 400 for the checks in §6.
@@ -241,16 +248,6 @@ the component ladder of `PLAN_latent_step6.md` §29 against this simulator:
 1. §1 L2–L3 for the vacant atom and GQ. Open within it:
    * **The GQ split's `β`** (a setting: published block-group GQ counts are
      rare).
-   * **GQ at the PUMA level.** Households and GQ are to differ at every level
-     (the user). Step 1 fitted one `θ_P` over all atoms. Proposed for phase
-     1: GQ get no PUMA tilt (the statewide GQ distribution with `γ^d`),
-     households keep step 1's `θ_P`.
-   * **`τ_G`**: proposed well below `τ_H`, or 0 (little is published about
-     GQ residents, so a large GQ tilt could not be recovered); a modelling
-     choice, not from data.
-   * **`kern100` over GQ atoms:** whether the basis, built over all atoms'
-     positions, describes the GQ atoms' region; to be checked from step 1's
-     saved basis.
 2. §1 L5's order and the controls.
 3. §2's simplifications.
 4. §4's code locations (a new module under `latent/`).
