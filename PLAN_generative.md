@@ -1,0 +1,225 @@
+# Plan: a fully generative model (branch `generative-model`)
+
+> **Status: draft, for approval.** Change it only when the plan itself
+> changes, and record each change below.
+>
+> | version | date | change |
+> |---|---|---|
+> | 1 | 2026-12-09 | drafted: the generative pathway as decided with the user (§1), the simplifications (§2), the pinned items (§3), the simulator's build and checks (§4–6); the likelihood and the inference ladder outlined only (§7) |
+>
+> "Derived here" marks derivations made for this project, not taken from
+> the literature. "From memory" marks a literature claim not yet checked
+> against its source. *D&M* is *ACS and PRCS Design and Methodology*,
+> version 4.0, 20 December 2024 (ch. 4 and ch. 11 read for this draft).
+
+## 0. Goal
+
+The user's words (`HANDOFF_generative.md` §1): "a latent distribution over
+atoms, which generates a population, which is then sampled, and aggregated;
+the available data are a selection of aggregates and a replicate variance
+estimate", and "make sure that our posterior matches the DGP".
+
+Two phases, in order: **(1)** build the generative pathway as a forward
+simulator, layer by layer, each layer checked against its own definition;
+**(2)** test inference of each part against it, one component at a time,
+everything upstream at the truth, stopping at the first failure
+(`PLAN_latent_step6.md` §29's rule). This plan fixes phase 1; phase 2 gets
+its own section once phase 1's results are in.
+
+One PUMA (4701502), as step 6.
+
+## 1. The pathway (decided with the user, 2026-12-09)
+
+### L0. Atoms (known)
+
+The statewide PUMS records: household atoms and group-quarters (GQ) person
+atoms, each with its design weight `q_i`, its stage 1 position `z_i` and its
+contributions `t_i` to every table cell. Two **status atoms** are added for
+the address frame: **vacant** and **delete** (D&M ch. 11 §11.9, footnote 1:
+deletes are demolished, condemned or uninhabitable living quarters,
+nonexistent addresses, and commercial, storage or GQ addresses). They have no
+`z` and contribute only to housing-unit and occupancy cells (vacant) or to
+nothing (delete).
+
+### L1. PUMA
+
+`q^P_i ∝ q_i γ^{d(P,i)} exp(θ_P'h(z_i))`, `h` = `kern100`, `γ` = 0.5,
+`θ_P` fixed at step 1's value (the truth of the simulator).
+
+### L2. Block group
+
+`p_bi ∝ q^P_i exp(u_b'g(z_i))`, `u_b ~ N(0, τ²I)`, **`g` = `kern100`**
+(= `h`; model version 2's case). The PUMA and block-group levels on one basis
+are identified as a common mean plus deviations, given many block groups.
+Note for later: step 3b (`STEP3b_latent.qmd`) found `kern100` deviations
+worse than `kern30` on held-out joint structure in the earlier, non-generative
+model, with local optima and about 5× the compute.
+
+### L3. Atom-level variation, and the population
+
+**The frame:** `A_b` addresses per block group, fixed (D&M ch. 4 §4.3: the
+frame is the Master Address File, held at block level). Each address is a
+household, vacant, or a delete. GQ persons are given per block group, `G_b`,
+from their own frame.
+
+**Addresses** (proposal, derived here): one Dirichlet-multinomial over the
+household atoms and the two status atoms,
+
+`counts_b ~ DirMult(A_b, α_b π_b)`,
+`π_b = (s_b^hh p_b^hh, s_b^vac, s_b^del)`,
+
+with `p_b^hh` L2's distribution restricted to household atoms and
+`s_b = (s^hh, s^vac, s^del)` the block group's status shares. By the
+Dirichlet's aggregation property (standard), the status counts are then
+`DirMult(A_b, α_b s_b)` and, given the number of households `H_b`, their
+composition is `DirMult(H_b, α_b s_b^hh p_b^hh)`. The status shares get a
+logistic-normal block-group effect around PUMA rates:
+`log(s^vac/s^hh) = r_vac + e_b,vac`, `log(s^del/s^hh) = r_del + e_b,del`,
+`e_b ~ N(0, τ_s² I)`.
+
+**GQ persons:** `DirMult(G_b, α^GQ_b p_b^GQ)`, `p_b^GQ` L2's distribution
+restricted to GQ atoms.
+
+**Overdispersion:** `α_b = κ A_b / A_P`, `κ = c n_P` (as §29's DGP-A, with
+addresses in place of units); the same rule for GQ with `G_b`.
+
+Housing units (`A_b` − deletes), households and vacant units are therefore
+random; in the real data they are all estimates.
+
+### L4. Sample (constant rates)
+
+* Sort: tract, then block group, then at random (the user, 2026-12-09: the
+  real sort is geographic, but that needs an unobserved geographic layer).
+* **Systematic** 1-in-8 from a random start over the addresses and the GQ
+  persons in that order (the code's `PI` = 1/8).
+* Households self-respond with probability 0.55; the rest, and every vacant
+  unit and delete, form the CAPI universe; a **systematic** 1-in-3 CAPI
+  subsample of it in sampling order (factor 3, the others 0); a subsampled
+  household completes with probability 0.63; a subsampled vacant unit or
+  delete is identified (D&M §11.9: "it is assumed that all vacant units and
+  deletes are properly identified in the field"). GQ persons respond with
+  probability 0.74. (The code's constants, `block_groups.py`.)
+
+### L5. Estimation (controls known exactly at the PUMA)
+
+In order, after D&M ch. 11 (`§` its sections), each weight one per unit:
+
+1. Base weight `8 ×` the CAPI factor.
+2. Noninterview adjustment by tract (cells collapsed to at least 10
+   responding households, as `noninterview_cells`); vacant units and deletes
+   keep their weight (§11.9).
+3. **Tract frame step** (§11.11, 5-year): in tracts with at least 300
+   addresses, the weights of interviews, vacant units and deletes calibrated
+   (GREG) to the tract's true address count.
+4. **Housing units** (§11.10, HPF): occupied plus vacant units scaled to the
+   PUMA's true housing units (the user: PUMA controls as if from the
+   Population Estimates Program, taken as exact).
+5. **Persons** (§11.10): household units raked to the PUMA's true household
+   population and persons by sex × broad age (the code's six bands), with the
+   households' estimate controlled to the estimate of occupied units.
+6. **GQ** (§11.5): GQ persons post-stratified to the PUMA's true GQ
+   population by the two major types the atoms carry (institutional,
+   noninstitutional).
+7. **Replicates:** 80 successive difference replicates
+   (`sdr_factors`, `hadamard_paley`), factors on every selected address and
+   GQ person in sampling order, steps 1–6 repeated per replicate.
+
+### L6. Publication: the data
+
+For a selection of cells at block group and tract: `Ŷ` (the full-sample
+weighted totals) and `v̂ = (4/80) Σ_r (Ŷ_r − Ŷ)²`; a cell estimated as zero
+gets the Census zero-count variance `w·k` (`census_data_sources.md` §3), `w`
+the simulation's average final weight, `k` by the area's population (4 for
+block groups under 5,000). The cells: step 6's fitted tables (block group
+B01001, B03002, B08301, B19001, B25003, C24010; tract only B17024, B23001,
+B26001), **B25001 and B25002** (housing units, occupancy: now data like any
+other table), and the held-out sets B1 and B2 (`heldout_split.py`).
+
+## 2. Deliberate simplifications (known gaps from the real ACS)
+
+| | ACS (D&M) | here |
+|---|---|---|
+| 1 | geographic sort within tract (tract, block, street, house number; ch. 4) | random within block group |
+| 2 | 16 block sampling strata, 0.5–15% a year (Table 4-2) | one rate, 1/8 |
+| 3 | CAPI rates by tract and mailability, 33.3–66.7% (Table 4-4) | one rate, 1/3; no mailability |
+| 4 | response and completion vary | constant |
+| 5 | GQ a separate state-level sample, small facilities whole, large in groups of 10 (§4.5–4.7) | GQ persons in the address sort, one rate |
+| 6 | noninterview cells tract × building type | tract only |
+| 7 | controls are PEP estimates by subcounty area and weighting area; race/Hispanic origin × sex × age (up to 156 cells) | the truth, at the PUMA; sex × broad age |
+| 8 | tract calibration also to administrative-record age/sex and race/ethnicity counts | address counts only |
+| 9 | person weights can differ within a household; the housing unit's weight is the householder's | one weight per unit |
+
+## 3. Pinned (not in phase 1)
+
+* **The PUMA's PUMS records.** The PUMA's distribution over atoms has two
+  sources of information (the user, 2026-12-09): **(1)** the published
+  tables, and **(2)** the PUMA's PUMS sample. In the pathway the PUMS records
+  are a subsample of the same responses that make the tables, so the two
+  sources are not independent. How the PUMS subsample is selected from the
+  ACS sample, and its size, are not yet checked. Left out of phase 1;
+  `θ_P` fixed at step 1.
+* **D&M ch. 12** (replicates): to be read before L5 item 7 is built (the
+  step 6 chat recorded a tract finite population correction on 5-year
+  factors; not checked here, and the code has none).
+* **The delete rate.** Not known to us; to be looked up before §5 item 3.
+
+## 4. Code
+
+New module `src/pmedm_vb/latent/generative.py` (the simulator: L0–L6) and a
+driver `experiments/latent/generative.py` with an sbatch wrapper. Reused
+without change: `components.atom_probabilities`, `calibration.rake`,
+`sdr_factors`, `hadamard_paley`, `calibration_variables`,
+`block_groups.noninterview_cells`, `step6_stage2.setup` (atoms, `T0`, `h`,
+`θ`, log base, table layout), `heldout_split`. The existing survey
+(`_survey_with_units`) is the model for L4–L5 but is not edited: L5 differs
+(deletes, the address frame step, PUMA housing-unit and household-population
+controls, GQ post-stratification).
+
+## 5. Settings (for approval)
+
+1. `(c, τ)`: as §29, `c` ∈ {2, 0.25}; `τ` = 2 × `τ_ref`, `τ_ref` now
+   `kern100`'s 0.2841 (`STEP3b_latent.qmd`).
+2. `A_b`: the published housing units (B25001) rounded, divided by
+   `1 − r_del`.
+3. `r_vac`, `r_del`, `τ_s`: `r_vac` from the PUMA's published vacancy
+   (B25002); `r_del` from the literature (§3); `τ_s` from the spread of the
+   published block-group vacancy rates beyond their sampling variance.
+4. `G_b`: the current working rule (`area.py`: the tract's B26001 split by
+   occupied units).
+5. Replicates of the truth: 10 per setting (as §29); survey redraws per
+   truth: 400 for the checks in §6.
+
+## 6. The simulator's checks (phase 1; rules fixed before results)
+
+Each layer is built and checked before the next. Monte Carlo checks pass
+when every pooled statistic is within 3 Monte Carlo standard errors of its
+target.
+
+| | layer | check | pass |
+|---|---|---|---|
+| G1 | L0–L2 probabilities | household atoms' `p_b` against the engine's (`probabilities`) at the same `U` | max abs difference ≤ 1e-10 |
+| G2 | L3 population | status and composition counts: mean and covariance by bin against the closed-form Dirichlet-multinomial (`dirmult_moments`), 1,000 draws | within 3 MC s.e. |
+| G3 | L4 selection | each block group's selected addresses `⌊A_b/8⌋` or `⌈A_b/8⌉` (derived here: a run of `A_b` in a 1-in-8 systematic sample); each address's selection rate over redraws | exact; within 3 MC s.e. of 1/8 |
+| G4 | L4 response, CAPI | interview rate per unit kind against `π(p_s + (1−p_s)c/3)` and its analogues | within 3 MC s.e. |
+| G5 | L5 weights | every control met (each step's targets) in every redraw and replicate; the estimates' mean over redraws against the truth, by cell and expected-count bin | relative gap ≤ 1e-8; bias reported |
+| G6 | L5 replicates | `E v̂` against the redraws' variance of `Ŷ`, by cell and bin; the distribution of `v̂ / Var(Ŷ)` (an empirical `ν`) | reported (a property of the design, not a bug test) |
+| G7 | L6 publication | aggregate rows equal the sums of their leaves; zero estimates carry `w·k` | exact |
+
+## 7. Phase 2, outline only (planned after phase 1)
+
+The likelihood of `(Ŷ, v̂)` given the population has no closed form with
+raking and CAPI. Candidates: a Gaussian with a design variance that is a
+function of the population (linearization) and a term for `v̂` informed by
+G6's `ν`; augmentation over the sample; simulation-based inference. Then
+the component ladder of `PLAN_latent_step6.md` §29 against this simulator:
+(I) tests on the model's own assumptions, then (M) tests on the simulator.
+
+## 8. For approval
+
+1. §1 L3's form for the status atoms (one Dirichlet over household, vacant
+   and delete atoms; logistic-normal status shares) and for GQ.
+2. §1 L5's order and the controls.
+3. §2's simplifications.
+4. §4's code locations (a new module under `latent/`).
+5. §5's settings.
+6. §6's checks and rules.
