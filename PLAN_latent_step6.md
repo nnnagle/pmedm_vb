@@ -1803,6 +1803,15 @@ calibration depends on `Σ` too.
   difference between `Σ` at the truth and at the published values is to be
   explained, as it may be a fault).
 * Replicate 7's failure in ``maxdet_weights`` (§27 item 5).
+  **Found and fixed (2026-12-09):** not the inputs. The failing call
+  (call 1934, round 9; a group of 30 leaves with three interleaved subtotals
+  and their total) converges in 6 iterations with OpenBLAS; on ISAAC (MKL
+  2022.1, conda-forge) ``np.linalg.lstsq`` (``gelsd``) raises "SVD did not
+  converge" on its Newton matrix ``H = G∘G``, which is positive definite
+  (eigenvalues 2.75e3 to 1.9e9). The step is now solved by Cholesky, with
+  ``lstsq`` and then the gradient step as fallbacks (``_newton_step``); on
+  the saved inputs the result equals the old one to 8e-16, and on 500 random
+  nested problems to 8e-9 (both converged).
 * The realized MAP's stopping rule (§27 item 5).
 
 ### 6. Code

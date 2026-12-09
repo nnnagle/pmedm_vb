@@ -388,6 +388,28 @@ class MaxdetResult:
     message: str = ""
 
 
+def _newton_step(H: np.ndarray, grad: np.ndarray) -> np.ndarray:
+    """``-H⁻¹ grad`` for ``H = G∘G``, positive semidefinite by the Schur
+    product theorem: by Cholesky; if that fails, least squares; if that
+    fails too (MKL 2022.1's ``gelsd`` raised "SVD did not converge" on a
+    positive definite ``H`` of condition about 1e6, ``PLAN_latent_step6.md``
+    §27 item 5), the gradient step (the caller's line search follows)."""
+    try:
+        step = cho_solve(cho_factor(H, lower=True, check_finite=False), -grad,
+                         check_finite=False)
+        if np.all(np.isfinite(step)):
+            return step
+    except LinAlgError:
+        pass
+    try:
+        step = np.linalg.lstsq(H, -grad, rcond=None)[0]
+        if np.all(np.isfinite(step)):
+            return step
+    except LinAlgError:
+        pass
+    return -grad
+
+
 def maxdet_weights(A: np.ndarray, v_x: np.ndarray, v_a: np.ndarray, *, tol: float = 1e-9,
                    max_iter: int = 200) -> MaxdetResult:
     """``(μ, ν)`` of the maximum-determinant ``Σ_x`` (module notes). ``A``:
@@ -423,8 +445,7 @@ def maxdet_weights(A: np.ndarray, v_x: np.ndarray, v_a: np.ndarray, *, tol: floa
             return MaxdetResult(z[:n], z[n:], True, it, rel)
         if it == max_iter:
             break
-        H = G * G
-        step = np.linalg.lstsq(H, -grad, rcond=None)[0]
+        step = _newton_step(G * G, grad)
         slope = float(grad @ step)
         if slope >= 0:
             step, slope = -grad, -float(grad @ grad)
