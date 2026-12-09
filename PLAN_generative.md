@@ -9,6 +9,7 @@
 > | 2 | 2026-12-09 | no deletes (the user): their number and rate are unknown and no published cell carries them, so the fixed frame quantity is the housing units (occupied plus vacant) per block group; one status atom (vacant) |
 > | 3 | 2026-12-09 | no tract frame step (the user): the fixed frame goes through the sampling, and the totals are controlled at the PUMA only (the ACS's county and subcounty controls stood in for by the PUMA) |
 > | 4 | 2026-12-09 | the tract frame step restored, for housing units only (the user; D&M §11.11 steps 1 and 5, Table 11-8): GREG to the tract's true housing units in tracts with at least 300, before the PUMA controls; the administrative-record counts left out |
+> | 5 | 2026-12-09 | separate block-group tilts for households and GQ (the user): `u_b^H`, `u_b^G` independent, own variances; the vacancy effect `e_b` and the GQ totals `G_b` marked open (§8: `e_b` may not be separable from the Dirichlet; the working rule spreads GQ across block groups) |
 >
 > "Derived here" marks derivations made for this project, not taken from
 > the literature. "From memory" marks a literature claim not yet checked
@@ -50,8 +51,15 @@ footnote 1); deletes are left out (§2, row 10).
 
 ### L2. Block group
 
-`p_bi ∝ q^P_i exp(u_b'g(z_i))`, `u_b ~ N(0, τ²I)`, **`g` = `kern100`**
-(= `h`; model version 2's case). The PUMA and block-group levels on one basis
+Separate, independent tilts for household atoms and GQ atoms (the user,
+2026-12-09):
+
+`p^H_bi ∝ q^P_i exp(u^H_b'g(z_i))` over household atoms, `u^H_b ~ N(0, τ_H²I)`;
+`p^G_bi ∝ q^P_i exp(u^G_b'g(z_i))` over GQ atoms, `u^G_b ~ N(0, τ_G²I)`;
+
+**`g` = `kern100`** (= `h`; model version 2's case). The share of GQ
+persons among a block group's units does not come from these: housing units
+and GQ persons have separate, fixed totals (L3). The PUMA and block-group levels on one basis
 are identified as a common mean plus deviations, given many block groups.
 Note for later: step 3b (`STEP3b_latent.qmd`) found `kern100` deviations
 worse than `kern30` on held-out joint structure in the earlier, non-generative
@@ -69,7 +77,7 @@ the household atoms and the vacant atom,
 
 `counts_b ~ DirMult(A_b, α_b π_b)`, `π_b = ((1 − s_b) p_b^hh, s_b)`,
 
-with `p_b^hh` L2's distribution restricted to household atoms and `s_b` the
+with `p_b^hh` = L2's `p^H_b` and `s_b` the
 block group's vacancy share. By the Dirichlet's aggregation property
 (standard), the vacant count is then `DirMult(A_b, α_b (1 − s_b, s_b))`
 (beta-binomial) and, given the number of households `H_b`, their
@@ -77,8 +85,7 @@ composition is `DirMult(H_b, α_b (1 − s_b) p_b^hh)`. The vacancy share gets
 a logistic-normal block-group effect around the PUMA's rate:
 `logit s_b = r_vac + e_b`, `e_b ~ N(0, τ_s²)`.
 
-**GQ persons:** `DirMult(G_b, α^GQ_b p_b^GQ)`, `p_b^GQ` L2's distribution
-restricted to GQ atoms.
+**GQ persons:** `DirMult(G_b, α^GQ_b p^G_b)`.
 
 **Overdispersion:** `α_b = κ A_b / A_P`, `κ = c n_P` (as §29's DGP-A, with
 housing units in place of units); the same rule for GQ with `G_b`.
@@ -181,12 +188,12 @@ post-stratification).
 
 ## 5. Settings (for approval)
 
-1. `(c, τ)`: as §29, `c` ∈ {2, 0.25}; `τ` = 2 × `τ_ref`, `τ_ref` now
+1. `(c, τ_H)`: as §29, `c` ∈ {2, 0.25}; `τ_H` = 2 × `τ_ref`, `τ_ref` now
    `kern100`'s 0.2841 (`STEP3b_latent.qmd`).
 2. `A_b`: the published housing units (B25001), rounded.
-3. `r_vac`, `τ_s`: `r_vac` the logit of the PUMA's published vacancy rate
-   (B25002); `τ_s` from the spread of the published block-group vacancy
-   rates beyond their sampling variance.
+3. `r_vac`: the logit of the PUMA's published vacancy rate (B25002).
+   `τ_s`: open (§8 item 1).
+   `τ_G`: open (§8 item 1).
 4. `G_b`: the current working rule (`area.py`: the tract's B26001 split by
    occupied units).
 5. Replicates of the truth: 10 per setting (as §29); survey redraws per
@@ -220,8 +227,20 @@ the component ladder of `PLAN_latent_step6.md` §29 against this simulator:
 
 ## 8. For approval
 
-1. §1 L3's form for the vacant atom (one Dirichlet over household atoms
-   and a vacant atom; a logistic-normal vacancy share) and for GQ.
+1. §1 L2–L3 for the vacant atom and GQ. Open within it:
+   * **`e_b`** (the vacant atom's tilt, the analogue of `u_b`: the vacant
+     atom has no `z`). For one share, `e_b` and the Dirichlet inflate the same
+     variance and differ only in how it grows with `A_b` (derived here), so
+     they may not be separable. Either drop `e_b`, or keep it only if the
+     real block groups' excess spread in vacancy (B25002, beyond sampling
+     variance) exceeds what the Dirichlet alone gives at `c` 2 and 0.25 (a
+     small check on ISAAC).
+   * **`G_b`.** The working rule spreads a tract's GQ persons over its block
+     groups by occupied units; real GQ sit in facilities, often one block
+     group. Whether a published block-group GQ count exists for this vintage
+     is to be checked.
+   * **`τ_G`**, and whether GQ need their own `θ_P` (step 1 fitted one `θ_P`
+     over all atoms).
 2. §1 L5's order and the controls.
 3. §2's simplifications.
 4. §4's code locations (a new module under `latent/`).
