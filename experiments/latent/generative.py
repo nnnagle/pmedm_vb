@@ -92,8 +92,12 @@ def setup(args) -> None:
     finally:
         atoms_mod.load_atoms = original
     s = drv._S
-    if s["H"].shape[1] != 100:
-        raise SystemExit(f"h has {s['H'].shape[1]} columns, not kern100's 100")
+    # h must be kern100: step 1's basis by name (its 102 columns are the two
+    # group-quarters indicators and 100 kernels; the indicators are constant on
+    # the household atoms, so they drop out of p^H)
+    h = json.loads((args.step1 / "final" / "settings.json").read_text())["h"]
+    if h != BASIS:
+        raise SystemExit(f"step 1's h is {h}, not {BASIS}")
     tau_ref = float(json.loads((args.step3b / "tau_ref.json").read_text())[BASIS]["tau_ref"])
     with np.load(args.inputs / str(args.puma) / "vacancy.npz") as vz:
         if not np.array_equal(vz["bg_geoid"].astype(str),
