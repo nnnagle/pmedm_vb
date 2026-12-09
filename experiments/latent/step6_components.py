@@ -675,6 +675,9 @@ def s0_report(out, settings, args) -> None:
 
 def main() -> None:
     parser = drv.build_parser()
+    for action in parser._actions:          # the driver's --phase: unused here
+        if action.dest == "phase":
+            action.required, action.default = False, "final"
     parser.add_argument("--settings", nargs="+", required=True, help="c:tau_multiple pairs")
     parser.add_argument("--components", nargs="+", choices=("c1", "c2", "c3"), default=[])
     parser.add_argument("--report", type=Path, default=None,
