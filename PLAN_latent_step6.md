@@ -2064,3 +2064,25 @@ C4–C10 after their results are in this section; then S1.
     fitted cells, the totals and B23025, B25044, scored at both levels.
   - Pass rules as section 2; C6 is ruled in every bin (its truth is
     Gaussian), C7 and C10 from bin 3.
+* **Stage S0's results** (`~/s6_s0.txt`, commit `afaab9c`; both settings, 10
+  replicates): C4, C5, C6 (every bin), C8 and C10-I pass; **C7 fails first**
+  (U and the shares at the truth, DGP-A's counts with S0's survey): small
+  cells (3–30) over-covered at the centre with heavy tails, as C3's shape
+  predicted; large cells (≥ 300) with the mean below the truth (mean e to
+  −0.58 per block group, −0.83 per tract at c 0.25) and err2 to 2.4. C9 and
+  C10-M fail downstream. C8's z mean is 0.050 in both settings (the bound).
+  Derived here: at the true `U` and shares the conditional mean is linear in
+  `Y` with a fixed sd, so `E e = 0` whatever `Σ` if the counts have the
+  model's mean, and `E e² ≤ 1` if also its covariance and the model's `Σ` is
+  at least the truth's; the large-cell result breaks both, unexplained.
+* **C7's split as built** (the user's "build the 2x2 split", 2026-12-09):
+  ``step6_components.py --stage s0x``: at `U_true` and the true shares,
+  counts {the model's Gaussian (`gaussian_prior_draw`), DGP-A} × noise {the
+  model's `Σ`, S0's `Σ_L`}, one noise draw of each kind shared by both count
+  draws; the exact conditional on the reduced functionals (cells only).
+  `gm` is C6's design, `dl` C7's. Also each count draw against the model's
+  prior given `U` and the shares, `z = (truth − n E g)/√(c Var g)` (mean 0,
+  mean square 1 if the moments match). Means and mean squares reported with
+  standard errors clustered by replicate and tract. C6 and C7 no longer list
+  the totals (fixed by the shares, sd about 0).
+

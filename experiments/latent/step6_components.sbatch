@@ -27,6 +27,10 @@
 #   sbatch --dependency=afterany:$J --cpus-per-task=1 --mem=16G --time=01:00:00 \
 #         experiments/latent/step6_components.sbatch $A $S --report $HOME/s6_s0.txt
 #
+#   # C7's 2x2 split (counts x noise at the truth U and shares): the same with
+#   S="--stage s0x --settings 2:2 0.25:2 --replicates 10 --results $R/latent/step6/components"
+#   and the report to $HOME/s6_s0x.txt
+#
 # A failed task is rerun by its index alone (--array=I); it overwrites its
 # directory. The report counts the replicates with a done.json.
 
