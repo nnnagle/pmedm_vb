@@ -10,6 +10,7 @@
 > | 3 | 2026-12-09 | no tract frame step (the user): the fixed frame goes through the sampling, and the totals are controlled at the PUMA only (the ACS's county and subcounty controls stood in for by the PUMA) |
 > | 4 | 2026-12-09 | the tract frame step restored, for housing units only (the user; D&M §11.11 steps 1 and 5, Table 11-8): GREG to the tract's true housing units in tracts with at least 300, before the PUMA controls; the administrative-record counts left out |
 > | 5 | 2026-12-09 | separate block-group tilts for households and GQ (the user): `u_b^H`, `u_b^G` independent, own variances; the vacancy effect `e_b` and the GQ totals `G_b` marked open (§8: `e_b` may not be separable from the Dirichlet; the working rule spreads GQ across block groups) |
+> | 6 | 2026-12-09 | GQ (the user): tract totals `G_t` fixed at the published B26001 (near a frame quantity, D&M §11.5); the split across a tract's block groups drawn concentrated (form open); the GQ weighting constrained to the true `G_t` by tract × major type, with no post-stratification (the ACS's is at state × major type, ignored) |
 >
 > "Derived here" marks derivations made for this project, not taken from
 > the literature. "From memory" marks a literature claim not yet checked
@@ -70,7 +71,15 @@ model, with local optima and about 5× the compute.
 **The frame:** `A_b` housing units (occupied plus vacant) per block group,
 fixed (the ACS's frame is the Master Address File, held at block level, D&M
 ch. 4 §4.3; here without deletes). Each housing unit is a household or
-vacant. GQ persons are given per block group, `G_b`, from their own frame.
+vacant. GQ persons are given per tract, `G_t` (the published B26001,
+rounded: the ACS constrains GQ weights to the frame by tract × major type,
+D&M §11.5, so a published tract GQ total is close to a frame quantity), and
+split across the tract's `B_t` block groups by a concentrated draw (GQ sit
+in facilities), proposal (derived here):
+`(G_b)_{b ∈ t} ~ DirMult(G_t, (β/B_t) 1)`, small `β` (`β → 0`: all in one
+block group). In the model, the split is informed only by the gap between
+the block-group person tables (B01001's universe is the total population,
+GQ included) and the household tables (B19001, B25003).
 
 **Housing units** (proposal, derived here): one Dirichlet-multinomial over
 the household atoms and the vacant atom,
@@ -128,9 +137,10 @@ In order, after D&M ch. 11 (`§` its sections), each weight one per unit:
    household population and persons by sex × broad age (the code's six
    bands), with the households' estimate controlled to the estimate of
    occupied units.
-6. **GQ** (§11.5): GQ persons post-stratified to the PUMA's true GQ
-   population by the two major types the atoms carry (institutional,
-   noninstitutional).
+6. **GQ** (§11.5): responding GQ persons' weights constrained to the true
+   `G_t` by tract × major type (the two the atoms carry: institutional,
+   noninstitutional). No post-stratification (the user: the ACS's is at
+   state × major type, ignored).
 7. **Replicates:** 80 successive difference replicates
    (`sdr_factors`, `hadamard_paley`), factors on every selected housing unit
    and GQ person in sampling order, steps 1–6 repeated per replicate.
@@ -194,8 +204,7 @@ post-stratification).
 3. `r_vac`: the logit of the PUMA's published vacancy rate (B25002).
    `τ_s`: open (§8 item 1).
    `τ_G`: open (§8 item 1).
-4. `G_b`: the current working rule (`area.py`: the tract's B26001 split by
-   occupied units).
+4. `G_t`: the published B26001, rounded; the split's `β`: open (§8 item 1).
 5. Replicates of the truth: 10 per setting (as §29); survey redraws per
    truth: 400 for the checks in §6.
 
@@ -235,10 +244,9 @@ the component ladder of `PLAN_latent_step6.md` §29 against this simulator:
      real block groups' excess spread in vacancy (B25002, beyond sampling
      variance) exceeds what the Dirichlet alone gives at `c` 2 and 0.25 (a
      small check on ISAAC).
-   * **`G_b`.** The working rule spreads a tract's GQ persons over its block
-     groups by occupied units; real GQ sit in facilities, often one block
-     group. Whether a published block-group GQ count exists for this vintage
-     is to be checked.
+   * **The GQ split within a tract:** the Dirichlet-multinomial with `β`
+     (its value a setting: published block-group GQ counts are rare), or all
+     of a tract's GQ in one block group chosen at random.
    * **`τ_G`**, and whether GQ need their own `θ_P` (step 1 fitted one `θ_P`
      over all atoms).
 2. §1 L5's order and the controls.
