@@ -36,8 +36,11 @@ vacancy rate the PUMA's published vacant over total.
   the combinations). Per layer and expected-count bin (the combinations
   their own group): the summed differences of the Monte Carlo means and
   variances from the closed form, with standard errors from
-  ``--batches`` batches of the draws (batch means). Pass: every |z| ≤ 3,
-  and every draw's totals exact (``A_b``; each tract's ``G_t``; ``G_b``).
+  ``--batches`` batches of the draws (batch means). Pass (plan version 10):
+  every |z| ≤ 3 in the bins from expected count 1 and the combinations (the
+  lower bins reported: there the Monte Carlo variance of very skewed counts
+  converges too slowly for the rule), and every draw's totals exact
+  (``A_b``; each tract's ``G_t``; ``G_b``).
   Reported beside it: the distinct household atoms per block group, the
   realized vacancy rates, and the share of a tract's GQ in its largest block
   group.
@@ -61,6 +64,7 @@ BASIS = "kern100"
 TAG = 901                    # the truth
 TAG_G2 = 902                 # G2's draws
 BINS = [-np.inf, 0.1, 1, 3, 10, 30, 100, 300, 1000, np.inf]
+RULED_FROM = 1.0             # G2's bins ruled from this expected count (plan version 10)
 _G: dict = {}
 
 
@@ -188,9 +192,14 @@ class Pool:
 
     def add(self, mean, var, bmeans, bvars, group=None):
         mean, var = np.asarray(mean, float), np.asarray(var, float)
-        grp = (pd.cut(mean, BINS, right=False).astype(str) if group is None
-               else np.full(mean.size, group, dtype=object))
-        self.frames.append((np.asarray(grp, object), mean, var, bmeans, bvars))
+        if group is None:
+            cut = pd.cut(mean, BINS, right=False)
+            grp = np.asarray(cut.astype(str), object)
+            ruled = np.asarray([iv.left >= RULED_FROM for iv in cut], bool)
+        else:
+            grp = np.full(mean.size, group, dtype=object)
+            ruled = np.ones(mean.size, bool)
+        self.frames.append((grp, mean, var, bmeans, bvars, ruled))
 
     def table(self) -> pd.DataFrame:
         grp = np.concatenate([f[0] for f in self.frames])
@@ -198,6 +207,7 @@ class Pool:
         var = np.concatenate([f[2] for f in self.frames])
         bm = np.concatenate([f[3] for f in self.frames], axis=1)
         bv = np.concatenate([f[4] for f in self.frames], axis=1)
+        ruled = np.concatenate([f[5] for f in self.frames])
         rows = []
         for name in pd.unique(grp):
             sel = grp == name
@@ -207,7 +217,7 @@ class Pool:
             se_m, se_v = dm.std(ddof=1) / np.sqrt(nb), dv.std(ddof=1) / np.sqrt(nb)
             sm, sv = float(mean[sel].sum()), float(var[sel].sum())
             rows.append({
-                "group": name, "cells": int(sel.sum()),
+                "group": name, "ruled": bool(ruled[sel][0]), "cells": int(sel.sum()),
                 "mean_ratio": (sm + dm.mean()) / sm if sm != 0 else np.nan,
                 "z_mean": dm.mean() / se_m if se_m > 0 else (0.0 if dm.mean() == 0 else np.inf),
                 "var_ratio": (sv + dv.mean()) / sv if sv > 0 else np.nan,
@@ -313,7 +323,7 @@ def g2(out, settings, args):
                 out(f"{name}: no cells")
                 continue
             t = pool.table()
-            ok = bool((t[["z_mean", "z_var"]].abs() <= 3).all().all()) and exact
+            ok = bool((t.loc[t["ruled"], ["z_mean", "z_var"]].abs() <= 3).all().all()) and exact
             verdict &= ok
             out(f"{name}: {'ok' if ok else 'FAIL'}; totals exact: {exact}")
             out(t.round(4).to_string())
@@ -333,7 +343,8 @@ def g2(out, settings, args):
         out(f"  share of a tract's GQ in its largest block group (quantiles over "
             f"{tracts.size} tracts): {np.round(np.quantile(big, q), 3).tolist()}")
     out()
-    out(f"G2 {'PASS' if verdict else 'FAIL'} (every |z| <= 3 and totals exact; about 1 in 370 "
+    out(f"G2 {'PASS' if verdict else 'FAIL'} (every |z| <= 3 in the ruled groups, bins from "
+        f"expected count {RULED_FROM:g} and the combinations, and totals exact; about 1 in 370 "
         "groups exceeds 3 by chance)")
 
 

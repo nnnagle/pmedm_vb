@@ -14,6 +14,7 @@
 > | 7 | 2026-12-09 | the GQ split within a tract by the Dirichlet-multinomial with small `β` (the user); the vacancy effect `e_b` dropped, with a reported check V1 against the real data; households and GQ to differ at every level (the user): the PUMA level (one `θ_P` from step 1) marked open |
 > | 8 | 2026-12-09 | GQ (the user): no PUMA tilt and no block-group tilt (no pooling); a block group's GQ from the statewide GQ distribution with `γ^d`, varying only through the Dirichlet; households keep step 1's `θ_P` and `u^H_b` |
 > | 9 | 2026-12-09 | approved (the user: "sounds good"), with `β` = 0.5 |
+> | 10 | 2026-12-09 | G2 ruled from expected count 1 (the user, approved): below it, at small concentration, the Monte Carlo variance of the very skewed counts converges too slowly for a 3-s.e. rule (scratch: one block group's variance ratio in the bin below 0.1 still 0.65–0.77 at 10,000 draws, a false z of −3.1 at 1,000; every bin from 0.1 within about 1%); the lower bins reported |
 >
 > "Derived here" marks derivations made for this project, not taken from
 > the literature. "From memory" marks a literature claim not yet checked
@@ -226,7 +227,7 @@ target.
 | | layer | check | pass |
 |---|---|---|---|
 | G1 | L0–L2 probabilities | household atoms' `p_b` against the engine's (`probabilities`) at the same `U` | max abs difference ≤ 1e-10 |
-| G2 | L3 population | status and composition counts: mean and covariance by bin against the closed-form Dirichlet-multinomial (`dirmult_moments`), 1,000 draws | within 3 MC s.e. |
+| G2 | L3 population | status and composition counts: mean and covariance by bin against the closed-form Dirichlet-multinomial (`dirmult_moments`), 1,000 draws; the covariance through random combinations of the functionals | within 3 MC s.e. in bins from expected count 1 and the combinations; lower bins reported; totals exact |
 | G3 | L4 selection | each block group's selected housing units `⌊A_b/8⌋` or `⌈A_b/8⌉` (derived here: a run of `A_b` in a 1-in-8 systematic sample); each unit's selection rate over redraws | exact; within 3 MC s.e. of 1/8 |
 | G4 | L4 response, CAPI | interview rate per unit kind against `π(p_s + (1−p_s)c/3)` and its analogues | within 3 MC s.e. |
 | G5 | L5 weights | every control met (each step's targets) in every redraw and replicate; the estimates' mean over redraws against the truth, by cell and expected-count bin | relative gap ≤ 1e-8; bias reported |
