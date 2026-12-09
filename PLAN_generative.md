@@ -8,6 +8,7 @@
 > | 1 | 2026-12-09 | drafted: the generative pathway as decided with the user (§1), the simplifications (§2), the pinned items (§3), the simulator's build and checks (§4–6); the likelihood and the inference ladder outlined only (§7) |
 > | 2 | 2026-12-09 | no deletes (the user): their number and rate are unknown and no published cell carries them, so the fixed frame quantity is the housing units (occupied plus vacant) per block group; one status atom (vacant) |
 > | 3 | 2026-12-09 | no tract frame step (the user): the fixed frame goes through the sampling, and the totals are controlled at the PUMA only (the ACS's county and subcounty controls stood in for by the PUMA) |
+> | 4 | 2026-12-09 | the tract frame step restored, for housing units only (the user; D&M §11.11 steps 1 and 5, Table 11-8): GREG to the tract's true housing units in tracts with at least 300, before the PUMA controls; the administrative-record counts left out |
 >
 > "Derived here" marks derivations made for this project, not taken from
 > the literature. "From memory" marks a literature claim not yet checked
@@ -107,19 +108,25 @@ In order, after D&M ch. 11 (`§` its sections), each weight one per unit:
 2. Noninterview adjustment by tract (cells collapsed to at least 10
    responding households, as `noninterview_cells`); vacant units keep their
    weight (§11.9).
-3. **Housing units** (§11.10, HPF): occupied plus vacant units scaled to the
+3. **Tract frame step** (§11.11, 5-year; steps 1 and 5, Table 11-8): in
+   tracts with at least 300 housing units, the weights of interviewed
+   households and vacant units calibrated by GREG to the tract's true housing
+   units (the ACS: frame counts of addresses, deletes included). Housing
+   units only: the step's administrative-record age/sex and race/ethnicity
+   counts are left out.
+4. **Housing units** (§11.10, HPF): occupied plus vacant units scaled to the
    PUMA's true housing units (the user: controls as if from the Population
    Estimates Program, taken as exact, at the PUMA only).
-4. **Persons** (§11.10): household units raked to the PUMA's true
+5. **Persons** (§11.10): household units raked to the PUMA's true
    household population and persons by sex × broad age (the code's six
    bands), with the households' estimate controlled to the estimate of
    occupied units.
-5. **GQ** (§11.5): GQ persons post-stratified to the PUMA's true GQ
+6. **GQ** (§11.5): GQ persons post-stratified to the PUMA's true GQ
    population by the two major types the atoms carry (institutional,
    noninstitutional).
-6. **Replicates:** 80 successive difference replicates
+7. **Replicates:** 80 successive difference replicates
    (`sdr_factors`, `hadamard_paley`), factors on every selected housing unit
-   and GQ person in sampling order, steps 1–5 repeated per replicate.
+   and GQ person in sampling order, steps 1–6 repeated per replicate.
 
 ### L6. Publication: the data
 
@@ -143,7 +150,7 @@ other table), and the held-out sets B1 and B2 (`heldout_split.py`).
 | 5 | GQ a separate state-level sample, small facilities whole, large in groups of 10 (§4.5–4.7) | GQ persons in the housing-unit sort, one rate |
 | 6 | noninterview cells tract × building type | tract only |
 | 7 | controls are PEP estimates by subcounty area and weighting area; race/Hispanic origin × sex × age (up to 156 cells) | the truth, at the PUMA only; sex × broad age |
-| 8 | 5-year model-assisted step (§11.11): tract calibration to frame counts and administrative-record age/sex and race/ethnicity counts | left out (the user, 2026-12-09) |
+| 8 | 5-year model-assisted step (§11.11): tract calibration to frame counts and, where the model passes, to administrative-record age/sex and race/ethnicity counts | frame counts (housing units) only (the user, 2026-12-09) |
 | 9 | person weights can differ within a household; the housing unit's weight is the householder's | one weight per unit |
 | 10 | the frame is of addresses; deletes (demolished, nonexistent, commercial addresses; §11.9) are identified in the field | no deletes: the frame is housing units. Deletes could return later as a fixed, assumed rate, for sensitivity only: no published cell carries them, so they cannot be estimated |
 
@@ -169,7 +176,7 @@ without change: `components.atom_probabilities`, `calibration.rake`,
 `block_groups.noninterview_cells`, `step6_stage2.setup` (atoms, `T0`, `h`,
 `θ`, log base, table layout), `heldout_split`. The existing survey
 (`_survey_with_units`) is the model for L4–L5 but is not edited: L5 differs
-(the vacant atom, PUMA housing-unit and household-population controls, GQ
+(the vacant atom, the tract frame step on housing units, PUMA housing-unit and household-population controls, GQ
 post-stratification).
 
 ## 5. Settings (for approval)
