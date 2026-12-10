@@ -31,7 +31,10 @@ vacancy rate the PUMA's published vacant over total.
   combinations of them, which test the covariance), closed form
   :func:`~pmedm_vb.latent.components.dirmult_moments` over the household and
   vacant atoms; (b) the GQ split, per block group, mean ``G_t/B_t`` and
-  variance ``G_t (G_t + β)/(1 + β) (1/B_t)(1 − 1/B_t)``; (c) GQ persons in the
+  variance ``G_t (G_t + β)/(1 + β) (1/B_t)(1 − 1/B_t)``, leaving out each
+  tract's last block group (a tract's block groups share one expected count,
+  so fall in one bin, and their differences sum to exactly 0; the left-out
+  count is fixed by the others, and the totals check covers it); (c) GQ persons in the
   block groups the truth gives some (the functionals over the GQ atoms and
   the combinations). Per layer and expected-count bin (the combinations
   their own group): the summed differences of the Monte Carlo means and
@@ -43,7 +46,10 @@ vacancy rate the PUMA's published vacant over total.
   (``A_b``; each tract's ``G_t``; ``G_b``).
   Reported beside it: the distinct household atoms per block group, the
   realized vacancy rates, and the share of a tract's GQ in its largest block
-  group.
+  group; and the concentration of ``p^H_b`` (effective number of household
+  atoms ``1/Σ p²`` and the largest ``p``, quantiles over block groups) at the
+  PUMA's ``p`` (``u_b = 0``), at the truth's ``u_b``, and at ``u_b = m τ_ref z_b``
+  for one standard-normal ``z`` and ``m`` in ``TAU_SWEEP``.
 """
 
 from __future__ import annotations
@@ -63,6 +69,8 @@ from pmedm_vb.progress import write_text
 BASIS = "kern100"
 TAG = 901                    # the truth
 TAG_G2 = 902                 # G2's draws
+TAG_SWEEP = 903              # G2's report: the tau sweep's z
+TAU_SWEEP = (2.0, 1.0, 0.5, 0.25, 0.1)
 BINS = [-np.inf, 0.1, 1, 3, 10, 30, 100, 300, 1000, np.inf]
 RULED_FROM = 1.0             # G2's bins ruled from this expected count (plan version 10)
 _G: dict = {}
@@ -251,6 +259,7 @@ def g2(out, settings, args):
         f"{int((frame.G_tract > 0).sum())} tracts; beta {frame.beta}; atoms {hh.size} household, "
         f"{gq.size} GQ; functionals {F}; tau_ref ({BASIS}) {g['tau_ref']:.4f}")
     verdict = True
+    sweep_done = False                      # the concentration report, once (it has no c)
     for c, m in settings:
         tag = f"c{c:g}-t{m:g}"
         rng = np.random.default_rng([args.seed, TAG_G2, round(c * 1000), round(m * 1000)])
@@ -290,7 +299,9 @@ def g2(out, settings, args):
                       for row in splits)
         Bt = np.bincount(frame.bg_tract, minlength=frame.G_tract.size)[frame.bg_tract]
         Gt = frame.G_tract[frame.bg_tract].astype(float)
-        sel = Gt > 0
+        last = np.zeros(frame.B, bool)           # each tract's last block group
+        last[[np.flatnonzero(frame.bg_tract == t)[-1] for t in np.unique(frame.bg_tract)]] = True
+        sel = (Gt > 0) & ~last
         mean_b = Gt / Bt
         var_b = Gt * (Gt + frame.beta) / (1 + frame.beta) * (1 / Bt) * (1 - 1 / Bt)
         bm, bv = batch_stats(splits[:, sel].astype(float), args.batches)
@@ -346,10 +357,36 @@ def g2(out, settings, args):
         big = [pop.gq_b[frame.bg_tract == t].max() / frame.G_tract[t] for t in tracts]
         out(f"  share of a tract's GQ in its largest block group (quantiles over "
             f"{tracts.size} tracts): {np.round(np.quantile(big, q), 3).tolist()}")
+        if not sweep_done:
+            concentration(out, P[:, live], pop.U, live, m)
+            sweep_done = True
     out()
     out(f"G2 {'PASS' if verdict else 'FAIL'} (every |z| <= 3 in the ruled groups, bins from "
         f"expected count {RULED_FROM:g} and the combinations, and totals exact; about 1 in 370 "
         "groups exceeds 3 by chance)")
+
+
+def concentration(out, P_truth, U_truth, live, m_truth) -> None:
+    """G2's report: how concentrated ``p^H_b`` is (module notes)."""
+    from pmedm_vb.latent.generative import household_probabilities
+
+    s, g = drv._S, _G
+    q = [0, 0.1, 0.5, 0.9, 1]
+    z = np.random.default_rng([s["args"].seed, TAG_SWEEP]).standard_normal(U_truth.shape)
+
+    def line(label, P):
+        neff = 1.0 / (P ** 2).sum(axis=0)
+        out(f"  {label}: effective atoms {np.round(np.quantile(neff, q), 1).tolist()}; "
+            f"largest p {np.round(np.quantile(P.max(axis=0), q), 3).tolist()}")
+
+    out(f"  concentration of p^H_b over the {int(live.sum())} block groups with housing units "
+        f"(quantiles {q}; {g['hh'].size} household atoms):")
+    line("u_b = 0 (the PUMA's p)", household_probabilities(
+        g["log_base_hh"], s["H"], np.zeros((1, U_truth.shape[1])), g["hh"]))
+    line(f"the truth's u_b (m = {m_truth:g})", P_truth)
+    for m in TAU_SWEEP:
+        line(f"u_b = {m:g} tau_ref z", household_probabilities(
+            g["log_base_hh"], s["H"], m * g["tau_ref"] * z[live], g["hh"]))
 
 
 def main() -> None:

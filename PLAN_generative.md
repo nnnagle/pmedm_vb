@@ -15,6 +15,7 @@
 > | 8 | 2026-12-09 | GQ (the user): no PUMA tilt and no block-group tilt (no pooling); a block group's GQ from the statewide GQ distribution with `γ^d`, varying only through the Dirichlet; households keep step 1's `θ_P` and `u^H_b` |
 > | 9 | 2026-12-09 | approved (the user: "sounds good"), with `β` = 0.5 |
 > | 10 | 2026-12-09 | G2 ruled from expected count 1 (the user, approved): below it, at small concentration, the Monte Carlo variance of the very skewed counts converges too slowly for a 3-s.e. rule (scratch: one block group's variance ratio in the bin below 0.1 still 0.65–0.77 at 10,000 draws, a false z of −3.1 at 1,000; every bin from 0.1 within about 1%); the lower bins reported |
+> | 11 | 2026-12-10 | after the first G1/G2 run (the user approved the fixes): the Dirichlet's gammas drawn on the log scale (at `c` = 0.25 every gamma underflowed to 0); G2(b) leaves out each tract's last block group (a tract's differences sum to exactly 0, so its z was 0/0); G2 reports the concentration of `p^H_b` at `τ_H` = `m τ_ref`, `m` in {2, 1, 0.5, 0.25, 0.1} (the user: one distinct atom per 1,000 households is unrealistic, so `τ_H` = 2 `τ_ref` must be revisited) |
 >
 > "Derived here" marks derivations made for this project, not taken from
 > the literature. "From memory" marks a literature claim not yet checked

@@ -31,7 +31,11 @@ persons), so ``α_b = κ A_b / U_P`` and ``α^G_b = κ G_b / U_P``, as
 ``α_b = κ N_b / N_A`` in ``PLAN_latent_step6.md`` §29's DGP-A.
 
 A Dirichlet-multinomial is drawn as independent gammas, normalized, then a
-multinomial (:func:`dirmult`; standard). Its moments in closed form are
+multinomial (:func:`dirmult`; standard). The gammas are drawn on the log
+scale, ``log Gamma(a) = log Gamma(a + 1) + log(V)/a`` with ``V`` uniform (an
+exact identity), and normalized there: at the small shapes a small
+concentration gives, gammas drawn directly fall below the smallest double
+and can all be 0. Its moments in closed form are
 :func:`~pmedm_vb.latent.components.dirmult_moments`.
 """
 
@@ -112,17 +116,18 @@ class Population:
 
 def dirmult(N: int, alpha: float, p: np.ndarray, rng: np.random.Generator) -> np.ndarray:
     """One draw of ``DirMult(N, α p)`` (``p`` sums to 1; zeros get nothing):
-    gammas of shape ``α p``, normalized, then a multinomial."""
+    gammas of shape ``α p``, drawn and normalized on the log scale (module
+    notes), then a multinomial."""
     p = np.asarray(p, float)
     x = np.zeros(p.size, dtype=np.int64)
     if N == 0:
         return x
     live = np.flatnonzero(p > 0)
-    g = rng.gamma(np.maximum(alpha * p[live], 1e-300))
-    total = g.sum()
-    if not total > 0:
-        raise ValueError("the Dirichlet draw underflowed")
-    x[live] = rng.multinomial(int(N), g / total)
+    a = np.maximum(alpha * p[live], 1e-300)
+    log_g = np.log(rng.gamma(a + 1.0)) + np.log1p(-rng.random(a.size)) / a
+    log_g -= log_g.max()
+    w = np.exp(log_g)
+    x[live] = rng.multinomial(int(N), w / w.sum())
     return x
 
 
