@@ -413,13 +413,13 @@ class Weights:
     info: dict
 
 
-def replicate_factors(units: Units, smp: Sample, frame: Frame, H: np.ndarray
-                      ) -> tuple[np.ndarray, np.ndarray]:
+def replicate_factors(units: Units, smp: Sample, frame: Frame, H: np.ndarray, *,
+                      fpc: bool = True) -> tuple[np.ndarray, np.ndarray]:
     """SDR factors (``sdr_factors``) for the selected housing units, with the
     tract finite population correction ``1 + (f − 1)√(1 − n_t/N_t)`` (``n_t``
     the tract's selected housing units, ``N_t`` its housing units), and for
     the selected GQ persons, their own sequence, no correction (plan version
-    17)."""
+    17). ``fpc=False`` leaves out the correction (a diagnostic)."""
     from pmedm_vb.latent.calibration import sdr_factors
 
     nT = frame.G_tract.size
@@ -427,8 +427,10 @@ def replicate_factors(units: Units, smp: Sample, frame: Frame, H: np.ndarray
     n_t = np.bincount(tract, minlength=nT)
     N_t = np.bincount(frame.bg_tract, weights=frame.A, minlength=nT)
     with np.errstate(divide="ignore", invalid="ignore"):
-        fpc = np.sqrt(np.where(N_t > 0, 1.0 - n_t / np.where(N_t > 0, N_t, 1.0), 1.0))
-    f_hu = 1.0 + (sdr_factors(np.arange(smp.hu.size), H) - 1.0) * fpc[tract][:, None]
+        corr = np.sqrt(np.where(N_t > 0, 1.0 - n_t / np.where(N_t > 0, N_t, 1.0), 1.0))
+    if not fpc:
+        corr = np.ones(nT)
+    f_hu = 1.0 + (sdr_factors(np.arange(smp.hu.size), H) - 1.0) * corr[tract][:, None]
     f_gq = sdr_factors(np.arange(smp.gq.size), H)
     return f_hu, f_gq
 
@@ -439,10 +441,12 @@ def _rel(gap: np.ndarray, target: np.ndarray) -> float:
 
 
 def weight(units: Units, smp: Sample, frame: Frame, ctl: Controls, bands: np.ndarray,
-           institutional: np.ndarray, *, replicates: bool = True, pi: float = PI) -> Weights:
+           institutional: np.ndarray, *, replicates: bool = True, pi: float = PI,
+           fpc: bool = True) -> Weights:
     """L5's weighting (module notes; plan §1 L5, version 17), the full sample
-    and, with ``replicates``, the 80 SDR replicates. ``info['gaps']``: per
-    control, the largest relative gap over the full sample and replicates."""
+    and, with ``replicates``, the 80 SDR replicates (``fpc``: the tract
+    correction, :func:`replicate_factors`). ``info['gaps']``: per control, the
+    largest relative gap over the full sample and replicates."""
     from pmedm_vb.latent.block_groups import (
         FRAME_MIN,
         MIN_RESPONSES,
@@ -545,7 +549,7 @@ def weight(units: Units, smp: Sample, frame: Frame, ctl: Controls, bands: np.nda
     if replicates:
         H = hadamard_paley()
         R = H.shape[0]
-        f_hu, f_gq = replicate_factors(units, smp, frame, H)
+        f_hu, f_gq = replicate_factors(units, smp, frame, H, fpc=fpc)
     W_hu = np.zeros((smp.hu.size, 1 + R))
     W_gq = np.zeros((smp.gq.size, 1 + R))
     W_hu[:, 0], W_gq[:, 0] = one(np.ones(smp.hu.size), np.ones(smp.gq.size))
@@ -559,7 +563,7 @@ def weight(units: Units, smp: Sample, frame: Frame, ctl: Controls, bands: np.nda
             "gq_empty_cells": int(empty.sum()), "gq_in_empty_cells": float(G_cell[empty].sum()),
             "gq_type_spread": type_spread,
             "household_g": (float((W_hu[resp, 0] / d).min()), float((W_hu[resp, 0] / d).max())),
-            "replicates": R}
+            "replicates": R, "fpc": bool(fpc)}
     return Weights(hu=W_hu, gq=W_gq, info=info)
 
 

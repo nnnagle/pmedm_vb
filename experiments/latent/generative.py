@@ -79,11 +79,17 @@ vacancy rate the PUMA's published vacant over total.
   household persons by band and the households, the PUMA's GQ persons by
   major type, and the tract × major type GQ cells with respondents in a type
   with no empty cell). Reported: the estimates' mean over redraws against the
-  truth, by level and the truth's count bin (functionals; housing units and
-  vacant units apart), with the z of the summed difference and per cell.
+  truth, by level and the truth's count bin from 1 (functionals; housing
+  units and vacant units apart), with the z of the summed difference and per
+  cell.
 * **G6** (L5 replicates): by level and bin, ``E v̂`` against the redraws'
   variance of ``Ŷ`` (sums and quantiles over cells of the ratio) and the
   empirical ``ν = 2 (E v̂)² / Var(v̂)``; reported.
+  G5's bias and G6 split the functionals' cells by whether the truth has GQ
+  persons in them, and G5 lists the cells with the largest |z|. Diagnostics
+  (reported, not the design): ``--fpc off`` leaves out the tract finite
+  population correction; ``--full-response`` interviews every selected unit,
+  with no CAPI subsample, so only the 1-in-8 selection varies.
 """
 
 from __future__ import annotations
@@ -656,14 +662,19 @@ def redraws(c: float, m: float, args) -> dict:
     Y_B = np.column_stack([np.asarray((counts @ G).todense()), frame.A, pop.vacant]).astype(float)
     Y_T = np.zeros((frame.G_tract.size, Y_B.shape[1]))
     np.add.at(Y_T, frame.bg_tract, Y_B)
+    Y_B_gq = np.column_stack([np.asarray((pop.gq @ G).todense()), np.zeros((frame.B, 2))])
+    Y_T_gq = np.zeros_like(Y_T)
+    np.add.at(Y_T_gq, frame.bg_tract, Y_B_gq)
     rng = np.random.default_rng([args.seed, TAG_G5, round(c * 1000), round(m * 1000)])
     R = args.redraws
+    design = ({"capi_rate": 1.0, "capi_completion": 1.0, "gq_response": 1.0}
+              if args.full_response else {})
     est = {k: np.empty((R,) + shape, np.float32) for k, shape in
            (("Y_B", Y_B.shape), ("v_B", Y_B.shape), ("Y_T", Y_T.shape), ("v_T", Y_T.shape))}
     gaps, methods, info0 = {}, {}, []
     for r in range(R):
-        smp = draw_sample(units, frame.bg_tract, rng)
-        W = weight(units, smp, frame, ctl, bands, inst)
+        smp = draw_sample(units, frame.bg_tract, rng, **design)
+        W = weight(units, smp, frame, ctl, bands, inst, fpc=args.fpc == "on")
         e = estimate(units, smp, W, G, frame)
         for k, arr in est.items():
             arr[r] = getattr(e, k)
@@ -672,13 +683,9 @@ def redraws(c: float, m: float, args) -> dict:
         for k, v in W.info["rake_methods"].items():
             methods[k] = methods.get(k, 0) + v
         info0.append(W.info)
-    _REDRAWS[key] = {"est": est, "Y_B": Y_B, "Y_T": Y_T, "gaps": gaps, "methods": methods,
-                     "info": info0, "ctl": ctl, "pop": pop}
+    _REDRAWS[key] = {"est": est, "Y_B": Y_B, "Y_T": Y_T, "Y_B_gq": Y_B_gq, "Y_T_gq": Y_T_gq,
+                     "gaps": gaps, "methods": methods, "info": info0, "ctl": ctl, "pop": pop}
     return _REDRAWS[key]
-
-
-def _cols(F: int) -> list[str]:
-    return [f"f{j}" for j in range(F)] + ["housing units", "vacant"]
 
 
 def g5(out, settings, args) -> None:
@@ -713,45 +720,67 @@ def g5(out, settings, args) -> None:
             worst_all = max(worst_all, v)
         for level in ("B", "T"):
             Yhat = d["est"][f"Y_{level}"].astype(float)
-            Y = d[f"Y_{level}"]
-            bias_table(out, "block groups" if level == "B" else "tracts", Yhat, Y, R)
+            bias_table(out, "block groups" if level == "B" else "tracts", Yhat, d[f"Y_{level}"],
+                       d[f"Y_{level}_gq"], R)
     out()
     out(f"G5 {'PASS' if worst_all <= 1e-8 else 'FAIL'} (every control's relative gap "
         f"<= 1e-8; largest {worst_all:.3g}); the bias reported")
 
 
-def bias_table(out, label: str, Yhat: np.ndarray, Y: np.ndarray, R: int) -> None:
-    """The estimates' mean over redraws against the truth, by the truth's
-    count bin (functionals), and housing units and vacant units apart."""
+def cell_groups(Y: np.ndarray, Y_gq: np.ndarray):
+    """``(name, mask)`` over the cells ``(areas × (F + 2))``: the functionals
+    by the truth's count bin (from 1), apart for cells with no GQ person in
+    the truth (``household only``) and with some (``with GQ``); then housing
+    units and vacant units."""
     F = Y.shape[1] - 2
-    rows = []
-    groups = [(f"functionals {iv}", sel) for iv, sel in _bins(Y[:, :F])]
-    groups += [("housing units", (slice(None), F)), ("vacant units", (slice(None), F + 1))]
-    for name, sel in groups:
-        if isinstance(sel, tuple):
-            est, tru = Yhat[:, sel[0], sel[1]], Y[sel]
-        else:
-            est, tru = Yhat[:, :, :F][:, sel], Y[:, :F][sel]
-        diff = (est - tru[None]).reshape(R, -1).sum(axis=1)
+    cut = pd.cut(Y[:, :F].ravel(), BINS, right=False)
+    codes = np.asarray(cut.codes).reshape(Y[:, :F].shape)
+    pad = np.zeros((Y.shape[0], 2), bool)
+    for kind, has in (("household only", Y_gq[:, :F] == 0), ("with GQ", Y_gq[:, :F] > 0)):
+        for j, iv in enumerate(cut.categories):
+            sel = (codes == j) & has
+            if sel.any() and iv.left >= RULED_FROM:
+                yield f"{kind} {iv}", np.hstack([sel, pad])
+    for k, name in ((F, "housing units"), (F + 1, "vacant units")):
+        sel = np.zeros(Y.shape, bool)
+        sel[:, k] = True
+        yield name, sel
+
+
+def bias_table(out, label: str, Yhat: np.ndarray, Y: np.ndarray, Y_gq: np.ndarray, R: int,
+               top: int = 10) -> None:
+    """The estimates' mean over redraws against the truth, by group
+    (:func:`cell_groups`), and the ``top`` cells by |z|."""
+    names = list(drv._S["fs"].fun.names) + ["housing units", "vacant units"]
+    rows, index = [], []
+    for name, sel in cell_groups(Y, Y_gq):
+        est, tru = Yhat[:, sel], Y[sel]
+        diff = (est - tru[None]).sum(axis=1)
         se = diff.std(ddof=1) / np.sqrt(R)
-        zc = redraw_z(est.reshape(R, -1), tru.ravel())
+        zc = redraw_z(est, tru)
         rows.append({"cells": int(tru.size), "truth": float(tru.sum()),
-                     "mean_ratio": float(est.mean(axis=0).sum() / tru.sum()) if tru.sum() else np.nan,
+                     "mean_ratio": float(est.mean(axis=0).sum() / tru.sum()),
                      "z_sum": float(diff.mean() / se) if se > 0 else 0.0,
                      "cell_|z|>3": float(np.mean(np.abs(zc[np.isfinite(zc)]) > 3)),
                      "cell_max_|z|": float(np.nanmax(np.abs(zc)))})
+        index.append(name)
     out(f"  {label}: the estimates' mean over redraws against the truth (z from the "
-        "redraws; reported)")
-    out(pd.DataFrame(rows, index=[n for n, _ in groups]).round(4).to_string())
-
-
-def _bins(Y: np.ndarray):
-    cut = pd.cut(Y.ravel(), BINS, right=False)
-    codes = np.asarray(cut.codes).reshape(Y.shape)
-    for j, iv in enumerate(cut.categories):
-        sel = codes == j
-        if sel.any() and iv.left >= 0:
-            yield iv, sel
+        f"redraws; cells with truth from {RULED_FROM:g}; reported)")
+    out(pd.DataFrame(rows, index=index).round(4).to_string())
+    live = Y >= RULED_FROM
+    z = np.where(live, redraw_z(Yhat.reshape(R, -1), Y.ravel()).reshape(Y.shape), 0.0)
+    z = np.nan_to_num(z, nan=0.0, posinf=np.inf, neginf=-np.inf)
+    order = np.argsort(-np.abs(z), axis=None)[:top]
+    out(f"  {label}: the {top} cells with the largest |z|")
+    tab = []
+    for flat in order:
+        a, k = np.unravel_index(flat, Y.shape)
+        e = Yhat[:, a, k]
+        tab.append({"area": int(a), "functional": names[k], "truth": float(Y[a, k]),
+                    "GQ share": float(Y_gq[a, k] / Y[a, k]) if Y[a, k] else np.nan,
+                    "mean": float(e.mean()), "sd": float(e.std(ddof=1)),
+                    "z": float(z[a, k])})
+    out(pd.DataFrame(tab).round(4).to_string(index=False))
 
 
 def g6(out, settings, args) -> None:
@@ -768,16 +797,13 @@ def g6(out, settings, args) -> None:
             Yhat = d["est"][f"Y_{level}"].astype(float)
             v = d["est"][f"v_{level}"].astype(float)
             Y = d[f"Y_{level}"]
-            F = Y.shape[1] - 2
             var = Yhat.var(axis=0, ddof=1)
             ev = v.mean(axis=0)
             vv = v.var(axis=0, ddof=1)
-            rows = []
-            groups = [(f"functionals {iv}", np.where(np.c_[sel, np.zeros((sel.shape[0], 2), bool)]))
-                      for iv, sel in _bins(Y[:, :F])]
-            groups += [("housing units", (slice(None), F)), ("vacant units", (slice(None), F + 1))]
-            for name, sel in groups:
-                V, E, VV = var[sel].ravel(), ev[sel].ravel(), vv[sel].ravel()
+            rows, index = [], []
+            for name, sel in cell_groups(Y, d[f"Y_{level}_gq"]):
+                index.append(name)
+                V, E, VV = var[sel], ev[sel], vv[sel]
                 live = V > 0
                 ratio = E[live] / V[live]
                 with np.errstate(divide="ignore", invalid="ignore"):
@@ -792,7 +818,7 @@ def g6(out, settings, args) -> None:
             out(f"  {'block groups' if level == 'B' else 'tracts'}: E v-hat over Var(Y-hat) "
                 "(over the redraws), and nu = 2 (E v-hat)^2 / Var(v-hat); quantiles over cells "
                 "with Var > 0; reported")
-            out(pd.DataFrame(rows, index=[n for n, _ in groups]).round(3).to_string())
+            out(pd.DataFrame(rows, index=index).round(3).to_string())
 
 
 def concentration(out, P_truth, U_truth, live, m_truth) -> None:
@@ -831,6 +857,10 @@ def main() -> None:
     parser.add_argument("--combos", type=int, default=20,
                         help="G2's random combinations of the functionals")
     parser.add_argument("--batches", type=int, default=50, help="G2's batches of the draws")
+    parser.add_argument("--fpc", choices=("on", "off"), default="on",
+                        help="G5/G6: the tract finite population correction (off: a diagnostic)")
+    parser.add_argument("--full-response", action="store_true",
+                        help="G5/G6 diagnostic: every selected unit interviewed, no CAPI subsample")
     parser.set_defaults(draws=1000, replicates=10)
     args = parser.parse_args()
     os.environ.setdefault(OFFLINE_ENV, "1")
@@ -846,7 +876,8 @@ def main() -> None:
     (args.out / str(args.puma)).mkdir(parents=True, exist_ok=True)
     setup(args)
     out(f"PLAN_generative.md §6: settings {args.settings}, checks {args.checks}, "
-        f"replicates {args.replicates}, draws {args.draws}, seed {args.seed}")
+        f"replicates {args.replicates}, draws {args.draws}, seed {args.seed}; G5/G6: fpc "
+        f"{args.fpc}, full response {args.full_response}")
     for name in args.checks:
         out()
         {"g1": g1, "g2": g2, "g3": g3, "g4": g4, "g5": g5, "g6": g6}[name](out, settings, args)
