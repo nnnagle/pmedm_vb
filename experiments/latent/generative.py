@@ -39,11 +39,13 @@ vacancy rate the PUMA's published vacant over total.
   the combinations). Per layer and expected-count bin (the combinations
   their own group): the summed differences of the Monte Carlo means and
   variances from the closed form, with standard errors from
-  ``--batches`` batches of the draws (batch means). Pass (plan version 10):
-  every |z| ≤ 3 in the bins from expected count 1 and the combinations (the
-  lower bins reported: there the Monte Carlo variance of very skewed counts
-  converges too slowly for the rule), and every draw's totals exact
-  (``A_b``; each tract's ``G_t``; ``G_b``).
+  ``--batches`` batches of the draws (batch means). Ruled: the bins from
+  expected count 1 and the combinations (plan version 10; the lower bins
+  reported: there the Monte Carlo variance of very skewed counts converges
+  too slowly for a rule). Pass (plan version 12): every ruled |z| ≤ ``z*``,
+  Bonferroni at a family-wise 5% over the run's ``k`` ruled z values (means
+  and variances, every layer and setting), ``z* = Φ⁻¹(1 − 0.025/k)``; and
+  every draw's totals exact (``A_b``; each tract's ``G_t``; ``G_b``).
   Reported beside it: the distinct household atoms per block group, the
   realized vacancy rates, and the share of a tract's GQ in its largest block
   group; and the concentration of ``p^H_b`` (effective number of household
@@ -70,9 +72,10 @@ BASIS = "kern100"
 TAG = 901                    # the truth
 TAG_G2 = 902                 # G2's draws
 TAG_SWEEP = 903              # G2's report: the tau sweep's z
-TAU_SWEEP = (2.0, 1.0, 0.5, 0.25, 0.1)
+TAU_SWEEP = (2.0, 1.0, 0.5, 0.25, 0.125, 0.1)
 BINS = [-np.inf, 0.1, 1, 3, 10, 30, 100, 300, 1000, np.inf]
 RULED_FROM = 1.0             # G2's bins ruled from this expected count (plan version 10)
+FAMILY_ALPHA = 0.05          # G2's family-wise level, Bonferroni (plan version 12)
 _G: dict = {}
 
 
@@ -258,7 +261,7 @@ def g2(out, settings, args):
         f"{frame.vacancy:.4f}; GQ persons {int(frame.G_tract.sum())} in "
         f"{int((frame.G_tract > 0).sum())} tracts; beta {frame.beta}; atoms {hh.size} household, "
         f"{gq.size} GQ; functionals {F}; tau_ref ({BASIS}) {g['tau_ref']:.4f}")
-    verdict = True
+    exact_all, ruled_z = True, []            # the verdict, after every setting
     sweep_done = False                      # the concentration report, once (it has no c)
     for c, m in settings:
         tag = f"c{c:g}-t{m:g}"
@@ -338,9 +341,11 @@ def g2(out, settings, args):
                 out(f"{name}: no cells")
                 continue
             t = pool.table()
-            ok = bool((t.loc[t["ruled"], ["z_mean", "z_var"]].abs() <= 3).all().all()) and exact
-            verdict &= ok
-            out(f"{name}: {'ok' if ok else 'FAIL'}; totals exact: {exact}")
+            exact_all &= bool(exact)
+            for grp, row in t[t["ruled"]].iterrows():
+                for stat in ("z_mean", "z_var"):
+                    ruled_z.append((f"{tag} {name} {grp} {stat}", float(row[stat])))
+            out(f"{name}: totals exact: {exact}")
             out(t.round(4).to_string())
         # reported
         distinct = np.diff(pop.households.indptr)
@@ -360,10 +365,22 @@ def g2(out, settings, args):
         if not sweep_done:
             concentration(out, P[:, live], pop.U, live, m)
             sweep_done = True
+    from scipy.stats import norm
+
+    k = len(ruled_z)
+    z_star = float(norm.isf(FAMILY_ALPHA / (2 * k)))
+    vals = np.array([z for _, z in ruled_z])
+    bad = [(lab, z) for lab, z in ruled_z if not abs(z) <= z_star]     # NaN counts as bad
+    worst = max(ruled_z, key=lambda x: abs(x[1]) if np.isfinite(x[1]) else np.inf)
     out()
-    out(f"G2 {'PASS' if verdict else 'FAIL'} (every |z| <= 3 in the ruled groups, bins from "
-        f"expected count {RULED_FROM:g} and the combinations, and totals exact; about 1 in 370 "
-        "groups exceeds 3 by chance)")
+    out(f"G2: {k} ruled z values (bins from expected count {RULED_FROM:g} and the "
+        f"combinations; means and variances; every layer and setting); Bonferroni at "
+        f"family-wise {FAMILY_ALPHA:g}: z* = {z_star:.3f}; largest |z| {abs(worst[1]):.3f} "
+        f"({worst[0]}); |z| > 3: {int((np.abs(vals) > 3).sum())}")
+    for lab, z in bad:
+        out(f"  over z*: {lab} = {z:.3f}")
+    verdict = not bad and exact_all
+    out(f"G2 {'PASS' if verdict else 'FAIL'} (every ruled |z| <= z* and totals exact)")
 
 
 def concentration(out, P_truth, U_truth, live, m_truth) -> None:
