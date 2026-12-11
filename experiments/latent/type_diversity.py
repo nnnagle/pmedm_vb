@@ -39,6 +39,19 @@ probabilities summed over a type):
   (``TAG_SWEEP``) for ``m`` in ``--multiples``; and the same from the PUMS's
   weighted shares (seen types only, so lower).
 
+**Duplicates in a PUMS-sized sample** (plan version 14; reported only): at
+each resolution (every functional, then each functional class alone), the
+identical pairs among the PUMA's ``n`` PUMS records, ``Σ_t C(n_t, 2)``, beside
+the expected identical pairs in a simple random sample of ``n`` households
+without replacement from a population of ``N`` with type counts ``N_t``,
+``n(n−1)/(N(N−1)) Σ_t N_t(N_t−1)/2`` (exact), for each ``--settings`` truth
+(``generative.truth``, replicates ``0..--replicates−1``). Beside them, for
+``n`` independent draws, ``C(n, 2) Σ_t P_t²``: with ``P`` spread evenly over
+every household atom (the floor any population made of these atoms has), and
+with the model's PUMA mix (``u_b = 0``). The PUMS is in truth a weighted
+subsample of the interviewed ACS sample; a simple random sample is the
+simplification.
+
 Uses ``generative.setup`` (the step 6 driver's setup and the frame).
 """
 
@@ -115,18 +128,29 @@ def q(x) -> list:
     return np.round(np.quantile(np.asarray(x, float), Q), 3).tolist()
 
 
-def resolution(out, G_hh: sp.csr_matrix, fun, with_t: np.ndarray, own: np.ndarray) -> None:
+def resolutions(G_hh: sp.csr_matrix, fun, with_t: np.ndarray, K: int) -> dict:
+    """``{name: (types, K)}``: every functional, then each class alone (but
+    the one-column total)."""
+    G_hh = G_hh.tocsc()
+    out = {"all": (with_t, K)}
+    for c in pd.unique(fun.cls):
+        cols = np.flatnonzero(fun.cls == c)
+        if c != "total":
+            out[f"{c} ({cols.size})"] = type_index(G_hh[:, cols].tocsr())
+    return out
+
+
+def resolution(out, G_hh: sp.csr_matrix, fun, res: dict, own: np.ndarray) -> None:
     """What makes the household atoms distinct: types and the PUMA's distinct
     records by functional class, and the functionals taking the most
     distinct values (a reported aid to choosing the types' resolution)."""
     out(f"  the PUMA's records: {int(own.sum())}, distinct types among them "
-        f"{np.unique(with_t[own]).size}")
+        f"{np.unique(res['all'][0][own]).size}")
     G_hh = G_hh.tocsc()
     out("  by functional class alone (types statewide; distinct among the PUMA's records):")
-    for c in pd.unique(fun.cls):
-        cols = np.flatnonzero(fun.cls == c)
-        t, K = type_index(G_hh[:, cols].tocsr())
-        out(f"    {c} ({cols.size} functionals): {K} types; {np.unique(t[own]).size}")
+    for name, (t, K) in res.items():
+        if name != "all":
+            out(f"    {name}: {K} types; {np.unique(t[own]).size}")
     n_values, frac = [], []
     for j in range(G_hh.shape[1]):
         v = G_hh.data[G_hh.indptr[j]:G_hh.indptr[j + 1]]
@@ -149,7 +173,8 @@ def run(out, args) -> None:
     out(f"types: {K} distinct functional rows among {hh.size} household atoms statewide "
         f"({Gf.shape[1]} functionals)")
     own = np.asarray(atoms.puma).astype(str)[hh] == str(args.puma)
-    resolution(out, Gf[hh], s["fs"].fun, with_t, own)
+    res = resolutions(Gf[hh], s["fs"].fun, with_t, K)
+    resolution(out, Gf[hh], s["fs"].fun, res, own)
     m = sample_measures(with_t[own], np.asarray(atoms.weight, float)[hh][own], K)
     out()
     out(f"--- the PUMA's PUMS household records ({args.puma}) ---")
@@ -203,6 +228,48 @@ def run(out, args) -> None:
         P = household_probabilities(g["log_base_hh"], s["H"], mult * g["tau_ref"] * z[live], hh)
         row(f"u_b = {mult:g} tau_ref z", np.asarray(T.T @ P))
 
+    duplicates(out, args, res, own, P0[:, 0], m["n"])
+
+
+def pairs(counts: np.ndarray) -> float:
+    counts = np.asarray(counts, float)
+    return float((counts * (counts - 1)).sum() / 2)
+
+
+def duplicates(out, args, res: dict, own: np.ndarray, P0: np.ndarray, n: int) -> None:
+    """Identical pairs in a PUMS-sized sample (module notes)."""
+    g = gen._G
+    hh = g["hh"]
+    settings = [tuple(map(float, x.split(":"))) for x in args.settings]
+    rows = {name: {"types": K, "PUMS pairs": pairs(np.bincount(t[own], minlength=K))}
+            for name, (t, K) in res.items()}
+    C2 = n * (n - 1) / 2
+    for name, (t, K) in res.items():
+        even = np.bincount(t, minlength=K) / t.size
+        rows[name]["even floor"] = C2 * float((even ** 2).sum())
+        rows[name]["PUMA mix"] = C2 * float((np.bincount(t, weights=P0, minlength=K) ** 2).sum())
+    for c, mult in settings:
+        col = f"c{c:g}-t{mult:g}"
+        vals = {name: [] for name in res}
+        for k in range(args.replicates):
+            pop = gen.truth(c, mult, k)
+            x = np.asarray(pop.households.sum(axis=0)).ravel()[hh]     # per household atom
+            N = float(x.sum())
+            scale = n * (n - 1) / (N * (N - 1))
+            for name, (t, K) in res.items():
+                vals[name].append(scale * pairs(np.bincount(t, weights=x, minlength=K)))
+        for name in res:
+            v = np.array(vals[name])
+            rows[name][col] = f"{v.mean():.1f} [{v.min():.1f}, {v.max():.1f}]"
+    out()
+    out(f"--- identical pairs among n = {n} households (PUMS: observed; the rest: expected; "
+        f"settings: mean [min, max] over {args.replicates} truths, a simple random sample "
+        "without replacement) ---")
+    table = pd.DataFrame(rows).T
+    for col in ("PUMS pairs", "even floor", "PUMA mix"):
+        table[col] = table[col].astype(float).round(1)
+    out(table.to_string())
+
 
 def main() -> None:
     parser = drv.build_parser()
@@ -212,6 +279,9 @@ def main() -> None:
     parser.add_argument("--report", type=Path, required=True)
     parser.add_argument("--c", type=float, nargs="+", default=[2.0, 0.25])
     parser.add_argument("--multiples", type=float, nargs="+", default=[1.0, 0.5, 0.25, 0.125])
+    parser.add_argument("--settings", nargs="+",
+                        default=["2:0.5", "2:0.125", "0.25:0.5", "0.25:0.125"],
+                        help="c:m pairs for the duplicates' truths")
     args = parser.parse_args()
     os.environ.setdefault(OFFLINE_ENV, "1")
     lines = []
