@@ -1,6 +1,6 @@
-"""The generative pathway's simulator (``PLAN_generative.md`` version 15, §1).
-This version: layers L0–L4, the atoms' distributions, the population and
-the sample. The estimation and the publication (L5–L6) come later.
+"""The generative pathway's simulator (``PLAN_generative.md`` version 17, §1).
+This version: layers L0–L5, the atoms' distributions, the population, the
+sample and the estimation. The publication (L6) comes later.
 
 **L0–L2, the distributions over atoms.** Every atom is a household or a
 group-quarters (GQ) person (``Atoms.unit_type``); one status atom, vacant,
@@ -50,6 +50,31 @@ rates, the step 6 code's constants):
 The random draws, in order: the housing units' sort keys, their start; the GQ
 persons' sort keys, their start; self-response; the CAPI start; completion;
 GQ response.
+
+**L5, the estimation** (:func:`controls`, :func:`weight`, :func:`estimate`;
+D&M ch. 11 and 12, plan version 17), each weight one per unit, the controls
+the truth's:
+
+1. Base weights ``8 ×`` the CAPI factor; GQ persons ``8``.
+2. Noninterview adjustment by tract cells (``noninterview_cells``, at least
+   10 responding households, fixed from the full sample): the responding
+   households carry the cell's live households' weight; vacant units keep
+   theirs; noninterviews get 0.
+3. Tracts with at least 300 housing units (``FRAME_MIN``): interviewed
+   households and vacant units ratio-adjusted to the tract's housing units.
+4. All of them scaled to the PUMA's housing units.
+5. Interviewed households raked (``rake``) to the PUMA's household persons by
+   the six sex × age bands, their own total held at step 4's; vacant units
+   unchanged.
+6. Responding GQ persons ratio-adjusted to the GQ persons by tract × major
+   type, then by major type at the PUMA (which spreads a cell without
+   respondents over its type); if a type has no respondent, all of them to
+   the PUMA's GQ persons.
+7. 80 SDR replicates (``sdr_factors``, ``hadamard_paley``): housing units in
+   their sampling order, factors with the tract finite population correction
+   ``1 + (f − 1)√(1 − n_t/N_t)``; GQ persons their own sequence, no
+   correction; steps 1–6 per replicate. Estimates per block group and tract,
+   ``v = (4/80) Σ_r (Y_r − Y)²``.
 
 A Dirichlet-multinomial is drawn as independent gammas, normalized, then a
 multinomial (:func:`dirmult`; standard). The gammas are drawn on the log
@@ -344,6 +369,279 @@ def draw_sample(units: Units, bg_tract: np.ndarray, rng: np.random.Generator, *,
                   interviewed=interviewed, gq=gq, gq_resp=gq_resp)
 
 
-__all__ = ["BETA", "CAPI_COMPLETION", "CAPI_RATE", "GQ_RESPONSE", "PI", "SELF_RESPONSE", "Frame", "Population", "Sample", "Units", "dirmult", "draw_housing_units",
-           "draw_population", "draw_sample", "frame_units", "gq_probabilities",
-           "household_probabilities", "split_gq", "systematic", "unit_concentration"]
+# --------------------------------------------------------------------------
+# L5, the estimation
+# --------------------------------------------------------------------------
+
+#: Major GQ types the atoms carry, in the column order of the GQ cells.
+GQ_TYPES = ("noninstitutional", "institutional")
+
+
+@dataclass
+class Controls:
+    """L5's controls, from the truth (exact): ``hu_tract`` the housing units
+    per tract (the frame's; their sum the PUMA's), ``hh_persons`` the
+    household persons by the six sex × age bands, ``gq_cell`` the GQ persons
+    by tract × major type (``GQ_TYPES``' order)."""
+
+    hu_tract: np.ndarray
+    hh_persons: np.ndarray
+    gq_cell: np.ndarray
+
+
+def controls(pop: Population, units: Units, frame: Frame, bands: np.ndarray,
+             institutional: np.ndarray) -> Controls:
+    """The truth's controls. ``bands``: persons per atom by the six bands
+    (``M × 6``); ``institutional``: per atom, an institutional GQ atom."""
+    hh_per_atom = np.asarray(pop.households.sum(axis=0)).ravel().astype(float)
+    nT = frame.G_tract.size
+    cell = frame.bg_tract[units.gq_bg] * 2 + institutional[units.gq_atom].astype(np.int64)
+    return Controls(
+        hu_tract=np.bincount(frame.bg_tract, weights=frame.A, minlength=nT).astype(float),
+        hh_persons=bands.T @ hh_per_atom,
+        gq_cell=np.bincount(cell, minlength=2 * nT).reshape(nT, 2).astype(float))
+
+
+@dataclass
+class Weights:
+    """One draw of L5: per selected housing unit (``hu``) and GQ person
+    (``gq``), in sampling order, the full-sample weight (column 0) and the
+    replicates' (columns 1…R); 0 for a unit without an interview."""
+
+    hu: np.ndarray
+    gq: np.ndarray
+    info: dict
+
+
+def replicate_factors(units: Units, smp: Sample, frame: Frame, H: np.ndarray
+                      ) -> tuple[np.ndarray, np.ndarray]:
+    """SDR factors (``sdr_factors``) for the selected housing units, with the
+    tract finite population correction ``1 + (f − 1)√(1 − n_t/N_t)`` (``n_t``
+    the tract's selected housing units, ``N_t`` its housing units), and for
+    the selected GQ persons, their own sequence, no correction (plan version
+    17)."""
+    from pmedm_vb.latent.calibration import sdr_factors
+
+    nT = frame.G_tract.size
+    tract = frame.bg_tract[units.hu_bg[smp.hu]]
+    n_t = np.bincount(tract, minlength=nT)
+    N_t = np.bincount(frame.bg_tract, weights=frame.A, minlength=nT)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        fpc = np.sqrt(np.where(N_t > 0, 1.0 - n_t / np.where(N_t > 0, N_t, 1.0), 1.0))
+    f_hu = 1.0 + (sdr_factors(np.arange(smp.hu.size), H) - 1.0) * fpc[tract][:, None]
+    f_gq = sdr_factors(np.arange(smp.gq.size), H)
+    return f_hu, f_gq
+
+
+def _rel(gap: np.ndarray, target: np.ndarray) -> float:
+    gap = np.abs(np.asarray(gap, float))
+    return float((gap / np.maximum(np.abs(target), 1.0)).max()) if gap.size else 0.0
+
+
+def weight(units: Units, smp: Sample, frame: Frame, ctl: Controls, bands: np.ndarray,
+           institutional: np.ndarray, *, replicates: bool = True, pi: float = PI) -> Weights:
+    """L5's weighting (module notes; plan §1 L5, version 17), the full sample
+    and, with ``replicates``, the 80 SDR replicates. ``info['gaps']``: per
+    control, the largest relative gap over the full sample and replicates."""
+    from pmedm_vb.latent.block_groups import (
+        FRAME_MIN,
+        MIN_RESPONSES,
+        noninterview_cells,
+    )
+    from pmedm_vb.latent.calibration import hadamard_paley, rake
+
+    nT = frame.G_tract.size
+    bg_tract = frame.bg_tract
+    hu_tract = bg_tract[units.hu_bg[smp.hu]]
+    is_vac = units.hu_atom[smp.hu] < 0
+    is_hh = ~is_vac
+    live = smp.ssf > 0
+    hh_live = is_hh & live
+    resp = hh_live & smp.interviewed
+    vac_id = is_vac & live & smp.interviewed
+    kept = resp | vac_id
+    # noninterview cells, from the full sample (fixed for the replicates)
+    cell_of_tract = noninterview_cells(hu_tract[hh_live], smp.interviewed[hh_live], nT,
+                                       MIN_RESPONSES)
+    cell = cell_of_tract[hu_tract]
+    n_cells = int(cell_of_tract.max()) + 1
+    framed = ctl.hu_tract >= FRAME_MIN
+    if np.any(framed & (np.bincount(hu_tract[kept], minlength=nT) == 0)):
+        raise ValueError("a framed tract has no interviewed household or vacant unit")
+    hu_P = float(ctl.hu_tract.sum())
+    Xp = bands[units.hu_atom[smp.hu[resp]]]
+    Xr = np.column_stack([np.ones(Xp.shape[0]), Xp])        # [household, six bands]
+    # GQ
+    gq_tract = bg_tract[units.gq_bg[smp.gq]]
+    gq_type = institutional[units.gq_atom[smp.gq]].astype(np.int64)
+    gq_cell = gq_tract * 2 + gq_type
+    g_resp = smp.gq_resp
+    G_cell = ctl.gq_cell.ravel()
+    has_resp = np.bincount(gq_cell[g_resp], minlength=2 * nT) > 0
+    empty = (G_cell > 0) & ~has_resp
+    G_type = ctl.gq_cell.sum(axis=0)
+    resp_type = np.bincount(gq_type[g_resp], minlength=2) > 0
+    type_spread = bool(np.any((G_type > 0) & ~resp_type))
+    clean_type = ~np.bincount(np.arange(2 * nT) % 2, weights=empty, minlength=2).astype(bool)
+    if G_cell.sum() > 0 and not g_resp.any():
+        raise ValueError("GQ persons in the truth but no responding GQ person")
+    gaps: dict[str, float] = {}
+    methods: list[str] = []
+
+    def note(name, value):
+        gaps[name] = max(gaps.get(name, 0.0), value)
+
+    def one(f_hu: np.ndarray, f_gq: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        # 1. base weights
+        b0 = f_hu * smp.ssf / pi
+        w = b0.copy()
+        # 2. noninterview
+        num = np.bincount(cell[hh_live], weights=b0[hh_live], minlength=n_cells)
+        den = np.bincount(cell[resp], weights=b0[resp], minlength=n_cells)
+        w[resp] *= (num / den)[cell[resp]]
+        w[~kept] = 0.0
+        note("noninterview cells", _rel(np.bincount(cell[resp], weights=w[resp],
+                                                    minlength=n_cells) - num, num))
+        # 3. tract frame step
+        tot = np.bincount(hu_tract[kept], weights=w[kept], minlength=nT)
+        adj = np.where(framed, ctl.hu_tract / np.where(tot > 0, tot, 1.0), 1.0)
+        w[kept] *= adj[hu_tract[kept]]
+        tot = np.bincount(hu_tract[kept], weights=w[kept], minlength=nT)
+        note("framed tracts' housing units", _rel((tot - ctl.hu_tract)[framed],
+                                                  ctl.hu_tract[framed]))
+        # 4. the PUMA's housing units
+        w[kept] *= hu_P / w[kept].sum()
+        note("PUMA housing units (step 4)", _rel([w[kept].sum() - hu_P], [hu_P]))
+        # 5. persons, households held at the occupied estimate
+        T = np.concatenate([[w[resp].sum()], ctl.hh_persons])
+        w[resp], ri = rake(w[resp], Xr, T)
+        methods.append(ri["method"])
+        note("household persons by band, households", _rel(Xr.T @ w[resp] - T, T))
+        note("PUMA housing units (step 5)", _rel([w[kept].sum() - hu_P], [hu_P]))
+        # 6. GQ
+        g = np.zeros(smp.gq.size)
+        if g_resp.any():
+            bg0 = f_gq / pi
+            g[g_resp] = bg0[g_resp]
+            cur = np.bincount(gq_cell[g_resp], weights=g[g_resp], minlength=2 * nT)
+            ratio = np.where(has_resp, G_cell / np.where(cur > 0, cur, 1.0), 0.0)
+            g[g_resp] *= ratio[gq_cell[g_resp]]
+            if type_spread:
+                g[g_resp] *= G_type.sum() / g[g_resp].sum()
+                note("PUMA GQ persons (no respondent of a type)",
+                     _rel([g.sum() - G_type.sum()], [G_type.sum()]))
+            else:
+                cur = np.bincount(gq_type[g_resp], weights=g[g_resp], minlength=2)
+                r = np.where(G_type > 0, G_type / np.where(cur > 0, cur, 1.0), 1.0)
+                g[g_resp] *= r[gq_type[g_resp]]
+                cur = np.bincount(gq_type[g_resp], weights=g[g_resp], minlength=2)
+                note("PUMA GQ persons by major type", _rel(cur - G_type, G_type))
+                cur = np.bincount(gq_cell[g_resp], weights=g[g_resp], minlength=2 * nT)
+                ok = has_resp & clean_type[np.arange(2 * nT) % 2]
+                note("tract x major type GQ cells", _rel((cur - G_cell)[ok], G_cell[ok]))
+        return w, g
+
+    R = 0
+    if replicates:
+        H = hadamard_paley()
+        R = H.shape[0]
+        f_hu, f_gq = replicate_factors(units, smp, frame, H)
+    W_hu = np.zeros((smp.hu.size, 1 + R))
+    W_gq = np.zeros((smp.gq.size, 1 + R))
+    W_hu[:, 0], W_gq[:, 0] = one(np.ones(smp.hu.size), np.ones(smp.gq.size))
+    for r in range(R):
+        W_hu[:, 1 + r], W_gq[:, 1 + r] = one(f_hu[:, r], f_gq[:, r])
+    d = smp.ssf[resp] / pi
+    info = {"gaps": gaps,
+            "rake_methods": {m: methods.count(m) for m in sorted(set(methods))},
+            "negative_weights": int((W_hu < 0).sum() + (W_gq < 0).sum()),
+            "noninterview_cells": n_cells, "framed_tracts": int(framed.sum()),
+            "gq_empty_cells": int(empty.sum()), "gq_in_empty_cells": float(G_cell[empty].sum()),
+            "gq_type_spread": type_spread,
+            "household_g": (float((W_hu[resp, 0] / d).min()), float((W_hu[resp, 0] / d).max())),
+            "replicates": R}
+    return Weights(hu=W_hu, gq=W_gq, info=info)
+
+
+@dataclass
+class Estimates:
+    """L5's estimates: per block group (``_B``) and tract (``_T``) the
+    full-sample totals ``Y`` and the replicate variances ``v``
+    ``(4/R) Σ_r (Y_r − Y)²`` (no zero-count rule: that is L6's). Columns: the
+    functionals, then housing units, then vacant units."""
+
+    Y_B: np.ndarray
+    v_B: np.ndarray
+    Y_T: np.ndarray
+    v_T: np.ndarray
+
+
+def estimate(units: Units, smp: Sample, W: Weights, G: sp.spmatrix, frame: Frame
+             ) -> Estimates:
+    """The weighted totals and their replicate variances (``SDR_FACTOR``)."""
+    from pmedm_vb.latent.calibration import SDR_FACTOR
+
+    G = sp.csr_matrix(G, dtype=float)
+    F = G.shape[1]
+    atom_hu = units.hu_atom[smp.hu]
+    hu_on = W.hu[:, 0] != 0
+    gq_on = W.gq[:, 0] != 0
+    a_hu, a_gq = atom_hu[hu_on], units.gq_atom[smp.gq[gq_on]]
+    vac = a_hu < 0
+    extra_hu = sp.csr_matrix(np.column_stack([np.ones(a_hu.size), vac.astype(float)]))
+    rows_hu = sp.hstack([G[np.where(vac, 0, a_hu)].multiply((~vac)[:, None]), extra_hu])
+    rows_gq = sp.hstack([G[a_gq], sp.csr_matrix((a_gq.size, 2))])
+    C = sp.vstack([rows_hu, rows_gq]).tocsr()
+    Wk = np.vstack([W.hu[hu_on], W.gq[gq_on]])
+    bg = np.concatenate([units.hu_bg[smp.hu[hu_on]], units.gq_bg[smp.gq[gq_on]]])
+    order = np.argsort(bg, kind="stable")
+    C, Wk, bg = C[order], Wk[order], bg[order]
+    bounds = np.searchsorted(bg, np.arange(frame.B + 1))
+    E = np.zeros((frame.B, Wk.shape[1], F + 2))
+    for b in range(frame.B):
+        lo, hi = bounds[b], bounds[b + 1]
+        if hi > lo:
+            E[b] = (C[lo:hi].T @ Wk[lo:hi]).T
+    nT = frame.G_tract.size
+    ET = np.zeros((nT,) + E.shape[1:])
+    np.add.at(ET, frame.bg_tract, E)
+
+    def moments(X):
+        Y = X[:, 0]
+        return Y, SDR_FACTOR * np.square(X[:, 1:] - Y[:, None]).sum(axis=1)
+
+    Y_B, v_B = moments(E)
+    Y_T, v_T = moments(ET)
+    return Estimates(Y_B=Y_B, v_B=v_B, Y_T=Y_T, v_T=v_T)
+
+
+__all__ = [
+    "BETA",
+    "CAPI_COMPLETION",
+    "CAPI_RATE",
+    "GQ_RESPONSE",
+    "GQ_TYPES",
+    "PI",
+    "SELF_RESPONSE",
+    "Controls",
+    "Estimates",
+    "Frame",
+    "Population",
+    "Sample",
+    "Units",
+    "Weights",
+    "controls",
+    "dirmult",
+    "draw_housing_units",
+    "draw_population",
+    "draw_sample",
+    "estimate",
+    "frame_units",
+    "gq_probabilities",
+    "household_probabilities",
+    "replicate_factors",
+    "split_gq",
+    "systematic",
+    "unit_concentration",
+    "weight",
+]

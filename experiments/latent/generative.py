@@ -1,5 +1,5 @@
 """The generative pathway's simulator and its checks (``PLAN_generative.md``
-version 9, §6). This version: G1 and G2 (layers L0–L3,
+version 17, §6). This version: G1–G6 (layers L0–L5,
 :mod:`pmedm_vb.latent.generative`).
 
     python experiments/latent/generative.py <step6_stage2.py's arguments> \\
@@ -71,6 +71,19 @@ vacancy rate the PUMA's published vacant over total.
   the check's ruled z values (standard errors from the redraws, which are
   independent), and the exact checks exact. Both first check the simulator's
   rates against the step 6 code's.
+* **G5** (L5 weights; plan version 17): ``--redraws`` samples of replicate
+  0's truth per setting, each weighted with its 80 replicates; the redraws
+  shared with G6. Pass: every control's relative gap ≤ 1e-8 over the redraws
+  and replicates (the noninterview cells' totals, the framed tracts' housing
+  units after step 3, the PUMA's housing units after steps 4 and 5, the
+  household persons by band and the households, the PUMA's GQ persons by
+  major type, and the tract × major type GQ cells with respondents in a type
+  with no empty cell). Reported: the estimates' mean over redraws against the
+  truth, by level and the truth's count bin (functionals; housing units and
+  vacant units apart), with the z of the summed difference and per cell.
+* **G6** (L5 replicates): by level and bin, ``E v̂`` against the redraws'
+  variance of ``Ŷ`` (sums and quantiles over cells of the ratio) and the
+  empirical ``ν = 2 (E v̂)² / Var(v̂)``; reported.
 """
 
 from __future__ import annotations
@@ -93,6 +106,7 @@ TAG_G2 = 902                 # G2's draws
 TAG_SWEEP = 903              # G2's report: the tau sweep's z
 TAG_G3 = 904                 # G3's sample redraws
 TAG_G4 = 905                 # G4's sample redraws
+TAG_G5 = 906                 # G5 and G6's sample redraws (one set, shared)
 TAU_SWEEP = (2.0, 1.0, 0.5, 0.25, 0.125, 0.1)
 BINS = [-np.inf, 0.1, 1, 3, 10, 30, 100, 300, 1000, np.inf]
 RULED_FROM = 1.0             # G2's bins ruled from this expected count (plan version 10)
@@ -115,6 +129,7 @@ def setup(args) -> None:
     original = atoms_mod.load_atoms
 
     def keep_atoms(*a, **k):          # the driver's setup does not keep its atoms
+        _G["data"] = a[0] if a else k["data"]
         _G["atoms"] = original(*a, **k)
         return _G["atoms"]
 
@@ -589,6 +604,197 @@ def g4(out, settings, args) -> None:
                    "units, responding GQ persons and base-weighted housing units; every setting")
 
 
+
+# --------------------------------------------------------------------------
+# G5, G6: the weights and the replicate variances (L5)
+# --------------------------------------------------------------------------
+
+_REDRAWS: dict = {}
+
+
+def weighting_inputs():
+    """Per atom: the six sex × age bands (``calibration_variables``' columns
+    3–8) and the institutional flag; checked against the unit types."""
+    from pmedm_vb.latent.calibration import calibration_variables
+
+    g = _G
+    if "bands" not in g:
+        M = g["unit_type"].size
+        X, names = calibration_variables(g["data"], np.arange(M))
+        hh = g["unit_type"] == "household"
+        if not (np.array_equal(X[:, 0] > 0, hh) and np.array_equal(X[:, 1] > 0, ~hh)):
+            raise SystemExit("calibration_variables' unit flags disagree with the unit types")
+        g["bands"], g["band_names"] = X[:, 2:], names[2:]
+        g["institutional"] = g["unit_type"] == "institutional"
+    return g["bands"], g["institutional"]
+
+
+def redraws(c: float, m: float, args) -> dict:
+    """Replicate 0's truth at ``(c, m)``, ``--redraws`` samples of it, each
+    weighted with its replicates (L5); per redraw the estimates as float32.
+    Cached: G5 and G6 share them."""
+    from pmedm_vb.latent.generative import (
+        controls,
+        draw_sample,
+        estimate,
+        frame_units,
+        weight,
+    )
+
+    key = (c, m)
+    if key in _REDRAWS:
+        return _REDRAWS[key]
+    _REDRAWS.clear()                                    # one setting at a time
+    g, s = _G, drv._S
+    frame = g["frame"]
+    bands, inst = weighting_inputs()
+    G = s["fs"].fun.G.tocsr()
+    pop = truth(c, m, 0)
+    units = frame_units(pop)
+    ctl = controls(pop, units, frame, bands, inst)
+    counts = pop.counts()
+    Y_B = np.column_stack([np.asarray((counts @ G).todense()), frame.A, pop.vacant]).astype(float)
+    Y_T = np.zeros((frame.G_tract.size, Y_B.shape[1]))
+    np.add.at(Y_T, frame.bg_tract, Y_B)
+    rng = np.random.default_rng([args.seed, TAG_G5, round(c * 1000), round(m * 1000)])
+    R = args.redraws
+    est = {k: np.empty((R,) + shape, np.float32) for k, shape in
+           (("Y_B", Y_B.shape), ("v_B", Y_B.shape), ("Y_T", Y_T.shape), ("v_T", Y_T.shape))}
+    gaps, methods, info0 = {}, {}, []
+    for r in range(R):
+        smp = draw_sample(units, frame.bg_tract, rng)
+        W = weight(units, smp, frame, ctl, bands, inst)
+        e = estimate(units, smp, W, G, frame)
+        for k, arr in est.items():
+            arr[r] = getattr(e, k)
+        for k, v in W.info["gaps"].items():
+            gaps[k] = max(gaps.get(k, 0.0), v)
+        for k, v in W.info["rake_methods"].items():
+            methods[k] = methods.get(k, 0) + v
+        info0.append(W.info)
+    _REDRAWS[key] = {"est": est, "Y_B": Y_B, "Y_T": Y_T, "gaps": gaps, "methods": methods,
+                     "info": info0, "ctl": ctl, "pop": pop}
+    return _REDRAWS[key]
+
+
+def _cols(F: int) -> list[str]:
+    return [f"f{j}" for j in range(F)] + ["housing units", "vacant"]
+
+
+def g5(out, settings, args) -> None:
+    """G5 (module notes)."""
+    out("=== G5: the weights (L5): controls, and the estimates against the truth ===")
+    worst_all = 0.0
+    q = [0, 0.1, 0.5, 0.9, 1]
+    for c, m in settings:
+        tag = f"c{c:g}-t{m:g}"
+        d = redraws(c, m, args)
+        R = args.redraws
+        info = d["info"]
+        out()
+        out(f"--- {tag} (replicate 0's truth; {R} redraws, each with "
+            f"{info[0]['replicates']} replicates) ---")
+        out(f"  noninterview cells (quantiles over redraws): "
+            f"{np.quantile([i['noninterview_cells'] for i in info], q).tolist()}; framed tracts "
+            f"{info[0]['framed_tracts']} of {_G['frame'].G_tract.size}")
+        out(f"  GQ: tract x major type cells with persons but no respondent (quantiles): "
+            f"{np.quantile([i['gq_empty_cells'] for i in info], q).tolist()}; their persons "
+            f"{np.quantile([i['gq_in_empty_cells'] for i in info], q).tolist()} of "
+            f"{d['ctl'].gq_cell.sum():.0f}; redraws with a type without respondents: "
+            f"{sum(i['gq_type_spread'] for i in info)}")
+        out(f"  rake methods (full sample and replicates): {d['methods']}; negative weights: "
+            f"{sum(i['negative_weights'] for i in info)}")
+        gmin = min(i["household_g"][0] for i in info)
+        gmax = max(i["household_g"][1] for i in info)
+        out(f"  households' final over base weight: [{gmin:.3f}, {gmax:.3f}]")
+        out("  controls, largest relative gap over redraws and replicates:")
+        for k, v in d["gaps"].items():
+            out(f"    {k}: {v:.3g}")
+            worst_all = max(worst_all, v)
+        for level in ("B", "T"):
+            Yhat = d["est"][f"Y_{level}"].astype(float)
+            Y = d[f"Y_{level}"]
+            bias_table(out, "block groups" if level == "B" else "tracts", Yhat, Y, R)
+    out()
+    out(f"G5 {'PASS' if worst_all <= 1e-8 else 'FAIL'} (every control's relative gap "
+        f"<= 1e-8; largest {worst_all:.3g}); the bias reported")
+
+
+def bias_table(out, label: str, Yhat: np.ndarray, Y: np.ndarray, R: int) -> None:
+    """The estimates' mean over redraws against the truth, by the truth's
+    count bin (functionals), and housing units and vacant units apart."""
+    F = Y.shape[1] - 2
+    rows = []
+    groups = [(f"functionals {iv}", sel) for iv, sel in _bins(Y[:, :F])]
+    groups += [("housing units", (slice(None), F)), ("vacant units", (slice(None), F + 1))]
+    for name, sel in groups:
+        if isinstance(sel, tuple):
+            est, tru = Yhat[:, sel[0], sel[1]], Y[sel]
+        else:
+            est, tru = Yhat[:, :, :F][:, sel], Y[:, :F][sel]
+        diff = (est - tru[None]).reshape(R, -1).sum(axis=1)
+        se = diff.std(ddof=1) / np.sqrt(R)
+        zc = redraw_z(est.reshape(R, -1), tru.ravel())
+        rows.append({"cells": int(tru.size), "truth": float(tru.sum()),
+                     "mean_ratio": float(est.mean(axis=0).sum() / tru.sum()) if tru.sum() else np.nan,
+                     "z_sum": float(diff.mean() / se) if se > 0 else 0.0,
+                     "cell_|z|>3": float(np.mean(np.abs(zc[np.isfinite(zc)]) > 3)),
+                     "cell_max_|z|": float(np.nanmax(np.abs(zc)))})
+    out(f"  {label}: the estimates' mean over redraws against the truth (z from the "
+        "redraws; reported)")
+    out(pd.DataFrame(rows, index=[n for n, _ in groups]).round(4).to_string())
+
+
+def _bins(Y: np.ndarray):
+    cut = pd.cut(Y.ravel(), BINS, right=False)
+    codes = np.asarray(cut.codes).reshape(Y.shape)
+    for j, iv in enumerate(cut.categories):
+        sel = codes == j
+        if sel.any() and iv.left >= 0:
+            yield iv, sel
+
+
+def g6(out, settings, args) -> None:
+    """G6 (module notes)."""
+    out("=== G6: the replicate variances against the redraws' variance (L5) ===")
+    q = [0.1, 0.25, 0.5, 0.75, 0.9]
+    for c, m in settings:
+        tag = f"c{c:g}-t{m:g}"
+        d = redraws(c, m, args)
+        R = args.redraws
+        out()
+        out(f"--- {tag} (replicate 0's truth; {R} redraws) ---")
+        for level in ("B", "T"):
+            Yhat = d["est"][f"Y_{level}"].astype(float)
+            v = d["est"][f"v_{level}"].astype(float)
+            Y = d[f"Y_{level}"]
+            F = Y.shape[1] - 2
+            var = Yhat.var(axis=0, ddof=1)
+            ev = v.mean(axis=0)
+            vv = v.var(axis=0, ddof=1)
+            rows = []
+            groups = [(f"functionals {iv}", np.where(np.c_[sel, np.zeros((sel.shape[0], 2), bool)]))
+                      for iv, sel in _bins(Y[:, :F])]
+            groups += [("housing units", (slice(None), F)), ("vacant units", (slice(None), F + 1))]
+            for name, sel in groups:
+                V, E, VV = var[sel].ravel(), ev[sel].ravel(), vv[sel].ravel()
+                live = V > 0
+                ratio = E[live] / V[live]
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    nu = np.where(VV[live] > 0, 2 * E[live] ** 2 / VV[live], np.nan)
+                rq = np.quantile(ratio, q) if ratio.size else np.full(len(q), np.nan)
+                nq = np.nanquantile(nu, q) if np.isfinite(nu).any() else np.full(len(q), np.nan)
+                rows.append({"cells": int(live.sum()),
+                             "sum_Ev/sum_Var": float(E[live].sum() / V[live].sum()) if live.any()
+                             else np.nan,
+                             **{f"ratio_q{p:g}": float(x) for p, x in zip(q, rq)},
+                             **{f"nu_q{p:g}": float(x) for p, x in zip(q, nq)}})
+            out(f"  {'block groups' if level == 'B' else 'tracts'}: E v-hat over Var(Y-hat) "
+                "(over the redraws), and nu = 2 (E v-hat)^2 / Var(v-hat); quantiles over cells "
+                "with Var > 0; reported")
+            out(pd.DataFrame(rows, index=[n for n, _ in groups]).round(3).to_string())
+
+
 def concentration(out, P_truth, U_truth, live, m_truth) -> None:
     """G2's report: how concentrated ``p^H_b`` is (module notes)."""
     from pmedm_vb.latent.generative import household_probabilities
@@ -618,9 +824,9 @@ def main() -> None:
         if action.dest == "phase":
             action.required, action.default = False, "final"
     parser.add_argument("--settings", nargs="+", required=True, help="c:m pairs")
-    parser.add_argument("--checks", nargs="+", choices=("g1", "g2", "g3", "g4"), required=True)
+    parser.add_argument("--checks", nargs="+", choices=("g1", "g2", "g3", "g4", "g5", "g6"), required=True)
     parser.add_argument("--redraws", type=int, default=400,
-                        help="G3 and G4's sample redraws per setting")
+                        help="G3–G6's sample redraws per setting")
     parser.add_argument("--report", type=Path, required=True)
     parser.add_argument("--combos", type=int, default=20,
                         help="G2's random combinations of the functionals")
@@ -643,7 +849,7 @@ def main() -> None:
         f"replicates {args.replicates}, draws {args.draws}, seed {args.seed}")
     for name in args.checks:
         out()
-        {"g1": g1, "g2": g2, "g3": g3, "g4": g4}[name](out, settings, args)
+        {"g1": g1, "g2": g2, "g3": g3, "g4": g4, "g5": g5, "g6": g6}[name](out, settings, args)
     out()
     out("done")
 

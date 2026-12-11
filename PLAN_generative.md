@@ -1,6 +1,6 @@
 # Plan: a fully generative model (branch `generative-model`)
 
-> **Status: approved (version 9).** Change it only when the plan itself
+> **Status: approved (version 9), amended through version 17.** Change it only when the plan itself
 > changes, and record each change below.
 >
 > | version | date | change |
@@ -21,6 +21,7 @@
 > | 14 | 2026-12-11 | the type diagnostic's first run: every one of the PUMA's 2,237 PUMS household records is a distinct type at the 723 functionals' resolution (no repeats; 1,926 distinct on the fitted functionals alone), so the PUMA's type count cannot be estimated. Added, reported only (the user): identical pairs in a PUMS-sized simple random sample of each setting's truths, against the PUMS's observed pairs, by resolution (all functionals, each class alone), with the even-spread floor and the PUMA mix beside them. Not run yet |
 > | 15 | 2026-12-11 | L4 drafted (`frame_units`, `draw_sample`): GQ persons a separate frame (the user: "a completely separate frame from HUs"), its own systematic pass with its own start, sorted tract → block group → random, persons sampled singly at 1/8 for now. Pending the user's decision after D&M ch. 4 §§4.5–4.8: the rate (1/8, or Tennessee's 2022 rate 2.25% a year × 5 ≈ 11.25%, Table 4-5) and whether to leave out the ACS's clustering (small facilities whole, large ones in groups of 10). G3 and G4 not yet written |
 > | 16 | 2026-12-11 | the user: GQ residents sampled individually at 1 in 8, a separate frame (§1 L4; §2 row 5). G3 and G4 judged as G2 (version 12): Bonferroni at family-wise 5% over each check's ruled z values, the exact counts exact; 400 redraws of replicate 0's truth per setting |
+| 17 | 2026-12-11 | after D&M ch. 12 (read; the user: "I support your recommendations"): **(a)** a tract finite population correction on the housing units' replicate factors, `f* = 1 + (f − 1)√(1 − n_t/N_t)` (`n_t` the tract's selected housing units, `N_t` its true housing units); **(b)** GQ residents each their own replicate unit, their own row sequence in GQ sampling order, no correction; no GQ imputation and so no design factor (§2 row 11); **(c)** a zero estimate's variance `K·w` with `w` the larger of the PUMA's average final housing-unit and person weights (the state's stand-in), `K` = 4 for block groups (L6). Collapsing fixed from the full sample for every replicate (D&M ch. 12). GQ weighting (§11.5's order): the tract × major type ratio, then a PUMA × major type ratio, the county constraint's analogue, which spreads a tract × type cell without respondents over its type's respondents in the PUMA (default chosen here, for the user to confirm); a type with no respondent in the PUMA spread over every GQ respondent. G5's controls and G6 defined for the L5 code |
 >
 > "Derived here" marks derivations made for this project, not taken from
 > the literature. "From memory" marks a literature claim not yet checked
@@ -141,38 +142,46 @@ real data they are all estimates.
 
 In order, after D&M ch. 11 (`§` its sections), each weight one per unit:
 
-1. Base weight `8 ×` the CAPI factor.
+1. Base weight `8 ×` the CAPI factor; GQ persons `8`.
 2. Noninterview adjustment by tract (cells collapsed to at least 10
-   responding households, as `noninterview_cells`); vacant units keep their
+   responding households, as `noninterview_cells`; the cells fixed from the
+   full sample); noninterviews get weight 0; vacant units keep their
    weight (§11.9).
 3. **Tract frame step** (§11.11, 5-year; steps 1 and 5, Table 11-8): in
    tracts with at least 300 housing units, the weights of interviewed
-   households and vacant units calibrated by GREG to the tract's true housing
-   units (the ACS: frame counts of addresses, deletes included). Housing
-   units only: the step's administrative-record age/sex and race/ethnicity
-   counts are left out.
+   households and vacant units ratio-adjusted (GREG with one variable) to
+   the tract's true housing units (the ACS: frame counts of addresses,
+   deletes included). Housing units only: the step's administrative-record
+   age/sex and race/ethnicity counts are left out.
 4. **Housing units** (§11.10, HPF): occupied plus vacant units scaled to the
    PUMA's true housing units (the user: controls as if from the Population
    Estimates Program, taken as exact, at the PUMA only).
-5. **Persons** (§11.10): household units raked to the PUMA's true
-   household population and persons by sex × broad age (the code's six
-   bands), with the households' estimate controlled to the estimate of
-   occupied units.
-6. **GQ** (§11.5): responding GQ persons' weights constrained to the true
+5. **Persons** (§11.10): interviewed households raked to the PUMA's true
+   household persons by sex × broad age (the code's six bands; their sum is
+   the household population, so it is no separate control), with the
+   households' estimate held at step 4's estimate of occupied units; vacant
+   units unchanged, so the housing units stay at the control.
+6. **GQ** (§11.5): responding GQ persons' weights ratio-adjusted to the true
    `G_t` by tract × major type (the two the atoms carry: institutional,
-   noninstitutional). No post-stratification (the user: the ACS's is at
-   state × major type, ignored).
-7. **Replicates:** 80 successive difference replicates
-   (`sdr_factors`, `hadamard_paley`), factors on every selected housing unit
-   and GQ person in sampling order, steps 1–6 repeated per replicate.
+   noninstitutional), then to the PUMA's true GQ persons by major type (the
+   county constraint's analogue: it spreads a cell without respondents over
+   its type's respondents; version 17). No post-stratification (the user:
+   the ACS's is at state × major type, ignored).
+7. **Replicates** (D&M ch. 12; version 17): 80 successive difference
+   replicates (`sdr_factors`, `hadamard_paley`; rows (2,3), (3,4), … as
+   Table 12-1), housing units in their sampling order with the tract finite
+   population correction `f* = 1 + (f − 1)√(1 − n_t/N_t)`; GQ persons in
+   their own sampling order, their own sequence, no correction. Steps 1–6
+   repeated per replicate with the full sample's collapsing.
 
 ### L6. Publication: the data
 
 For a selection of cells at block group and tract: `Ŷ` (the full-sample
 weighted totals) and `v̂ = (4/80) Σ_r (Ŷ_r − Ŷ)²`; a cell estimated as zero
 gets the Census zero-count variance `w·k` (`census_data_sources.md` §3), `w`
-the simulation's average final weight, `k` by the area's population (4 for
-block groups under 5,000). The cells: step 6's fitted tables (block group
+the larger of the PUMA's average final housing-unit and person weights (the
+state's stand-in, version 17), `k` by the area's population (4 for block
+groups under 5,000). The cells: step 6's fitted tables (block group
 B01001, B03002, B08301, B19001, B25003, C24010; tract only B17024, B23001,
 B26001), **B25001 and B25002** (housing units, occupancy: now data like any
 other table), and the held-out sets B1 and B2 (`heldout_split.py`).
@@ -191,6 +200,9 @@ other table), and the held-out sets B1 and B2 (`heldout_split.py`).
 | 8 | 5-year model-assisted step (§11.11): tract calibration to frame counts and, where the model passes, to administrative-record age/sex and race/ethnicity counts | frame counts (housing units) only (the user, 2026-12-09) |
 | 9 | person weights can differ within a household; the housing unit's weight is the householder's | one weight per unit |
 | 10 | the frame is of addresses; deletes (demolished, nonexistent, commercial addresses; §11.9) are identified in the field | no deletes: the frame is housing units. Deletes could return later as a fixed, assumed rate, for sensitivity only: no published cell carries them, so they cannot be estimated |
+| 11 | GQ: persons imputed into not-in-sample facilities, and a GQ design factor in the replicate variance (ch. 11 §11.5, ch. 12) | no imputation and no design factor: every GQ resident is sampled singly and is its own replicate unit (version 17) |
+| 12 | the replicate row pairs follow a fixed sequence of 780 pairs (Navarro 2001a, cited in ch. 12) | consecutive pairs (2,3), (3,4), … as Table 12-1's example |
+| 13 | GQ weights constrained by tract, county and state × major type | tract, then PUMA × major type (version 17) |
 
 ## 3. Pinned (not in phase 1)
 
@@ -201,9 +213,8 @@ other table), and the held-out sets B1 and B2 (`heldout_split.py`).
   sources are not independent. How the PUMS subsample is selected from the
   ACS sample, and its size, are not yet checked. Left out of phase 1;
   `θ_P` fixed at step 1.
-* **D&M ch. 12** (replicates): to be read before L5 item 7 is built (the
-  step 6 chat recorded a tract finite population correction on 5-year
-  factors; not checked here, and the code has none).
+* ~~D&M ch. 12~~: read; the finite population correction and the GQ
+  replicate units decided (version 17).
 
 ## 4. Code
 
@@ -240,7 +251,7 @@ target.
 | G2 | L3 population | status and composition counts: mean and covariance by bin against the closed-form Dirichlet-multinomial (`dirmult_moments`), 1,000 draws; the covariance through random combinations of the functionals | every ruled |z| ≤ `z*`, Bonferroni at family-wise 5% over the run's `k` ruled z values (bins from expected count 1 and the combinations; lower bins reported; version 12); totals exact |
 | G3 | L4 selection | each block group's selected housing units `⌊A_b/8⌋` or `⌈A_b/8⌉` (derived here: a run of `A_b` in a 1-in-8 systematic sample); each unit's selection rate over redraws | exact; the rest Bonferroni at family-wise 5% over the check's ruled z values (version 16) |
 | G4 | L4 response, CAPI | interview rate per unit kind against `π(p_s + (1−p_s)c/3)` and its analogues | Bonferroni at family-wise 5% over the check's ruled z values; the CAPI subsample's size exact (version 16) |
-| G5 | L5 weights | every control met (each step's targets) in every redraw and replicate; the estimates' mean over redraws against the truth, by cell and expected-count bin | relative gap ≤ 1e-8; bias reported |
+| G5 | L5 weights | every control met in every redraw and replicate: the noninterview cells' totals, the framed tracts' housing units (after step 3), the PUMA's housing units (after steps 4 and 5), the persons by band and the households (step 5), the PUMA's GQ by major type, and the tract × major type GQ cells with respondents in a type with no empty cell (step 6); the estimates' mean over redraws against the truth, by level (block group, tract) and the truth's count bin | relative gap ≤ 1e-8; bias reported |
 | G6 | L5 replicates | `E v̂` against the redraws' variance of `Ŷ`, by cell and bin; the distribution of `v̂ / Var(Ŷ)` (an empirical `ν`) | reported (a property of the design, not a bug test) |
 | G7 | L6 publication | aggregate rows equal the sums of their leaves; zero estimates carry `w·k` | exact |
 | V1 | L3 vacancy against the real data | on the real B25002 block groups, the spread of vacancy rates beyond their replicate variances, against the Dirichlet-multinomial's alone at `c` 2 and 0.25 (the user: `e_b` dropped, but checked) | reported |
