@@ -89,7 +89,9 @@ def sample_measures(t: np.ndarray, w: np.ndarray, K: int) -> dict:
     W_t = np.bincount(t, weights=w, minlength=K)
     simpson_w = float(((W_t ** 2).sum() - (w ** 2).sum()) / (N ** 2 - (w ** 2).sum()))
     return {"n": n, "N": N, "f": f, "S_obs": S, "f1": f1, "f2": f2, "chao1": chao1,
-            "chao_lin": chao_lin, "inv_simpson": 1 / simpson, "inv_simpson_w": 1 / simpson_w,
+            "chao_lin": chao_lin,
+            "inv_simpson": 1 / simpson if simpson > 0 else np.inf,      # no type seen twice
+            "inv_simpson_w": 1 / simpson_w if simpson_w > 0 else np.inf,
             "shares_w": W_t / N}
 
 
@@ -113,6 +115,29 @@ def q(x) -> list:
     return np.round(np.quantile(np.asarray(x, float), Q), 3).tolist()
 
 
+def resolution(out, G_hh: sp.csr_matrix, fun, with_t: np.ndarray, own: np.ndarray) -> None:
+    """What makes the household atoms distinct: types and the PUMA's distinct
+    records by functional class, and the functionals taking the most
+    distinct values (a reported aid to choosing the types' resolution)."""
+    out(f"  the PUMA's records: {int(own.sum())}, distinct types among them "
+        f"{np.unique(with_t[own]).size}")
+    G_hh = G_hh.tocsc()
+    out("  by functional class alone (types statewide; distinct among the PUMA's records):")
+    for c in pd.unique(fun.cls):
+        cols = np.flatnonzero(fun.cls == c)
+        t, K = type_index(G_hh[:, cols].tocsr())
+        out(f"    {c} ({cols.size} functionals): {K} types; {np.unique(t[own]).size}")
+    n_values, frac = [], []
+    for j in range(G_hh.shape[1]):
+        v = G_hh.data[G_hh.indptr[j]:G_hh.indptr[j + 1]]
+        n_values.append(np.unique(v).size + 1)                  # with 0
+        frac.append(bool(np.any(v != np.round(v))))
+    n_values = np.array(n_values)
+    out(f"  functionals with non-integer values: {int(np.sum(frac))}")
+    for j in np.argsort(-n_values)[:15]:
+        out(f"    {n_values[j]} distinct values: {fun.names[j]} ({fun.cls[j]})")
+
+
 def run(out, args) -> None:
     from pmedm_vb.latent.generative import household_probabilities, unit_concentration
 
@@ -124,6 +149,7 @@ def run(out, args) -> None:
     out(f"types: {K} distinct functional rows among {hh.size} household atoms statewide "
         f"({Gf.shape[1]} functionals)")
     own = np.asarray(atoms.puma).astype(str)[hh] == str(args.puma)
+    resolution(out, Gf[hh], s["fs"].fun, with_t, own)
     m = sample_measures(with_t[own], np.asarray(atoms.weight, float)[hh][own], K)
     out()
     out(f"--- the PUMA's PUMS household records ({args.puma}) ---")
