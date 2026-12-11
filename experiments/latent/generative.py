@@ -52,6 +52,25 @@ vacancy rate the PUMA's published vacant over total.
   atoms ``1/Σ p²`` and the largest ``p``, quantiles over block groups) at the
   PUMA's ``p`` (``u_b = 0``), at the truth's ``u_b``, and at ``u_b = m τ_ref z_b``
   for one standard-normal ``z`` and ``m`` in ``TAU_SWEEP``.
+* **G3** (L4 selection): ``--redraws`` samples of replicate 0's truth per
+  setting. Exact: in every redraw each block group's selected housing units
+  are ``⌊A_b/8⌋`` or ``⌈A_b/8⌉`` (a run of ``A_b`` in a 1-in-8 systematic
+  sample) and its selected GQ persons ``⌊G_b/8⌋`` or ``⌈G_b/8⌉``. Ruled: the
+  selected households and vacant units by block group, and GQ persons by
+  tract × major type, against an eighth of their counts. Reported: each
+  unit's selection rate.
+* **G4** (L4 response and CAPI): the same redraws' design. Exact: the CAPI
+  subsample is ``⌊U/3⌋`` or ``⌈U/3⌉`` of its universe ``U``, every subsampled
+  vacant unit identified, no unsubsampled CAPI household interviewed. Ruled:
+  the self-response, CAPI, completion and GQ response rates; by block group
+  the interviewed households against ``occupied × (p_s + (1 − p_s) c/3)/8``,
+  the identified vacant units against ``vacant/(3·8)``, the responding GQ
+  persons against ``G_b × 0.74/8``, and the base-weighted housing units
+  (``8 × factor``) against ``A_b`` (the base weight is unbiased).
+  G3 and G4 pass as G2 (plan version 16): Bonferroni at family-wise 5% over
+  the check's ruled z values (standard errors from the redraws, which are
+  independent), and the exact checks exact. Both first check the simulator's
+  rates against the step 6 code's.
 """
 
 from __future__ import annotations
@@ -72,6 +91,8 @@ BASIS = "kern100"
 TAG = 901                    # the truth
 TAG_G2 = 902                 # G2's draws
 TAG_SWEEP = 903              # G2's report: the tau sweep's z
+TAG_G3 = 904                 # G3's sample redraws
+TAG_G4 = 905                 # G4's sample redraws
 TAU_SWEEP = (2.0, 1.0, 0.5, 0.25, 0.125, 0.1)
 BINS = [-np.inf, 0.1, 1, 3, 10, 30, 100, 300, 1000, np.inf]
 RULED_FROM = 1.0             # G2's bins ruled from this expected count (plan version 10)
@@ -365,6 +386,14 @@ def g2(out, settings, args):
         if not sweep_done:
             concentration(out, P[:, live], pop.U, live, m)
             sweep_done = True
+    family_verdict(out, "G2", ruled_z, exact_all,
+                   f"bins from expected count {RULED_FROM:g} and the combinations; means and "
+                   "variances; every layer and setting")
+
+
+def family_verdict(out, check: str, ruled_z: list, exact: bool, what: str) -> bool:
+    """Bonferroni at family-wise ``FAMILY_ALPHA`` over a check's ruled z
+    values (plan versions 12 and 16), and its exact checks."""
     from scipy.stats import norm
 
     k = len(ruled_z)
@@ -373,14 +402,191 @@ def g2(out, settings, args):
     bad = [(lab, z) for lab, z in ruled_z if not abs(z) <= z_star]     # NaN counts as bad
     worst = max(ruled_z, key=lambda x: abs(x[1]) if np.isfinite(x[1]) else np.inf)
     out()
-    out(f"G2: {k} ruled z values (bins from expected count {RULED_FROM:g} and the "
-        f"combinations; means and variances; every layer and setting); Bonferroni at "
-        f"family-wise {FAMILY_ALPHA:g}: z* = {z_star:.3f}; largest |z| {abs(worst[1]):.3f} "
-        f"({worst[0]}); |z| > 3: {int((np.abs(vals) > 3).sum())}")
+    out(f"{check}: {k} ruled z values ({what}); Bonferroni at family-wise {FAMILY_ALPHA:g}: "
+        f"z* = {z_star:.3f}; largest |z| {abs(worst[1]):.3f} ({worst[0]}); "
+        f"|z| > 3: {int((np.abs(vals) > 3).sum())}")
     for lab, z in bad:
         out(f"  over z*: {lab} = {z:.3f}")
-    verdict = not bad and exact_all
-    out(f"G2 {'PASS' if verdict else 'FAIL'} (every ruled |z| <= z* and totals exact)")
+    verdict = not bad and bool(exact)
+    out(f"{check} {'PASS' if verdict else 'FAIL'} (every ruled |z| <= z* and the exact checks "
+        "exact)")
+    return verdict
+
+
+# --------------------------------------------------------------------------
+# G3, G4: the sample (L4)
+# --------------------------------------------------------------------------
+
+
+def redraw_z(vals: np.ndarray, expected: np.ndarray) -> np.ndarray:
+    """Per column: (mean over the redraws − expected) over its standard error
+    (the redraws are independent); 0 where both the spread and the gap are 0."""
+    vals = np.asarray(vals, float)
+    gap = vals.mean(axis=0) - np.asarray(expected, float)
+    se = vals.std(axis=0, ddof=1) / np.sqrt(vals.shape[0])
+    with np.errstate(divide="ignore", invalid="ignore"):
+        z = gap / se
+    z[(se == 0) & np.isclose(gap, 0.0)] = 0.0
+    return z
+
+
+def check_rates(out) -> bool:
+    """The simulator's L4 rates against the step 6 code's."""
+    import pmedm_vb.latent.generative as L
+    try:
+        from pmedm_vb.latent import block_groups as bgm
+        from pmedm_vb.latent.calibration import PI
+    except ImportError as err:                          # their modules import torch
+        out(f"  rates against the step 6 code's: not checked ({err})")
+        return True
+    ok = (L.PI == PI and L.SELF_RESPONSE == bgm.SELF_RESPONSE and L.CAPI_RATE == bgm.CAPI_RATE
+          and L.CAPI_COMPLETION == bgm.CAPI_COMPLETION and L.GQ_RESPONSE == bgm.GQ_RESPONSE)
+    out(f"  rates against the step 6 code's: {'equal' if ok else 'DIFFER'}")
+    return ok
+
+
+def summarize(out, label: str, z: np.ndarray, mean: np.ndarray, expected: np.ndarray) -> None:
+    out(f"  {label}: {z.size} cells; sum of means over sum expected "
+        f"{mean.sum() / expected.sum():.4f}; largest |z| {np.nanmax(np.abs(z)):.3f}")
+
+
+def g3(out, settings, args) -> None:
+    """G3 (module notes)."""
+    from pmedm_vb.latent.generative import PI, draw_sample, frame_units
+
+    g = _G
+    frame, unit_type = g["frame"], np.asarray(g["unit_type"])
+    out("=== G3: the selection (two frames, systematic 1-in-8) ===")
+    ok_rates = check_rates(out)
+    step = round(1 / PI)
+    exact_all, ruled_z = ok_rates, []
+    nT = frame.G_tract.size
+    for c, m in settings:
+        tag = f"c{c:g}-t{m:g}"
+        pop = truth(c, m, 0)
+        units = frame_units(pop)
+        rng = np.random.default_rng([drv._S["args"].seed, TAG_G3, round(c * 1000), round(m * 1000)])
+        A = np.bincount(units.hu_bg, minlength=frame.B)
+        Gb = np.bincount(units.gq_bg, minlength=frame.B)
+        occ, vac = pop.occupied, pop.vacant
+        inst = unit_type[units.gq_atom] == "institutional"
+        gq_cells = frame.bg_tract[units.gq_bg] * 2 + inst          # tract × major type
+        gq_tot = np.bincount(gq_cells, minlength=2 * nT)
+        R = args.redraws
+        hh_sel, vac_sel = np.empty((R, frame.B)), np.empty((R, frame.B))
+        gq_sel = np.empty((R, 2 * nT))
+        unit_hu, unit_gq = np.zeros(units.hu_bg.size), np.zeros(units.gq_bg.size)
+        exact = True
+        for r in range(R):
+            smp = draw_sample(units, frame.bg_tract, rng)
+            bg = units.hu_bg[smp.hu]
+            n_b = np.bincount(bg, minlength=frame.B)
+            gq_b = np.bincount(units.gq_bg[smp.gq], minlength=frame.B)
+            exact &= bool(np.all((n_b == A // step) | (n_b == -(-A // step)))
+                          and np.all((gq_b == Gb // step) | (gq_b == -(-Gb // step))))
+            is_vac = units.hu_atom[smp.hu] < 0
+            hh_sel[r] = np.bincount(bg[~is_vac], minlength=frame.B)
+            vac_sel[r] = np.bincount(bg[is_vac], minlength=frame.B)
+            gq_sel[r] = np.bincount(gq_cells[smp.gq], minlength=2 * nT)
+            unit_hu[smp.hu] += 1
+            unit_gq[smp.gq] += 1
+        exact_all &= exact
+        out()
+        out(f"--- {tag} (replicate 0's truth; {R} redraws; {units.hu_bg.size} housing units, "
+            f"{units.gq_bg.size} GQ persons) ---")
+        out(f"  each block group's selected housing units and GQ persons floor or ceil of "
+            f"its count/{step} in every redraw: {exact}")
+        for label, vals, total, live in (
+                ("selected households by block group", hh_sel, occ, occ > 0),
+                ("selected vacant units by block group", vac_sel, vac, vac > 0),
+                ("selected GQ persons by tract x major type", gq_sel, gq_tot, gq_tot > 0)):
+            z = redraw_z(vals[:, live], total[live] / step)
+            summarize(out, label, z, vals[:, live].mean(axis=0), total[live] / step)
+            ruled_z += [(f"{tag} {label} {j}", float(v)) for j, v in zip(np.flatnonzero(live), z)]
+        for label, cnt in (("housing units", unit_hu), ("GQ persons", unit_gq)):
+            rate = cnt / R
+            zu = (rate - PI) / np.sqrt(PI * (1 - PI) / R)
+            out(f"  reported: each {label[:-1]}'s selection rate: mean {rate.mean():.5f}, range "
+                f"[{rate.min():.4f}, {rate.max():.4f}]; its z: mean {zu.mean():.3f}, sd "
+                f"{zu.std():.3f}, share |z| > 3 {np.mean(np.abs(zu) > 3):.4f} (0.0027 if normal)")
+    family_verdict(out, "G3", ruled_z, exact_all,
+                   "selected households and vacant units by block group, GQ persons by tract x "
+                   "major type; every setting")
+
+
+def g4(out, settings, args) -> None:
+    """G4 (module notes)."""
+    from pmedm_vb.latent.generative import (
+        CAPI_COMPLETION,
+        CAPI_RATE,
+        GQ_RESPONSE,
+        PI,
+        SELF_RESPONSE,
+        draw_sample,
+        frame_units,
+    )
+
+    frame = _G["frame"]
+    out("=== G4: response and the CAPI subsample ===")
+    ok_rates = check_rates(out)
+    step, capi_step = round(1 / PI), round(1 / CAPI_RATE)
+    interview = SELF_RESPONSE + (1 - SELF_RESPONSE) * CAPI_RATE * CAPI_COMPLETION
+    exact_all, ruled_z = ok_rates, []
+    for c, m in settings:
+        tag = f"c{c:g}-t{m:g}"
+        pop = truth(c, m, 0)
+        units = frame_units(pop)
+        rng = np.random.default_rng([drv._S["args"].seed, TAG_G4, round(c * 1000), round(m * 1000)])
+        A = np.bincount(units.hu_bg, minlength=frame.B)
+        occ, vac = pop.occupied, pop.vacant
+        Gb = np.bincount(units.gq_bg, minlength=frame.B)
+        R = args.redraws
+        rates = np.empty((R, 4))                 # self-response, CAPI share, completion, GQ
+        hh_int, vac_id = np.empty((R, frame.B)), np.empty((R, frame.B))
+        gq_resp, base_hu = np.empty((R, frame.B)), np.empty((R, frame.B))
+        exact = True
+        for r in range(R):
+            smp = draw_sample(units, frame.bg_tract, rng)
+            bg = units.hu_bg[smp.hu]
+            is_vac = units.hu_atom[smp.hu] < 0
+            is_hh = ~is_vac
+            universe = int((~smp.self_resp).sum())
+            k = int(smp.in_capi.sum())
+            exact &= k in (universe // capi_step, -(-universe // capi_step))
+            exact &= bool(np.all(smp.interviewed[smp.in_capi & is_vac]))
+            exact &= not np.any(smp.interviewed[is_hh & ~smp.self_resp & ~smp.in_capi])
+            sub_hh = smp.in_capi & is_hh
+            rates[r] = [smp.self_resp[is_hh].mean(), k / universe,
+                        smp.interviewed[sub_hh].mean(), smp.gq_resp.mean()]
+            hh_int[r] = np.bincount(bg[is_hh & smp.interviewed], minlength=frame.B)
+            vac_id[r] = np.bincount(bg[is_vac & smp.interviewed], minlength=frame.B)
+            gq_resp[r] = np.bincount(units.gq_bg[smp.gq[smp.gq_resp]], minlength=frame.B)
+            base_hu[r] = np.bincount(bg, weights=step * smp.ssf, minlength=frame.B)
+        exact_all &= exact
+        out()
+        out(f"--- {tag} (replicate 0's truth; {R} redraws) ---")
+        out(f"  the CAPI subsample floor or ceil of the universe/{capi_step}, every subsampled "
+            f"vacant unit identified, no unsubsampled CAPI household interviewed: {exact}")
+        names = ["self-response among selected households", "CAPI share of the universe",
+                 "completion among subsampled households", "response among selected GQ persons"]
+        target = np.array([SELF_RESPONSE, CAPI_RATE, CAPI_COMPLETION, GQ_RESPONSE])
+        z = redraw_z(rates, target)
+        for name, mean, t, zz in zip(names, rates.mean(axis=0), target, z):
+            out(f"  {name}: {mean:.5f} (expected {t:.5f}), z {zz:.3f}")
+            ruled_z.append((f"{tag} {name}", float(zz)))
+        for label, vals, expected, live in (
+                ("interviewed households by block group", hh_int, occ * interview / step, occ > 0),
+                ("identified vacant units by block group", vac_id, vac * CAPI_RATE / step,
+                 vac > 0),
+                ("responding GQ persons by block group", gq_resp, Gb * GQ_RESPONSE / step, Gb > 0),
+                ("base-weighted housing units (8 x factor) by block group", base_hu, A.astype(float),
+                 A > 0)):
+            zz = redraw_z(vals[:, live], expected[live])
+            summarize(out, label, zz, vals[:, live].mean(axis=0), expected[live])
+            ruled_z += [(f"{tag} {label} {j}", float(v)) for j, v in zip(np.flatnonzero(live), zz)]
+    family_verdict(out, "G4", ruled_z, exact_all,
+                   "the four rates, and by block group interviewed households, identified vacant "
+                   "units, responding GQ persons and base-weighted housing units; every setting")
 
 
 def concentration(out, P_truth, U_truth, live, m_truth) -> None:
@@ -412,7 +618,9 @@ def main() -> None:
         if action.dest == "phase":
             action.required, action.default = False, "final"
     parser.add_argument("--settings", nargs="+", required=True, help="c:m pairs")
-    parser.add_argument("--checks", nargs="+", choices=("g1", "g2"), required=True)
+    parser.add_argument("--checks", nargs="+", choices=("g1", "g2", "g3", "g4"), required=True)
+    parser.add_argument("--redraws", type=int, default=400,
+                        help="G3 and G4's sample redraws per setting")
     parser.add_argument("--report", type=Path, required=True)
     parser.add_argument("--combos", type=int, default=20,
                         help="G2's random combinations of the functionals")
@@ -435,7 +643,7 @@ def main() -> None:
         f"replicates {args.replicates}, draws {args.draws}, seed {args.seed}")
     for name in args.checks:
         out()
-        {"g1": g1, "g2": g2}[name](out, settings, args)
+        {"g1": g1, "g2": g2, "g3": g3, "g4": g4}[name](out, settings, args)
     out()
     out("done")
 

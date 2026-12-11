@@ -20,6 +20,7 @@
 > | 13 | 2026-12-11 | a reported diagnostic, not a rule (the user): household type diversity (`experiments/latent/type_diversity.py`). A type is a distinct row of the functional matrix. From the PUMA's PUMS records: distinct types, Chao1 and the Chao–Lin (2012) without-replacement lower bound, inverse Simpson; beside them the model's PUMA mix on the same types, and per block group the expected distinct types under the PUMA mix (the ceiling) and at `τ_H` multiples, multinomial and Dirichlet-multinomial at each `c` |
 > | 14 | 2026-12-11 | the type diagnostic's first run: every one of the PUMA's 2,237 PUMS household records is a distinct type at the 723 functionals' resolution (no repeats; 1,926 distinct on the fitted functionals alone), so the PUMA's type count cannot be estimated. Added, reported only (the user): identical pairs in a PUMS-sized simple random sample of each setting's truths, against the PUMS's observed pairs, by resolution (all functionals, each class alone), with the even-spread floor and the PUMA mix beside them. Not run yet |
 > | 15 | 2026-12-11 | L4 drafted (`frame_units`, `draw_sample`): GQ persons a separate frame (the user: "a completely separate frame from HUs"), its own systematic pass with its own start, sorted tract → block group → random, persons sampled singly at 1/8 for now. Pending the user's decision after D&M ch. 4 §§4.5–4.8: the rate (1/8, or Tennessee's 2022 rate 2.25% a year × 5 ≈ 11.25%, Table 4-5) and whether to leave out the ACS's clustering (small facilities whole, large ones in groups of 10). G3 and G4 not yet written |
+> | 16 | 2026-12-11 | the user: GQ residents sampled individually at 1 in 8, a separate frame (§1 L4; §2 row 5). G3 and G4 judged as G2 (version 12): Bonferroni at family-wise 5% over each check's ruled z values, the exact counts exact; 400 redraws of replicate 0's truth per setting |
 >
 > "Derived here" marks derivations made for this project, not taken from
 > the literature. "From memory" marks a literature claim not yet checked
@@ -123,8 +124,11 @@ real data they are all estimates.
 
 * Sort: tract, then block group, then at random (the user, 2026-12-09: the
   real sort is geographic, but that needs an unobserved geographic layer).
-* **Systematic** 1-in-8 from a random start over the housing units and the
-  GQ persons in that order (the code's `PI` = 1/8).
+* **Systematic** 1-in-8 from a random start over the housing units (the
+  code's `PI` = 1/8). GQ persons are a separate frame (the user,
+  2026-12-11): their own systematic 1-in-8 sample from their own random
+  start, sorted the same way, each resident sampled individually (version
+  16).
 * Households self-respond with probability 0.55; the rest, and every vacant
   unit, form the CAPI universe; a **systematic** 1-in-3 CAPI
   subsample of it in sampling order (factor 3, the others 0); a subsampled
@@ -181,7 +185,7 @@ other table), and the held-out sets B1 and B2 (`heldout_split.py`).
 | 2 | 16 block sampling strata, 0.5–15% a year (Table 4-2) | one rate, 1/8 |
 | 3 | CAPI rates by tract and mailability, 33.3–66.7% (Table 4-4) | one rate, 1/3; no mailability |
 | 4 | response and completion vary | constant |
-| 5 | GQ a separate state-level sample, small facilities whole, large in groups of 10 (§4.5–4.7) | GQ persons in the housing-unit sort, one rate |
+| 5 | GQ a separate state-level sample at a state rate (Tennessee 2022: 2.25% a year, Table 4-5); small facilities whole, large ones in groups of 10 (§§4.5–4.7) | GQ a separate frame, residents sampled singly by a systematic 1-in-8 sample (the user, 2026-12-11) |
 | 6 | noninterview cells tract × building type | tract only |
 | 7 | controls are PEP estimates by subcounty area and weighting area; race/Hispanic origin × sex × age (up to 156 cells) | the truth, at the PUMA only; sex × broad age |
 | 8 | 5-year model-assisted step (§11.11): tract calibration to frame counts and, where the model passes, to administrative-record age/sex and race/ethnicity counts | frame counts (housing units) only (the user, 2026-12-09) |
@@ -234,8 +238,8 @@ target.
 |---|---|---|---|
 | G1 | L0–L2 probabilities | household atoms' `p_b` against the engine's (`probabilities`) at the same `U` | max abs difference ≤ 1e-10 |
 | G2 | L3 population | status and composition counts: mean and covariance by bin against the closed-form Dirichlet-multinomial (`dirmult_moments`), 1,000 draws; the covariance through random combinations of the functionals | every ruled |z| ≤ `z*`, Bonferroni at family-wise 5% over the run's `k` ruled z values (bins from expected count 1 and the combinations; lower bins reported; version 12); totals exact |
-| G3 | L4 selection | each block group's selected housing units `⌊A_b/8⌋` or `⌈A_b/8⌉` (derived here: a run of `A_b` in a 1-in-8 systematic sample); each unit's selection rate over redraws | exact; within 3 MC s.e. of 1/8 |
-| G4 | L4 response, CAPI | interview rate per unit kind against `π(p_s + (1−p_s)c/3)` and its analogues | within 3 MC s.e. |
+| G3 | L4 selection | each block group's selected housing units `⌊A_b/8⌋` or `⌈A_b/8⌉` (derived here: a run of `A_b` in a 1-in-8 systematic sample); each unit's selection rate over redraws | exact; the rest Bonferroni at family-wise 5% over the check's ruled z values (version 16) |
+| G4 | L4 response, CAPI | interview rate per unit kind against `π(p_s + (1−p_s)c/3)` and its analogues | Bonferroni at family-wise 5% over the check's ruled z values; the CAPI subsample's size exact (version 16) |
 | G5 | L5 weights | every control met (each step's targets) in every redraw and replicate; the estimates' mean over redraws against the truth, by cell and expected-count bin | relative gap ≤ 1e-8; bias reported |
 | G6 | L5 replicates | `E v̂` against the redraws' variance of `Ŷ`, by cell and bin; the distribution of `v̂ / Var(Ŷ)` (an empirical `ν`) | reported (a property of the design, not a bug test) |
 | G7 | L6 publication | aggregate rows equal the sums of their leaves; zero estimates carry `w·k` | exact |
