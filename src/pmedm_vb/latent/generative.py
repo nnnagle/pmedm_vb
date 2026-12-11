@@ -1,6 +1,6 @@
-"""The generative pathway's simulator (``PLAN_generative.md`` version 9, §1).
-This version: layers L0–L3, the atoms' distributions and the population.
-The sample, the estimation and the publication (L4–L6) come later.
+"""The generative pathway's simulator (``PLAN_generative.md`` version 15, §1).
+This version: layers L0–L4, the atoms' distributions, the population and
+the sample. The estimation and the publication (L5–L6) come later.
 
 **L0–L2, the distributions over atoms.** Every atom is a household or a
 group-quarters (GQ) person (``Atoms.unit_type``); one status atom, vacant,
@@ -30,6 +30,27 @@ per unit, ``κ / U_P``, with ``U_P = Σ_b A_b + Σ_t G_t`` (housing units and GQ
 persons), so ``α_b = κ A_b / U_P`` and ``α^G_b = κ G_b / U_P``, as
 ``α_b = κ N_b / N_A`` in ``PLAN_latent_step6.md`` §29's DGP-A.
 
+**L4, the sample** (:func:`frame_units`, :func:`draw_sample`; constant
+rates, the step 6 code's constants):
+
+1. Two separate frames, each its own systematic 1-in-8 sample (``PI``) from
+   its own random start: the housing units (households and vacant units),
+   sorted by tract, block group, then at random; and the GQ persons, sorted
+   the same way (the user, 2026-12-11: GQ a completely separate frame; D&M
+   ch. 4 §4.5, a separate sample, about 2.5% a year in 2006–07, so about 1/8
+   over five years; facilities and their groups of 10 not modeled).
+2. A selected household self-responds with ``SELF_RESPONSE``; the other
+   selected households and every selected vacant unit form the CAPI universe,
+   in sampling order, from which a systematic ``CAPI_RATE`` subsample is
+   kept from a random start (factor ``1/CAPI_RATE``; the rest factor 0); a
+   subsampled household completes with ``CAPI_COMPLETION``; a subsampled
+   vacant unit is identified (D&M §11.9).
+3. A selected GQ person responds with ``GQ_RESPONSE``.
+
+The random draws, in order: the housing units' sort keys, their start; the GQ
+persons' sort keys, their start; self-response; the CAPI start; completion;
+GQ response.
+
 A Dirichlet-multinomial is drawn as independent gammas, normalized, then a
 multinomial (:func:`dirmult`; standard). The gammas are drawn on the log
 scale, ``log Gamma(a) = log Gamma(a + 1) + log(V)/a`` with ``V`` uniform (an
@@ -50,6 +71,16 @@ from pmedm_vb.latent.components import atom_probabilities
 
 #: The GQ split's concentration across a tract's block groups (§5 item 4).
 BETA = 0.5
+
+# L4's rates: the step 6 code's values (``calibration.PI``; ``block_groups``'s
+# ``SELF_RESPONSE``, ``CAPI_RATE``, ``CAPI_COMPLETION``, ``GQ_RESPONSE``), kept
+# here so that this module does not import them (their modules import torch);
+# ``experiments/latent/generative.py`` checks that they agree.
+PI = 1.0 / 8.0
+SELF_RESPONSE = 0.55
+CAPI_RATE = 1.0 / 3.0
+CAPI_COMPLETION = 0.63
+GQ_RESPONSE = 0.74
 
 
 @dataclass
@@ -223,5 +254,96 @@ def _csr(rows, cols, vals, B, M) -> sp.csr_matrix:
                          shape=(B, M), dtype=np.int64)
 
 
-__all__ = ["BETA", "Frame", "Population", "dirmult", "draw_housing_units", "draw_population",
-           "gq_probabilities", "household_probabilities", "split_gq", "unit_concentration"]
+# --------------------------------------------------------------------------
+# L4, the sample
+# --------------------------------------------------------------------------
+
+
+@dataclass
+class Units:
+    """A population's units in a fixed enumeration (the frames before any
+    sort): per housing unit its block group and household atom (``-1``
+    vacant); per GQ person its block group and atom."""
+
+    hu_bg: np.ndarray
+    hu_atom: np.ndarray
+    gq_bg: np.ndarray
+    gq_atom: np.ndarray
+
+
+@dataclass
+class Sample:
+    """One draw of L4. ``hu`` and ``gq``: the selected units' indices into
+    :class:`Units`, in sampling order; per selected housing unit ``ssf`` (1
+    self-responded, ``1/CAPI_RATE`` in the CAPI subsample, 0 neither),
+    ``self_resp``, ``in_capi`` and ``interviewed`` (a household interview or
+    an identified vacant unit); per selected GQ person ``gq_resp``."""
+
+    hu: np.ndarray
+    ssf: np.ndarray
+    self_resp: np.ndarray
+    in_capi: np.ndarray
+    interviewed: np.ndarray
+    gq: np.ndarray
+    gq_resp: np.ndarray
+
+
+def _expand(counts: sp.csr_matrix) -> tuple[np.ndarray, np.ndarray]:
+    """One entry per unit of a ``(B, M)`` count matrix: block group, atom."""
+    counts = counts.tocsr()
+    rows = np.repeat(np.arange(counts.shape[0]), np.diff(counts.indptr))
+    reps = counts.data.astype(np.int64)
+    return np.repeat(rows, reps), np.repeat(counts.indices.astype(np.int64), reps)
+
+
+def frame_units(pop: Population) -> Units:
+    """The population's housing units (households, then vacant units, by
+    block group) and GQ persons (module notes, L4)."""
+    hb, ha = _expand(pop.households)
+    vb = np.repeat(np.arange(pop.vacant.size), pop.vacant)
+    gb, ga = _expand(pop.gq)
+    return Units(hu_bg=np.concatenate([hb, vb]),
+                 hu_atom=np.concatenate([ha, np.full(vb.size, -1, dtype=np.int64)]),
+                 gq_bg=gb, gq_atom=ga)
+
+
+def systematic(n: int, step: int, rng: np.random.Generator) -> np.ndarray:
+    """Positions ``start, start + step, ...`` below ``n``, ``start`` uniform
+    on ``0..step−1``."""
+    return np.arange(int(rng.integers(step)), n, step)
+
+
+def _sorted(bg: np.ndarray, bg_tract: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+    return np.lexsort((rng.random(bg.size), bg, np.asarray(bg_tract)[bg]))
+
+
+def draw_sample(units: Units, bg_tract: np.ndarray, rng: np.random.Generator, *,
+                pi: float = PI, self_response: float = SELF_RESPONSE,
+                capi_rate: float = CAPI_RATE, capi_completion: float = CAPI_COMPLETION,
+                gq_response: float = GQ_RESPONSE) -> Sample:
+    """One draw of L4 (module notes)."""
+    step, capi_step = round(1.0 / pi), round(1.0 / capi_rate)
+    if not (np.isclose(step * pi, 1.0) and np.isclose(capi_step * capi_rate, 1.0)):
+        raise ValueError("systematic sampling needs 1/pi and 1/capi_rate to be integers")
+    order = _sorted(units.hu_bg, bg_tract, rng)
+    hu = order[systematic(order.size, step, rng)]
+    order_gq = _sorted(units.gq_bg, bg_tract, rng)
+    gq = order_gq[systematic(order_gq.size, step, rng)]
+    is_vac = units.hu_atom[hu] < 0
+    is_hh = ~is_vac
+    n = hu.size
+    self_resp = is_hh & (rng.random(n) < self_response)
+    universe = np.flatnonzero(~self_resp)                 # the other households, every vacant
+    in_capi = np.zeros(n, bool)
+    in_capi[universe[systematic(universe.size, capi_step, rng)]] = True
+    completes = rng.random(n) < capi_completion
+    ssf = np.where(self_resp, 1.0, np.where(in_capi, float(capi_step), 0.0))
+    interviewed = self_resp | (in_capi & is_hh & completes) | (in_capi & is_vac)
+    gq_resp = rng.random(gq.size) < gq_response
+    return Sample(hu=hu, ssf=ssf, self_resp=self_resp, in_capi=in_capi,
+                  interviewed=interviewed, gq=gq, gq_resp=gq_resp)
+
+
+__all__ = ["BETA", "CAPI_COMPLETION", "CAPI_RATE", "GQ_RESPONSE", "PI", "SELF_RESPONSE", "Frame", "Population", "Sample", "Units", "dirmult", "draw_housing_units",
+           "draw_population", "draw_sample", "frame_units", "gq_probabilities",
+           "household_probabilities", "split_gq", "systematic", "unit_concentration"]
