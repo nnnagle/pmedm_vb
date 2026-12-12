@@ -1,5 +1,5 @@
 """The generative pathway's simulator and its checks (``PLAN_generative.md``
-version 22, §6). This version: G1–G7 (layers L0–L6,
+version 24, §6). This version: G1–G8 and V1 (layers L0–L6,
 :mod:`pmedm_vb.latent.generative`).
 
     python experiments/latent/generative.py <step6_stage2.py's arguments> \\
@@ -95,6 +95,21 @@ vacancy rate the PUMA's published vacant over total.
   :func:`~pmedm_vb.latent.generative.k_value`), every other its replicate
   variance, and a zero estimate's replicate variance is 0. Reported: ``w``,
   the zero cells' share and the k-values by level.
+* **G8** (L5–L6 against the real data; plan version 24): ``G8_DRAWS`` draws
+  per setting, each a new population (replicates 1, 2, …) and one sample of
+  it under the design. By block group and tract, the medians over areas of
+  housing units' replicate variance over their estimate, over occupied
+  units' replicate variance, vacant over occupied, and occupied's and
+  vacant's over their estimates: the real B25002's (``vacancy.npz``) against
+  the simulator's quantiles over draws. Reported.
+* **V1** (L3 vacancy against the real data; plan version 24), on G8's draws:
+  ``φ = Σ_b [(V_b − s A_b)² − v_b] / Σ_b s(1 − s) A_b`` over block groups
+  (``V`` vacant, ``A`` housing units, ``v`` vacant's replicate variance,
+  ``s = Σ V / Σ A``; 1 for a binomial spread), on the real B25002 and on
+  each draw's estimates; the Dirichlet-multinomial's own value for the
+  population alone, ``Σ A (A + α)/(1 + α) / Σ A`` with ``α = κ A / U_P``;
+  and per block group ``z = (V_b − s A_b) / √(DM variance + v_b)``, its
+  standard deviation and share beyond 2, real and simulated. Reported.
   G5's bias and G6 split the functionals' cells by whether the truth has GQ
   persons in them, and G5 lists the cells with the largest |z|. Diagnostics
   (reported, not the design): ``--fpc single`` uses one tract finite
@@ -130,6 +145,8 @@ TAG_G4 = 905                 # G4's sample redraws
 TAG_G5 = 906                 # G5 and G6's sample redraws (one set, shared)
 TAG_G7 = 907                 # G7's samples
 G7_DRAWS = 3                 # G7's samples per setting (its checks are exact)
+TAG_G8 = 908                 # G8 and V1's populations and samples (one set, shared)
+G8_DRAWS = 200               # G8 and V1's draws per setting (population and sample)
 TAU_SWEEP = (2.0, 1.0, 0.5, 0.25, 0.125, 0.1)
 BINS = [-np.inf, 0.1, 1, 3, 10, 30, 100, 300, 1000, np.inf]
 RULED_FROM = 1.0             # G2's bins ruled from this expected count (plan version 10)
@@ -1011,6 +1028,160 @@ def g7(out, settings, args) -> None:
         f"break it: {zero_bad})")
 
 
+# --------------------------------------------------------------------------
+# G8, V1: housing units and vacancy against the real data
+# --------------------------------------------------------------------------
+
+_HOUSING: dict = {}
+HU_COLS = ("occupied", "housing units", "vacant")
+
+
+def real_housing(args) -> dict:
+    """The real B25002 (``vacancy.npz``, ``step6_vacancy_inputs.py``): per
+    level ``(areas × 3)`` estimates and replicate variances, columns
+    :data:`HU_COLS`."""
+    with np.load(args.inputs / str(args.puma) / "vacancy.npz") as vz:
+        return {lv: (np.column_stack([vz[f"{p}_{k}_est"] for k in ("occupied", "total", "vacant")]),
+                     np.column_stack([vz[f"{p}_{k}_var"] for k in ("occupied", "total", "vacant")]))
+                for lv, p in (("B", "bg"), ("T", "tract"))}
+
+
+def housing_draws(c: float, m: float, args) -> dict:
+    """``G8_DRAWS`` draws at ``(c, m)``, each a new population and one sample
+    of it, weighted with its replicates (the design); per draw the estimates
+    and replicate variances of :data:`HU_COLS` by level. Cached: G8 and V1
+    share them."""
+    from pmedm_vb.latent.generative import (
+        controls,
+        draw_sample,
+        estimate,
+        frame_units,
+        weight,
+    )
+
+    key = (c, m)
+    if key in _HOUSING:
+        return _HOUSING[key]
+    _HOUSING.clear()
+    g = _G
+    frame = g["frame"]
+    bands, inst = weighting_inputs()
+    G_occ = sp.csr_matrix((g["unit_type"] == "household").astype(float)[:, None])
+    rng = np.random.default_rng([args.seed, TAG_G8, round(c * 1000), round(m * 1000)])
+    nT = frame.G_tract.size
+    out = {f"{q}_{lv}": np.empty((G8_DRAWS, n, 3)) for q in ("Y", "v")
+           for lv, n in (("B", frame.B), ("T", nT))}
+    for d in range(G8_DRAWS):
+        pop = truth(c, m, 1 + d)
+        units = frame_units(pop)
+        ctl = controls(pop, units, frame, bands, inst)
+        smp = draw_sample(units, frame.bg_tract, rng)
+        W = weight(units, smp, frame, ctl, bands, inst)
+        e = estimate(units, smp, W, G_occ, frame)
+        for lv in ("B", "T"):
+            out[f"Y_{lv}"][d] = getattr(e, f"Y_{lv}")
+            out[f"v_{lv}"][d] = getattr(e, f"v_{lv}")
+    _HOUSING[key] = out
+    return out
+
+
+def _median_ratio(num: np.ndarray, den: np.ndarray) -> float:
+    ok = den > 0
+    return float(np.median(num[ok] / den[ok])) if ok.any() else np.nan
+
+
+def housing_ratios(Y: np.ndarray, v: np.ndarray) -> dict:
+    """G8's medians over areas (``Y``, ``v``: ``(areas × 3)``, :data:`HU_COLS`)."""
+    occ, hu, vac = 0, 1, 2
+    return {"HU var / HU": _median_ratio(v[:, hu], Y[:, hu]),
+            "HU var / occupied var": _median_ratio(v[:, hu], v[:, occ]),
+            "vacant var / occupied var": _median_ratio(v[:, vac], v[:, occ]),
+            "occupied var / occupied": _median_ratio(v[:, occ], Y[:, occ]),
+            "vacant var / vacant": _median_ratio(v[:, vac], Y[:, vac])}
+
+
+def g8(out, settings, args) -> None:
+    """G8 (module notes)."""
+    out("=== G8: housing units' replicate variances against the real data (L5-L6) ===")
+    real = real_housing(args)
+    q = [0.1, 0.5, 0.9]
+    for lv, label in (("B", "block groups"), ("T", "tracts")):
+        out()
+        out(f"--- {label}: medians over areas; the simulator's quantiles "
+            f"{q} over its {G8_DRAWS} draws (a new population and sample each) ---")
+        rows = {"real": housing_ratios(*real[lv])}
+        for c, m in settings:
+            d = housing_draws(c, m, args)
+            per = pd.DataFrame([housing_ratios(d[f"Y_{lv}"][k], d[f"v_{lv}"][k])
+                                for k in range(G8_DRAWS)])
+            for p_ in q:
+                rows[f"c{c:g}-t{m:g} q{p_:g}"] = per.quantile(p_).to_dict()
+        out(pd.DataFrame(rows).T.round(3).to_string())
+    out()
+    out("G8 reported")
+
+
+def dispersion(V: np.ndarray, A: np.ndarray, v: np.ndarray) -> tuple[float, float]:
+    """V1's ``φ = Σ_b [(V_b − s A_b)² − v_b] / Σ_b s(1 − s) A_b`` over the
+    block groups with housing units, ``s = Σ V / Σ A``; and ``s``."""
+    ok = A > 0
+    V, A, v = V[ok], A[ok], v[ok]
+    s = V.sum() / A.sum()
+    if not 0 < s < 1:
+        return np.nan, float(s)
+    return float((((V - s * A) ** 2) - v).sum() / (s * (1 - s) * A).sum()), float(s)
+
+
+def vacancy_z(V, A, v, s, a) -> np.ndarray:
+    """V1's per block group ``(V_b − s A_b) / √(DM variance + v_b)``, the
+    Dirichlet-multinomial's vacant variance ``A s(1 − s)(A + α)/(1 + α)``,
+    ``α = a A`` (``a = κ / U_P``), at the estimate ``A_b``."""
+    al = a * A
+    var = A * s * (1 - s) * (A + al) / (1 + al) + v
+    ok = (A > 0) & (var > 0)
+    return (V[ok] - s * A[ok]) / np.sqrt(var[ok])
+
+
+def v1(out, settings, args) -> None:
+    """V1 (module notes)."""
+    out("=== V1: vacancy's spread across block groups against the real data (L3) ===")
+    g, s_ = _G, drv._S
+    frame = g["frame"]
+    Yr, vr = real_housing(args)["B"]
+    phi_real, s_real = dispersion(Yr[:, 2], Yr[:, 1], vr[:, 2])
+    out(f"  real: phi {phi_real:.3f}, vacancy rate {s_real:.4f}, block groups "
+        f"{int((Yr[:, 1] > 0).sum())}")
+    q = [0.1, 0.25, 0.5, 0.75, 0.9]
+    rows = {}
+    for c, m in settings:
+        d = housing_draws(c, m, args)
+        phis = np.array([dispersion(d["Y_B"][k][:, 2], d["Y_B"][k][:, 1], d["v_B"][k][:, 2])[0]
+                         for k in range(G8_DRAWS)])
+        a = c * s_["n_A"] / (frame.A.sum() + frame.G_tract.sum())   # κ / U_P
+        A = frame.A[frame.A > 0].astype(float)
+        alpha = a * A
+        phi_dm = float((A * (A + alpha) / (1 + alpha)).sum() / A.sum())
+        z_real = vacancy_z(Yr[:, 2], Yr[:, 1], vr[:, 2], s_real, a)
+        z_sim = np.concatenate([vacancy_z(d["Y_B"][k][:, 2], d["Y_B"][k][:, 1], d["v_B"][k][:, 2],
+                                          d["Y_B"][k][:, 2].sum() / d["Y_B"][k][:, 1].sum(), a)
+                                for k in range(G8_DRAWS)])
+        rows[f"c{c:g}-t{m:g}"] = {
+            "phi_DM (population alone)": phi_dm,
+            **{f"phi_sim q{p_:g}": float(x) for p_, x in zip(q, np.nanquantile(phis, q))},
+            "phi_sim undefined (no vacant)": int(np.isnan(phis).sum()),
+            "phi_real": phi_real,
+            "real's rank in sim": float(np.mean(phis[~np.isnan(phis)] < phi_real)),
+            "z_real sd": float(z_real.std(ddof=1)),
+            "z_real |z|>2": float(np.mean(np.abs(z_real) > 2)),
+            "z_sim sd": float(z_sim.std(ddof=1)),
+            "z_sim |z|>2": float(np.mean(np.abs(z_sim) > 2))}
+    out(f"  phi: simulated over {G8_DRAWS} draws (a new population and sample each); z per "
+        "block group (V_b - s A_b) / sqrt(DM variance at c + v_b)")
+    out(pd.DataFrame(rows).round(3).to_string())
+    out()
+    out("V1 reported")
+
+
 def concentration(out, P_truth, U_truth, live, m_truth) -> None:
     """G2's report: how concentrated ``p^H_b`` is (module notes)."""
     from pmedm_vb.latent.generative import household_probabilities
@@ -1040,7 +1211,7 @@ def main() -> None:
         if action.dest == "phase":
             action.required, action.default = False, "final"
     parser.add_argument("--settings", nargs="+", required=True, help="c:m pairs")
-    parser.add_argument("--checks", nargs="+", choices=("g1", "g2", "g3", "g4", "g5", "g6", "g7"), required=True)
+    parser.add_argument("--checks", nargs="+", choices=("g1", "g2", "g3", "g4", "g5", "g6", "g7", "g8", "v1"), required=True)
     parser.add_argument("--redraws", type=int, default=400,
                         help="G3–G6's sample redraws per setting")
     parser.add_argument("--report", type=Path, required=True)
@@ -1078,7 +1249,8 @@ def main() -> None:
         f"sort {args.sort}")
     for name in args.checks:
         out()
-        {"g1": g1, "g2": g2, "g3": g3, "g4": g4, "g5": g5, "g6": g6, "g7": g7}[name](out, settings, args)
+        {"g1": g1, "g2": g2, "g3": g3, "g4": g4, "g5": g5, "g6": g6, "g7": g7, "g8": g8,
+         "v1": v1}[name](out, settings, args)
     out()
     out("done")
 
