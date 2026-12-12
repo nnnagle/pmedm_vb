@@ -205,6 +205,45 @@ from the new grid. The first finished cell (4701501, alpha 0.01, runs
 6276605-6276611) behaves as findings 9-11 describe; treat that as
 provisional.
 
+## Discussion items (from the generative simulator, `PLAN_generative.md`)
+
+The author decided (2026-12-12) that the simulator is accurate enough and
+that these go to the paper's discussion. Each is a property of the
+simulator's design, found by its checks; whether the real ACS shares it is
+**not known** (no published source found) and must not be stated as fact.
+
+1. **Block-group replicate variances are too large for housing units and
+   common cells** (plan versions 19–21). Expected replicate variance over
+   the true variance, at block group: housing units 2.2–2.3, household-only
+   cells with 300–1,000 persons 1.10–1.12, 1,000+ 1.14–1.20; rare cells and
+   tracts about 0.98–0.99. Cause, shown by diagnostics: the frame is sorted
+   by tract and block group, and both systematic stages (1-in-8 selection,
+   1-in-3 CAPI subsample) then fix each area's sample counts, which
+   successive differences do not see. At tract level, the tract frame step
+   (a ratio adjustment to the tract's housing units, rerun in each
+   replicate) removes that count term from both the truth and the
+   replicates; nothing does so for block groups. Evidence: without the rake,
+   unchanged; without the frame step, tracts show it too (housing units
+   ~178×, cells 1,000+ 1.7–1.8); with the sort by tract only, block groups
+   come to 0.98–1.00. The ACS also sorts geographically within tract (D&M
+   ch. 4); whether its block-group variances are overstated in the same way
+   is a hypothesis, not checked.
+2. **Tract housing units' replicate variance is 1.14–1.74× the truth**
+   (versions 19–21). All their variance comes from the persons rake (without
+   it they are fixed exactly by the frame step). Not explained.
+3. **Small GQ cells are biased** (version 19): cells of 1–10 GQ persons are
+   estimated at 50–90% of the truth on average, and the largest facilities'
+   tracts 5–9% high. From the 1-in-8 selection of GQ persons singly, which
+   often misses a small cell, and the tract-then-PUMA × type ratio step, with
+   no GQ imputation (the ACS imputes into unsampled facilities; plan §2 rows
+   5, 11, 13).
+4. **The finite population correction** (versions 17–19): the ACS's
+   two-tier correction (Starsinic & Navarro 2010, memorandum ACS09-V-3,
+   read) is derived under a fixed-response model; the simulator's response
+   is stochastic. A derivation made here puts the exact single correction
+   for the simulator's protocol about 0.3% from the two-tier; tract cells
+   come out at 0.98–0.99.
+
 ## References the code already cites (verify each before use)
 
 Nagle et al. (2013) -- the PMEDM formulation, cited in `pmedm_derivation.md`;

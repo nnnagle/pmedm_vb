@@ -1,6 +1,6 @@
 # Plan: a fully generative model (branch `generative-model`)
 
-> **Status: approved (version 9), amended through version 22.** Change it only when the plan itself
+> **Status: approved (version 9), amended through version 23.** Change it only when the plan itself
 > changes, and record each change below.
 >
 > | version | date | change |
@@ -27,6 +27,7 @@
 | 20 | 2026-12-12 | two more G5/G6 diagnostics, for the block-group excess (the user asked whether the raking causes it): `--weighting no-rake` (L5 step 5 left out) and `--weighting base` (steps 3–5 left out: base weights and the noninterview adjustment); `--sort tract` (the frames sorted by tract, then at random, with no block-group sort). Reported only; the design unchanged |
 | 21 | 2026-12-12 | the version-20 diagnostics (commit c7357fb, seed 2, four settings), reported: block-group G6 ratios, housing units / household-only cells 300–1000 / 1000+: design 2.2–2.3 / 1.10–1.12 / 1.14–1.20; no rake 2.28–2.40 / 1.10–1.12 / 1.14–1.22; base weights 4.2–4.4 / 1.28–1.33 / 1.52–1.66 (tract housing units ~178, tract cells 1000+ 1.7–1.8); sort by tract 0.98–1.00 in every block-group row. So the raking does not cause the block-group excess and calibration reduces it; the sort by block group causes it (the systematic 1-in-8 and 1-in-3 stages fix the block-group counts, which successive differences do not see; derived here, rough prediction ≈2.0 for housing units). The tract housing-unit excess (1.14–1.74) is not from unframed tracts (all 24 are framed): without the rake their variance is zero, so it comes from step 5; the sort by tract leaves it; not explained. Whether the ACS's SDR has the same block-group excess under its geographic sort: not known |
 | 22 | 2026-12-12 | L6 built (the user chose "leaves plus totals"): the published cells are step 6's functionals with a published name (block-group tables at block group and tract, tract-only tables at tract), each fitted table's total as the sum of its leaves where its published root is additive (`TreeLine.additive`; the others get no total), and B25001 total, B25002 total, occupied and vacant; the totals and occupied units are functionals over the atoms, so their replicate variances are their own. Zero-count variance `w·k`: `w` the larger of the average final weight over the interviewed housing units (vacant included) and over the responding persons (household and GQ); `k` by the area's estimated total population (household persons plus GQ persons), the documentation's brackets read as `< 5,000` → 4, …, `≥ 50,000` → 22 (an estimate between 4,999 and 5,000 goes to 4; a choice made here). G7 as in the driver's notes |
+| 23 | 2026-12-12 | the user: the simulator is accurate enough, move on; the sort by tract and block group stays the design; the block-group variance excess, the tract housing units' excess from the rake, the GQ bias and the FPC's model go to the paper's discussion (`HANDOFF_paper.md`, "Discussion items") as known properties of the simulator |
 >
 > "Derived here" marks derivations made for this project, not taken from
 > the literature. "From memory" marks a literature claim not yet checked
