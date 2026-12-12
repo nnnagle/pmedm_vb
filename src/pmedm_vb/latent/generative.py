@@ -339,21 +339,26 @@ def systematic(n: int, step: int, rng: np.random.Generator) -> np.ndarray:
     return np.arange(int(rng.integers(step)), n, step)
 
 
-def _sorted(bg: np.ndarray, bg_tract: np.ndarray, rng: np.random.Generator) -> np.ndarray:
-    return np.lexsort((rng.random(bg.size), bg, np.asarray(bg_tract)[bg]))
+#: The frames' sort (``by_block_group``: tract, block group, then at random,
+#: the design; ``False``: tract, then at random, a diagnostic).
+def _sorted(bg: np.ndarray, bg_tract: np.ndarray, rng: np.random.Generator,
+            by_block_group: bool = True) -> np.ndarray:
+    key = bg if by_block_group else np.zeros_like(bg)
+    return np.lexsort((rng.random(bg.size), key, np.asarray(bg_tract)[bg]))
 
 
 def draw_sample(units: Units, bg_tract: np.ndarray, rng: np.random.Generator, *,
                 pi: float = PI, self_response: float = SELF_RESPONSE,
                 capi_rate: float = CAPI_RATE, capi_completion: float = CAPI_COMPLETION,
-                gq_response: float = GQ_RESPONSE) -> Sample:
-    """One draw of L4 (module notes)."""
+                gq_response: float = GQ_RESPONSE, sort_block_group: bool = True) -> Sample:
+    """One draw of L4 (module notes). ``sort_block_group=False`` (a
+    diagnostic) sorts the frames by tract, then at random."""
     step, capi_step = round(1.0 / pi), round(1.0 / capi_rate)
     if not (np.isclose(step * pi, 1.0) and np.isclose(capi_step * capi_rate, 1.0)):
         raise ValueError("systematic sampling needs 1/pi and 1/capi_rate to be integers")
-    order = _sorted(units.hu_bg, bg_tract, rng)
+    order = _sorted(units.hu_bg, bg_tract, rng, sort_block_group)
     hu = order[systematic(order.size, step, rng)]
-    order_gq = _sorted(units.gq_bg, bg_tract, rng)
+    order_gq = _sorted(units.gq_bg, bg_tract, rng, sort_block_group)
     gq = order_gq[systematic(order_gq.size, step, rng)]
     is_vac = units.hu_atom[hu] < 0
     is_hh = ~is_vac
@@ -418,6 +423,8 @@ class Weights:
 #: the ACS's two-tier correction (the design), ``single`` one correction for
 #: every housing unit, ``off`` none (the last two diagnostics).
 FPC_MODES = ("two", "single", "off")
+#: L5 weighting: the design and two diagnostics (:func:`weight`).
+WEIGHTING = ("full", "no-rake", "base")
 
 
 def fpc_factors(units: Units, smp: Sample, frame: Frame, fpc: str = "two") -> np.ndarray:
@@ -474,11 +481,16 @@ def _rel(gap: np.ndarray, target: np.ndarray) -> float:
 
 def weight(units: Units, smp: Sample, frame: Frame, ctl: Controls, bands: np.ndarray,
            institutional: np.ndarray, *, replicates: bool = True, pi: float = PI,
-           fpc: str = "two") -> Weights:
+           fpc: str = "two", steps: str = "full") -> Weights:
     """L5's weighting (module notes; plan §1 L5, version 17), the full sample
     and, with ``replicates``, the 80 SDR replicates (``fpc``: the tract
     correction, :func:`replicate_factors`). ``info['gaps']``: per control, the
-    largest relative gap over the full sample and replicates."""
+    largest relative gap over the full sample and replicates. ``steps``
+    (``WEIGHTING``): ``full`` the design; diagnostics ``no-rake`` (step 5
+    left out) and ``base`` (steps 3–5 left out: base weights and the
+    noninterview adjustment only, GQ as the design)."""
+    if steps not in WEIGHTING:
+        raise ValueError(f"steps must be one of {WEIGHTING}")
     from pmedm_vb.latent.block_groups import (
         FRAME_MIN,
         MIN_RESPONSES,
@@ -527,33 +539,7 @@ def weight(units: Units, smp: Sample, frame: Frame, ctl: Controls, bands: np.nda
     def note(name, value):
         gaps[name] = max(gaps.get(name, 0.0), value)
 
-    def one(f_hu: np.ndarray, f_gq: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        # 1. base weights
-        b0 = f_hu * smp.ssf / pi
-        w = b0.copy()
-        # 2. noninterview
-        num = np.bincount(cell[hh_live], weights=b0[hh_live], minlength=n_cells)
-        den = np.bincount(cell[resp], weights=b0[resp], minlength=n_cells)
-        w[resp] *= (num / den)[cell[resp]]
-        w[~kept] = 0.0
-        note("noninterview cells", _rel(np.bincount(cell[resp], weights=w[resp],
-                                                    minlength=n_cells) - num, num))
-        # 3. tract frame step
-        tot = np.bincount(hu_tract[kept], weights=w[kept], minlength=nT)
-        adj = np.where(framed, ctl.hu_tract / np.where(tot > 0, tot, 1.0), 1.0)
-        w[kept] *= adj[hu_tract[kept]]
-        tot = np.bincount(hu_tract[kept], weights=w[kept], minlength=nT)
-        note("framed tracts' housing units", _rel((tot - ctl.hu_tract)[framed],
-                                                  ctl.hu_tract[framed]))
-        # 4. the PUMA's housing units
-        w[kept] *= hu_P / w[kept].sum()
-        note("PUMA housing units (step 4)", _rel([w[kept].sum() - hu_P], [hu_P]))
-        # 5. persons, households held at the occupied estimate
-        T = np.concatenate([[w[resp].sum()], ctl.hh_persons])
-        w[resp], ri = rake(w[resp], Xr, T)
-        methods.append(ri["method"])
-        note("household persons by band, households", _rel(Xr.T @ w[resp] - T, T))
-        note("PUMA housing units (step 5)", _rel([w[kept].sum() - hu_P], [hu_P]))
+    def gq_weights(f_gq: np.ndarray) -> np.ndarray:
         # 6. GQ
         g = np.zeros(smp.gq.size)
         if g_resp.any():
@@ -575,7 +561,40 @@ def weight(units: Units, smp: Sample, frame: Frame, ctl: Controls, bands: np.nda
                 cur = np.bincount(gq_cell[g_resp], weights=g[g_resp], minlength=2 * nT)
                 ok = has_resp & clean_type[np.arange(2 * nT) % 2]
                 note("tract x major type GQ cells", _rel((cur - G_cell)[ok], G_cell[ok]))
-        return w, g
+        return g
+
+    def one(f_hu: np.ndarray, f_gq: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        # 1. base weights
+        b0 = f_hu * smp.ssf / pi
+        w = b0.copy()
+        # 2. noninterview
+        num = np.bincount(cell[hh_live], weights=b0[hh_live], minlength=n_cells)
+        den = np.bincount(cell[resp], weights=b0[resp], minlength=n_cells)
+        w[resp] *= (num / den)[cell[resp]]
+        w[~kept] = 0.0
+        note("noninterview cells", _rel(np.bincount(cell[resp], weights=w[resp],
+                                                    minlength=n_cells) - num, num))
+        if steps == "base":
+            return w, gq_weights(f_gq)
+        # 3. tract frame step
+        tot = np.bincount(hu_tract[kept], weights=w[kept], minlength=nT)
+        adj = np.where(framed, ctl.hu_tract / np.where(tot > 0, tot, 1.0), 1.0)
+        w[kept] *= adj[hu_tract[kept]]
+        tot = np.bincount(hu_tract[kept], weights=w[kept], minlength=nT)
+        note("framed tracts' housing units", _rel((tot - ctl.hu_tract)[framed],
+                                                  ctl.hu_tract[framed]))
+        # 4. the PUMA's housing units
+        w[kept] *= hu_P / w[kept].sum()
+        note("PUMA housing units (step 4)", _rel([w[kept].sum() - hu_P], [hu_P]))
+        if steps == "no-rake":
+            return w, gq_weights(f_gq)
+        # 5. persons, households held at the occupied estimate
+        T = np.concatenate([[w[resp].sum()], ctl.hh_persons])
+        w[resp], ri = rake(w[resp], Xr, T)
+        methods.append(ri["method"])
+        note("household persons by band, households", _rel(Xr.T @ w[resp] - T, T))
+        note("PUMA housing units (step 5)", _rel([w[kept].sum() - hu_P], [hu_P]))
+        return w, gq_weights(f_gq)
 
     R = 0
     if replicates:
@@ -595,7 +614,7 @@ def weight(units: Units, smp: Sample, frame: Frame, ctl: Controls, bands: np.nda
             "gq_empty_cells": int(empty.sum()), "gq_in_empty_cells": float(G_cell[empty].sum()),
             "gq_type_spread": type_spread,
             "household_g": (float((W_hu[resp, 0] / d).min()), float((W_hu[resp, 0] / d).max())),
-            "replicates": R, "fpc": fpc}
+            "replicates": R, "fpc": fpc, "steps": steps}
     return Weights(hu=W_hu, gq=W_gq, info=info)
 
 
@@ -660,6 +679,7 @@ __all__ = [
     "GQ_TYPES",
     "PI",
     "SELF_RESPONSE",
+    "WEIGHTING",
     "Controls",
     "Estimates",
     "Frame",

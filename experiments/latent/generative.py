@@ -90,7 +90,11 @@ vacancy rate the PUMA's published vacant over total.
   (reported, not the design): ``--fpc single`` uses one tract finite
   population correction for every housing unit, ``--fpc off`` none (the design:
   ``two``, the ACS's two-tier correction); ``--full-response`` interviews every selected unit,
-  with no CAPI subsample, so only the 1-in-8 selection varies.
+  with no CAPI subsample, so only the 1-in-8 selection varies; ``--weighting
+  no-rake`` leaves out L5's step 5 (the persons rake), ``--weighting base``
+  steps 3–5 (base weights and the noninterview adjustment only); ``--sort
+  tract`` sorts the frames by tract, then at random (the design: tract, block
+  group, then at random).
 """
 
 from __future__ import annotations
@@ -674,8 +678,9 @@ def redraws(c: float, m: float, args) -> dict:
            (("Y_B", Y_B.shape), ("v_B", Y_B.shape), ("Y_T", Y_T.shape), ("v_T", Y_T.shape))}
     gaps, methods, info0 = {}, {}, []
     for r in range(R):
-        smp = draw_sample(units, frame.bg_tract, rng, **design)
-        W = weight(units, smp, frame, ctl, bands, inst, fpc=args.fpc)
+        smp = draw_sample(units, frame.bg_tract, rng, sort_block_group=args.sort == "bg",
+                          **design)
+        W = weight(units, smp, frame, ctl, bands, inst, fpc=args.fpc, steps=args.weighting)
         e = estimate(units, smp, W, G, frame)
         for k, arr in est.items():
             arr[r] = getattr(e, k)
@@ -863,6 +868,12 @@ def main() -> None:
                         "single or off (diagnostics)")
     parser.add_argument("--full-response", action="store_true",
                         help="G5/G6 diagnostic: every selected unit interviewed, no CAPI subsample")
+    parser.add_argument("--weighting", choices=("full", "no-rake", "base"), default="full",
+                        help="G5/G6: L5's steps: full (the design), no-rake (step 5 left out) or "
+                        "base (steps 3-5 left out) (diagnostics)")
+    parser.add_argument("--sort", choices=("bg", "tract"), default="bg",
+                        help="G5/G6: the frames' sort: bg (tract, block group, random; the "
+                        "design) or tract (tract, random; a diagnostic)")
     parser.set_defaults(draws=1000, replicates=10)
     args = parser.parse_args()
     os.environ.setdefault(OFFLINE_ENV, "1")
@@ -879,7 +890,8 @@ def main() -> None:
     setup(args)
     out(f"PLAN_generative.md §6: settings {args.settings}, checks {args.checks}, "
         f"replicates {args.replicates}, draws {args.draws}, seed {args.seed}; G5/G6: fpc "
-        f"{args.fpc}, full response {args.full_response}")
+        f"{args.fpc}, full response {args.full_response}, weighting {args.weighting}, "
+        f"sort {args.sort}")
     for name in args.checks:
         out()
         {"g1": g1, "g2": g2, "g3": g3, "g4": g4, "g5": g5, "g6": g6}[name](out, settings, args)
