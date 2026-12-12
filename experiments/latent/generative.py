@@ -1,5 +1,5 @@
 """The generative pathway's simulator and its checks (``PLAN_generative.md``
-version 17, §6). This version: G1–G6 (layers L0–L5,
+version 22, §6). This version: G1–G7 (layers L0–L6,
 :mod:`pmedm_vb.latent.generative`).
 
     python experiments/latent/generative.py <step6_stage2.py's arguments> \\
@@ -85,6 +85,16 @@ vacancy rate the PUMA's published vacant over total.
 * **G6** (L5 replicates): by level and bin, ``E v̂`` against the redraws'
   variance of ``Ŷ`` (sums and quantiles over cells of the ratio) and the
   empirical ``ν = 2 (E v̂)² / Var(v̂)``; reported.
+* **G7** (L6 publication; plan version 22): ``G7_DRAWS`` samples of
+  replicate 0's truth per setting, the design. Exact (relative gap ≤ 1e-8):
+  each table total against the sum of its leaves (tables whose published root
+  is additive), B25002's total against occupied plus vacant, and the tracts'
+  block-group cells against their block groups' sum; and every published
+  cell estimated as zero has variance ``w·k`` (``k`` from
+  ``census_data_sources.md`` §4's table, computed here apart from
+  :func:`~pmedm_vb.latent.generative.k_value`), every other its replicate
+  variance, and a zero estimate's replicate variance is 0. Reported: ``w``,
+  the zero cells' share and the k-values by level.
   G5's bias and G6 split the functionals' cells by whether the truth has GQ
   persons in them, and G5 lists the cells with the largest |z|. Diagnostics
   (reported, not the design): ``--fpc single`` uses one tract finite
@@ -118,6 +128,8 @@ TAG_SWEEP = 903              # G2's report: the tau sweep's z
 TAG_G3 = 904                 # G3's sample redraws
 TAG_G4 = 905                 # G4's sample redraws
 TAG_G5 = 906                 # G5 and G6's sample redraws (one set, shared)
+TAG_G7 = 907                 # G7's samples
+G7_DRAWS = 3                 # G7's samples per setting (its checks are exact)
 TAU_SWEEP = (2.0, 1.0, 0.5, 0.25, 0.125, 0.1)
 BINS = [-np.inf, 0.1, 1, 3, 10, 30, 100, 300, 1000, np.inf]
 RULED_FROM = 1.0             # G2's bins ruled from this expected count (plan version 10)
@@ -150,6 +162,13 @@ def setup(args) -> None:
     finally:
         atoms_mod.load_atoms = original
     s = drv._S
+    # L6: whether each table's published root is the sum of its leaves
+    from pmedm_vb.assemble.allcells import trees
+    from pmedm_vb.embed.config import load_config
+
+    _G["root_additive"] = {table: next(ln.additive for ln in lines if ln.name == s["root"][table])
+                           for table, lines in trees(load_config(args.config).area).items()
+                           if table in s["root"]}
     # h must be kern100: step 1's basis by name (its 102 columns are the two
     # group-quarters indicators and 100 kernels; the indicators are constant on
     # the household atoms, so they drop out of p^H)
@@ -827,6 +846,171 @@ def g6(out, settings, args) -> None:
             out(pd.DataFrame(rows, index=index).round(3).to_string())
 
 
+# --------------------------------------------------------------------------
+# G7: the publication (L6)
+# --------------------------------------------------------------------------
+
+
+def publication() -> dict:
+    """L6's cells over the atoms (plan §1 L6, version 22). ``G``: step 6's
+    functionals, then each table's total (the sum of its leaf columns, for a
+    table whose published root is additive), then occupied units (1 per
+    household atom), then persons (a household's persons; 1 per GQ person);
+    :func:`~pmedm_vb.latent.generative.estimate` adds housing units and
+    vacant units after them. ``columns``, ``names``, ``at_bg``: the published
+    cells (every cell with a published name; block-group cells at block group
+    and tract, tract-only cells at tract), the totals, and B25001/B25002."""
+    g, s = _G, drv._S
+    if "publication" in g:
+        return g["publication"]
+    fs = s["fs"]
+    G = fs.fun.G.tocsc().astype(float)
+    F = G.shape[1]
+    bands, _ = weighting_inputs()
+    hh = g["unit_type"] == "household"
+    persons = np.where(hh, bands.sum(axis=1), 1.0)
+    columns, names, at_bg, by_table = [], [], [], {}
+    for j in range(F):
+        c = str(fs.cell[j])
+        if not c:
+            continue
+        columns.append(j)
+        names.append(c)
+        at_bg.append(fs.level[j] == "block group")
+        by_table.setdefault(c.split(".", 1)[0], []).append(j)
+    totals, leaves, skipped = [], {}, []
+    for table, js in sorted(by_table.items()):
+        if table not in s["root"]:
+            continue
+        if not g["root_additive"][table]:
+            skipped.append(table)
+            continue
+        levels = {str(fs.level[j]) for j in js}
+        if len(levels) != 1:
+            raise SystemExit(f"{table}'s leaves are at more than one level: {levels}")
+        k = F + len(totals)
+        totals.append(np.asarray(G[:, js].sum(axis=1)).ravel())
+        leaves[k] = js
+        columns.append(k)
+        names.append(f"{table}.{s['root'][table]}")
+        at_bg.append(levels.pop() == "block group")
+    occ = F + len(totals)
+    pers, hu, vac = occ + 1, occ + 2, occ + 3
+    G_ext = sp.hstack([G, sp.csc_matrix(np.column_stack(totals + [hh.astype(float), persons]))]
+                      ).tocsr()
+    for name, k in (("B25001.total", hu), ("B25002.total", hu), ("B25002.occupied", occ),
+                    ("B25002.vacant", vac)):
+        columns.append(k)
+        names.append(name)
+        at_bg.append(True)
+    if len(set(names)) != len(names):
+        raise SystemExit("a published cell name repeats")
+    g["publication"] = {"G": G_ext, "columns": np.array(columns), "names": names,
+                        "at_bg": np.array(at_bg), "leaves": leaves, "persons": persons,
+                        "occupied": occ, "persons_col": pers, "hu": hu, "vacant": vac,
+                        "no_total": skipped}
+    return g["publication"]
+
+
+def _gap_note(gaps: dict):
+    """A recorder of the largest relative gap ``|a − b| / max(|b|, 1)`` per name."""
+
+    def note(name, a, b):
+        a, b = np.asarray(a, float), np.asarray(b, float)
+        gap = np.abs(a - b) / np.maximum(np.abs(b), 1.0)
+        gaps[name] = max(gaps.get(name, 0.0), float(gap.max()) if gap.size else 0.0)
+
+    return note
+
+
+def g7(out, settings, args) -> None:
+    """G7 (module notes)."""
+    from pmedm_vb.latent.generative import (
+        controls,
+        draw_sample,
+        estimate,
+        frame_units,
+        publish,
+        weight,
+        zero_count_weight,
+    )
+
+    out("=== G7: the publication (L6) ===")
+    g = _G
+    frame = g["frame"]
+    bands, inst = weighting_inputs()
+    pc = publication()
+    names, columns, at_bg = pc["names"], pc["columns"], pc["at_bg"]
+    out(f"  published cells: {int(at_bg.sum())} at block group and tract, "
+        f"{int((~at_bg).sum())} at tract only; table totals {len(pc['leaves'])} "
+        f"(no total, root not additive: {pc['no_total']})")
+    worst, zero_bad = 0.0, 0
+    for c, m in settings:
+        tag = f"c{c:g}-t{m:g}"
+        pop = truth(c, m, 0)
+        units = frame_units(pop)
+        ctl = controls(pop, units, frame, bands, inst)
+        rng = np.random.default_rng([args.seed, TAG_G7, round(c * 1000), round(m * 1000)])
+        gaps: dict[str, float] = {}
+        note = _gap_note(gaps)
+
+        out()
+        out(f"--- {tag} (replicate 0's truth; {G7_DRAWS} samples, the design) ---")
+        for r in range(G7_DRAWS):
+            smp = draw_sample(units, frame.bg_tract, rng)
+            W = weight(units, smp, frame, ctl, bands, inst)
+            e = estimate(units, smp, W, pc["G"], frame)
+            w, wi = zero_count_weight(units, smp, W, pc["persons"])
+            P = publish(e, columns, names, at_bg, w, e.Y_B[:, pc["persons_col"]],
+                        e.Y_T[:, pc["persons_col"]])
+            for lv, Y, Yp in (("block group", e.Y_B, P.Y_B), ("tract", e.Y_T, P.Y_T)):
+                for k, js in pc["leaves"].items():
+                    pos = int(np.flatnonzero(columns == k)[0])
+                    if lv == "tract" or at_bg[pos]:
+                        note(f"{lv}: table totals against their leaves' sum", Yp[:, pos],
+                             Y[:, js].sum(axis=1))
+                occ = int(np.flatnonzero(columns == pc["occupied"])[0])
+                vac = int(np.flatnonzero(columns == pc["vacant"])[0])
+                tot = names.index("B25002.total")
+                note(f"{lv}: B25002 total against occupied + vacant", Yp[:, tot],
+                     Yp[:, occ] + Yp[:, vac])
+            sum_T = np.zeros((frame.G_tract.size, int(at_bg.sum())))
+            np.add.at(sum_T, frame.bg_tract, P.Y_B[:, at_bg])
+            note("tracts against their block groups' sum (block-group cells)",
+                 P.Y_T[:, at_bg], sum_T)
+            lines = []
+            for lv, Yp, vp, Y, v, pop in (
+                    ("block group", P.Y_B, P.v_B, e.Y_B[:, columns], e.v_B[:, columns],
+                     e.Y_B[:, pc["persons_col"]]),
+                    ("tract", P.Y_T, P.v_T, e.Y_T[:, columns], e.v_T[:, columns],
+                     e.Y_T[:, pc["persons_col"]])):
+                # k from census_data_sources.md §4's table, apart from publish's
+                zv = w * np.select([pop < 5_000, pop < 10_000, pop < 20_000, pop < 30_000,
+                                    pop < 50_000], [4, 8, 10, 14, 18], 22)
+                live = ~np.isnan(Yp)
+                zero = live & (Yp == 0)
+                zero_bad += int(np.sum(vp[zero] != np.broadcast_to(zv[:, None], Yp.shape)[zero]))
+                zero_bad += int(np.sum(vp[live & ~zero] != v[live & ~zero]))
+                zero_bad += int(np.sum(v[zero] != 0))
+                ks = np.unique(np.rint(zv / w).astype(int), return_counts=True)
+                lines.append(f"    {lv}: cells {int(live.sum())}, zero {int(zero.sum())} "
+                             f"({zero.sum() / live.sum():.3f}); k: "
+                             f"{dict(zip(ks[0].tolist(), ks[1].tolist()))}")
+            out(f"  sample {r}: w = {w:.2f} (average housing-unit weight "
+                f"{wi['average_hu_weight']:.2f}, person {wi['average_person_weight']:.2f})")
+            for line in lines:
+                out(line)
+        out("  largest relative gap over the samples:")
+        for k_, v_ in gaps.items():
+            out(f"    {k_}: {v_:.3g}")
+            worst = max(worst, v_)
+    out()
+    ok = worst <= 1e-8 and zero_bad == 0
+    out(f"G7 {'PASS' if ok else 'FAIL'} (aggregates equal their parts' sums to a relative "
+        f"1e-8, largest {worst:.3g}; zero estimates carry w·k and only they, cells that "
+        f"break it: {zero_bad})")
+
+
 def concentration(out, P_truth, U_truth, live, m_truth) -> None:
     """G2's report: how concentrated ``p^H_b`` is (module notes)."""
     from pmedm_vb.latent.generative import household_probabilities
@@ -856,7 +1040,7 @@ def main() -> None:
         if action.dest == "phase":
             action.required, action.default = False, "final"
     parser.add_argument("--settings", nargs="+", required=True, help="c:m pairs")
-    parser.add_argument("--checks", nargs="+", choices=("g1", "g2", "g3", "g4", "g5", "g6"), required=True)
+    parser.add_argument("--checks", nargs="+", choices=("g1", "g2", "g3", "g4", "g5", "g6", "g7"), required=True)
     parser.add_argument("--redraws", type=int, default=400,
                         help="G3–G6's sample redraws per setting")
     parser.add_argument("--report", type=Path, required=True)
@@ -894,7 +1078,7 @@ def main() -> None:
         f"sort {args.sort}")
     for name in args.checks:
         out()
-        {"g1": g1, "g2": g2, "g3": g3, "g4": g4, "g5": g5, "g6": g6}[name](out, settings, args)
+        {"g1": g1, "g2": g2, "g3": g3, "g4": g4, "g5": g5, "g6": g6, "g7": g7}[name](out, settings, args)
     out()
     out("done")
 

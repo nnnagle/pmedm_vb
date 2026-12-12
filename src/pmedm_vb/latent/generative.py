@@ -1,6 +1,6 @@
 """The generative pathway's simulator (``PLAN_generative.md`` version 17, §1).
-This version: layers L0–L5, the atoms' distributions, the population, the
-sample and the estimation. The publication (L6) comes later.
+This version: layers L0–L6, the atoms' distributions, the population, the
+sample, the estimation and the publication.
 
 **L0–L2, the distributions over atoms.** Every atom is a household or a
 group-quarters (GQ) person (``Atoms.unit_type``); one status atom, vacant,
@@ -77,6 +77,15 @@ the truth's:
    steps 1–6 per replicate. Estimates per block group and tract,
    ``v = (4/80) Σ_r (Y_r − Y)²``.
 
+**L6, the publication** (:func:`publish`, :func:`zero_count_weight`; plan §1
+L6): the selected cells at their levels (block-group tables at block group
+and tract, tract-only tables at tract), each table's total where its
+published root is additive, and B25001/B25002. A cell estimated as zero gets
+the Census zero-count variance ``w·k`` (``census_data_sources.md`` §3–4):
+``w`` the larger of the PUMA's average final housing-unit and person weights
+(the state's stand-in), ``k`` by the area's estimated total population
+(:data:`K_VALUES`).
+
 A Dirichlet-multinomial is drawn as independent gammas, normalized, then a
 multinomial (:func:`dirmult`; standard). The gammas are drawn on the log
 scale, ``log Gamma(a) = log Gamma(a + 1) + log(V)/a`` with ``V`` uniform (an
@@ -88,6 +97,7 @@ and can all be 0. Its moments in closed form are
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 import numpy as np
@@ -670,6 +680,85 @@ def estimate(units: Units, smp: Sample, W: Weights, G: sp.spmatrix, frame: Frame
     return Estimates(Y_B=Y_B, v_B=v_B, Y_T=Y_T, v_T=v_T)
 
 
+
+# --------------------------------------------------------------------------
+# L6, the publication
+# --------------------------------------------------------------------------
+
+#: The Census k-values by the area's total population (``census_data_sources.md``
+#: §4, Table APP2): ``(upper bound, k)``, the bound exclusive.
+K_VALUES = ((5_000, 4), (10_000, 8), (20_000, 10), (30_000, 14), (50_000, 18), (np.inf, 22))
+
+
+def k_value(population: np.ndarray) -> np.ndarray:
+    """Per area, the k-value of its total population (:data:`K_VALUES`)."""
+    population = np.asarray(population, float)
+    bounds = np.array([b for b, _ in K_VALUES])
+    ks = np.array([k for _, k in K_VALUES])
+    return ks[np.searchsorted(bounds, population, side="right")]
+
+
+def zero_count_weight(units: Units, smp: Sample, W: Weights, persons: np.ndarray
+                      ) -> tuple[float, dict]:
+    """``w`` of the zero-count variance ``w·k`` (plan §1 L6, version 17): the
+    larger of the PUMA's average final housing-unit weight (over the
+    interviewed housing units, vacant included) and its average final person
+    weight (over the responding households' persons and GQ persons), both
+    from the full sample. ``persons``: per atom, its persons (a household's;
+    1 for a GQ person)."""
+    w_hu = W.hu[:, 0]
+    on = w_hu > 0
+    atom = units.hu_atom[smp.hu]
+    occ = on & (atom >= 0)
+    n_p = np.asarray(persons, float)[atom[occ]]
+    g = W.gq[:, 0]
+    g_on = g > 0
+    avg_hu = float(w_hu[on].mean())
+    avg_person = float((w_hu[occ] @ n_p + g[g_on].sum()) / (n_p.sum() + g_on.sum()))
+    return max(avg_hu, avg_person), {"average_hu_weight": avg_hu,
+                                     "average_person_weight": avg_person}
+
+
+@dataclass
+class Published:
+    """L6's published cells: ``names`` (``"table.category"``), and per level
+    the estimates and variances, ``(areas × cells)``, NaN where the cell is
+    not published at that level. ``zero_var_B``/``_T``: per area ``w·k``."""
+
+    names: np.ndarray
+    Y_B: np.ndarray
+    v_B: np.ndarray
+    Y_T: np.ndarray
+    v_T: np.ndarray
+    zero_var_B: np.ndarray
+    zero_var_T: np.ndarray
+    info: dict
+
+
+def publish(est: Estimates, columns: np.ndarray, names: Sequence[str], at_bg: np.ndarray,
+            w: float, population_B: np.ndarray, population_T: np.ndarray) -> Published:
+    """L6 (plan §1): the published cells are the estimates' ``columns``
+    (named ``names``); every one at tract, those with ``at_bg`` also at block
+    group. A cell estimated as zero has variance ``w·k`` (k by the area's
+    estimated total population, ``population_B``/``_T``); the others keep
+    their replicate variance."""
+    columns = np.asarray(columns)
+    at_bg = np.asarray(at_bg, bool)
+    out = {}
+    for lv, Y, v, pop in (("B", est.Y_B, est.v_B, population_B),
+                          ("T", est.Y_T, est.v_T, population_T)):
+        Yc, vc = Y[:, columns].astype(float), v[:, columns].astype(float)
+        zv = w * k_value(pop)
+        vc = np.where(Yc == 0, zv[:, None], vc)
+        if lv == "B":
+            Yc[:, ~at_bg] = np.nan
+            vc[:, ~at_bg] = np.nan
+        out[lv] = (Yc, vc, zv)
+    return Published(names=np.asarray(names), Y_B=out["B"][0], v_B=out["B"][1],
+                     Y_T=out["T"][0], v_T=out["T"][1], zero_var_B=out["B"][2],
+                     zero_var_T=out["T"][2], info={"w": w})
+
+
 __all__ = [
     "BETA",
     "CAPI_COMPLETION",
@@ -677,6 +766,7 @@ __all__ = [
     "FPC_MODES",
     "GQ_RESPONSE",
     "GQ_TYPES",
+    "K_VALUES",
     "PI",
     "SELF_RESPONSE",
     "WEIGHTING",
@@ -684,6 +774,7 @@ __all__ = [
     "Estimates",
     "Frame",
     "Population",
+    "Published",
     "Sample",
     "Units",
     "Weights",
@@ -697,9 +788,12 @@ __all__ = [
     "frame_units",
     "gq_probabilities",
     "household_probabilities",
+    "k_value",
+    "publish",
     "replicate_factors",
     "split_gq",
     "systematic",
     "unit_concentration",
     "weight",
+    "zero_count_weight",
 ]
