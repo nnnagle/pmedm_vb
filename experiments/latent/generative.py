@@ -87,8 +87,9 @@ vacancy rate the PUMA's published vacant over total.
   empirical ``ν = 2 (E v̂)² / Var(v̂)``; reported.
   G5's bias and G6 split the functionals' cells by whether the truth has GQ
   persons in them, and G5 lists the cells with the largest |z|. Diagnostics
-  (reported, not the design): ``--fpc off`` leaves out the tract finite
-  population correction; ``--full-response`` interviews every selected unit,
+  (reported, not the design): ``--fpc single`` uses one tract finite
+  population correction for every housing unit, ``--fpc off`` none (the design:
+  ``two``, the ACS's two-tier correction); ``--full-response`` interviews every selected unit,
   with no CAPI subsample, so only the 1-in-8 selection varies.
 """
 
@@ -674,7 +675,7 @@ def redraws(c: float, m: float, args) -> dict:
     gaps, methods, info0 = {}, {}, []
     for r in range(R):
         smp = draw_sample(units, frame.bg_tract, rng, **design)
-        W = weight(units, smp, frame, ctl, bands, inst, fpc=args.fpc == "on")
+        W = weight(units, smp, frame, ctl, bands, inst, fpc=args.fpc)
         e = estimate(units, smp, W, G, frame)
         for k, arr in est.items():
             arr[r] = getattr(e, k)
@@ -857,8 +858,9 @@ def main() -> None:
     parser.add_argument("--combos", type=int, default=20,
                         help="G2's random combinations of the functionals")
     parser.add_argument("--batches", type=int, default=50, help="G2's batches of the draws")
-    parser.add_argument("--fpc", choices=("on", "off"), default="on",
-                        help="G5/G6: the tract finite population correction (off: a diagnostic)")
+    parser.add_argument("--fpc", choices=("two", "single", "off"), default="two",
+                        help="G5/G6: the tract finite population correction: two (the design), "
+                        "single or off (diagnostics)")
     parser.add_argument("--full-response", action="store_true",
                         help="G5/G6 diagnostic: every selected unit interviewed, no CAPI subsample")
     parser.set_defaults(draws=1000, replicates=10)

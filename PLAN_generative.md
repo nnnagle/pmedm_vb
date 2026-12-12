@@ -1,6 +1,6 @@
 # Plan: a fully generative model (branch `generative-model`)
 
-> **Status: approved (version 9), amended through version 17.** Change it only when the plan itself
+> **Status: approved (version 9), amended through version 18.** Change it only when the plan itself
 > changes, and record each change below.
 >
 > | version | date | change |
@@ -22,6 +22,7 @@
 > | 15 | 2026-12-11 | L4 drafted (`frame_units`, `draw_sample`): GQ persons a separate frame (the user: "a completely separate frame from HUs"), its own systematic pass with its own start, sorted tract → block group → random, persons sampled singly at 1/8 for now. Pending the user's decision after D&M ch. 4 §§4.5–4.8: the rate (1/8, or Tennessee's 2022 rate 2.25% a year × 5 ≈ 11.25%, Table 4-5) and whether to leave out the ACS's clustering (small facilities whole, large ones in groups of 10). G3 and G4 not yet written |
 > | 16 | 2026-12-11 | the user: GQ residents sampled individually at 1 in 8, a separate frame (§1 L4; §2 row 5). G3 and G4 judged as G2 (version 12): Bonferroni at family-wise 5% over each check's ruled z values, the exact counts exact; 400 redraws of replicate 0's truth per setting |
 | 17 | 2026-12-11 | after D&M ch. 12 (read; the user: "I support your recommendations"): **(a)** a tract finite population correction on the housing units' replicate factors, `f* = 1 + (f − 1)√(1 − n_t/N_t)` (`n_t` the tract's selected housing units, `N_t` its true housing units); **(b)** GQ residents each their own replicate unit, their own row sequence in GQ sampling order, no correction; no GQ imputation and so no design factor (§2 row 11); **(c)** a zero estimate's variance `K·w` with `w` the larger of the PUMA's average final housing-unit and person weights (the state's stand-in), `K` = 4 for block groups (L6). Collapsing fixed from the full sample for every replicate (D&M ch. 12). GQ weighting (§11.5's order): the tract × major type ratio, then a PUMA × major type ratio, the county constraint's analogue, which spreads a tract × type cell without respondents over its type's respondents in the PUMA (proposed here; confirmed by the user, 2026-12-11: "keep your PUMA by type rule"); a type with no respondent in the PUMA spread over every GQ respondent. G5's controls and G6 defined for the L5 code |
+| 18 | 2026-12-12 | after the G6 diagnostics (FPC on 0.92–0.94, off 1.05–1.09, full response with FPC 0.99–1.03 on household-only tract cells: the single correction is right for the 1-in-8 selection, too strong for the CAPI and nonresponse stages): the ACS's two-tier tract correction (Starsinic & Navarro 2010, memorandum ACS09-V-3, read; the user approved), self-responders `√(1 − F₁)`, `F₁ = n_self/(N R)` (= the selection fraction here, base weights equal), the CAPI subsample `√(1 − F₂)`, `F₂ = n_CAPI/(N(1 − R))`; `n_CAPI` counts identified vacant units, and every unit in the CAPI subsample takes the CAPI factor (both choices made here; the memorandum gives factors for respondents only). The single correction and none kept as diagnostics (`--fpc single`, `--fpc off`). The memorandum derives the two tiers under a fixed-response model; the simulator's response is stochastic (each selected household independently) |
 >
 > "Derived here" marks derivations made for this project, not taken from
 > the literature. "From memory" marks a literature claim not yet checked
@@ -169,8 +170,9 @@ In order, after D&M ch. 11 (`§` its sections), each weight one per unit:
    the ACS's is at state × major type, ignored).
 7. **Replicates** (D&M ch. 12; version 17): 80 successive difference
    replicates (`sdr_factors`, `hadamard_paley`; rows (2,3), (3,4), … as
-   Table 12-1), housing units in their sampling order with the tract finite
-   population correction `f* = 1 + (f − 1)√(1 − n_t/N_t)`; GQ persons in
+   Table 12-1), housing units in their sampling order with the ACS's two-tier
+   tract finite population correction (version 18: self-responders and the
+   CAPI subsample each their own); GQ persons in
    their own sampling order, their own sequence, no correction. Steps 1–6
    repeated per replicate with the full sample's collapsing.
 

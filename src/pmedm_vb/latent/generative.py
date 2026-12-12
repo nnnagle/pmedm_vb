@@ -71,9 +71,10 @@ the truth's:
    respondents over its type); if a type has no respondent, all of them to
    the PUMA's GQ persons.
 7. 80 SDR replicates (``sdr_factors``, ``hadamard_paley``): housing units in
-   their sampling order, factors with the tract finite population correction
-   ``1 + (f − 1)√(1 − n_t/N_t)``; GQ persons their own sequence, no
-   correction; steps 1–6 per replicate. Estimates per block group and tract,
+   their sampling order, factors with the ACS's two-tier tract finite
+   population correction (:func:`fpc_factors`; self-responders and the CAPI
+   subsample each their own); GQ persons their own sequence, no correction;
+   steps 1–6 per replicate. Estimates per block group and tract,
    ``v = (4/80) Σ_r (Y_r − Y)²``.
 
 A Dirichlet-multinomial is drawn as independent gammas, normalized, then a
@@ -413,24 +414,55 @@ class Weights:
     info: dict
 
 
-def replicate_factors(units: Units, smp: Sample, frame: Frame, H: np.ndarray, *,
-                      fpc: bool = True) -> tuple[np.ndarray, np.ndarray]:
-    """SDR factors (``sdr_factors``) for the selected housing units, with the
-    tract finite population correction ``1 + (f − 1)√(1 − n_t/N_t)`` (``n_t``
-    the tract's selected housing units, ``N_t`` its housing units), and for
-    the selected GQ persons, their own sequence, no correction (plan version
-    17). ``fpc=False`` leaves out the correction (a diagnostic)."""
-    from pmedm_vb.latent.calibration import sdr_factors
+#: The tract finite population correction's forms (plan version 18): ``two``
+#: the ACS's two-tier correction (the design), ``single`` one correction for
+#: every housing unit, ``off`` none (the last two diagnostics).
+FPC_MODES = ("two", "single", "off")
 
+
+def fpc_factors(units: Units, smp: Sample, frame: Frame, fpc: str = "two") -> np.ndarray:
+    """Per selected housing unit, the finite population correction on its
+    replicate factor. ``two`` (Starsinic & Navarro 2010, ACS09-V-3; plan
+    version 18), per tract with ``N`` its housing units and ``R`` the share of
+    its selected units that self-respond (all base weights equal):
+    self-responders ``√(1 − F₁)``, ``F₁ = n_self / (N R)``; units in the CAPI
+    subsample ``√(1 − F₂)``, ``F₂ = n_CAPI / (N (1 − R))``, ``n_CAPI`` the
+    subsample's interviewed households and identified vacant units; other
+    units (weight 0) 1. ``single``: ``√(1 − n/N)`` for every unit, ``n`` the
+    tract's selected units. ``off``: 1."""
+    if fpc not in FPC_MODES:
+        raise ValueError(f"fpc must be one of {FPC_MODES}")
     nT = frame.G_tract.size
     tract = frame.bg_tract[units.hu_bg[smp.hu]]
-    n_t = np.bincount(tract, minlength=nT)
-    N_t = np.bincount(frame.bg_tract, weights=frame.A, minlength=nT)
+    if fpc == "off":
+        return np.ones(smp.hu.size)
+    N = np.bincount(frame.bg_tract, weights=frame.A, minlength=nT).astype(float)
+    n_sel = np.bincount(tract, minlength=nT).astype(float)
+    safe = np.where(N > 0, N, 1.0)
+    if fpc == "single":
+        return np.sqrt(np.clip(1.0 - n_sel / safe, 0.0, 1.0))[tract]
+    n_self = np.bincount(tract[smp.self_resp], minlength=nT).astype(float)
+    n_capi = np.bincount(tract[smp.in_capi & smp.interviewed], minlength=nT).astype(float)
+    R = np.where(n_sel > 0, n_self / np.where(n_sel > 0, n_sel, 1.0), 0.0)
     with np.errstate(divide="ignore", invalid="ignore"):
-        corr = np.sqrt(np.where(N_t > 0, 1.0 - n_t / np.where(N_t > 0, N_t, 1.0), 1.0))
-    if not fpc:
-        corr = np.ones(nT)
-    f_hu = 1.0 + (sdr_factors(np.arange(smp.hu.size), H) - 1.0) * corr[tract][:, None]
+        F1 = np.where(N * R > 0, n_self / (safe * R), 0.0)
+        F2 = np.where(N * (1.0 - R) > 0, n_capi / (safe * (1.0 - R)), 0.0)
+    corr = np.ones(smp.hu.size)
+    corr[smp.self_resp] = np.sqrt(np.clip(1.0 - F1, 0.0, 1.0))[tract[smp.self_resp]]
+    corr[smp.in_capi] = np.sqrt(np.clip(1.0 - F2, 0.0, 1.0))[tract[smp.in_capi]]
+    return corr
+
+
+def replicate_factors(units: Units, smp: Sample, frame: Frame, H: np.ndarray, *,
+                      fpc: str = "two") -> tuple[np.ndarray, np.ndarray]:
+    """SDR factors (``sdr_factors``) for the selected housing units, each with
+    its finite population correction ``1 + (f − 1) × corr``
+    (:func:`fpc_factors`), and for the selected GQ persons, their own
+    sequence, no correction (plan versions 17–18)."""
+    from pmedm_vb.latent.calibration import sdr_factors
+
+    corr = fpc_factors(units, smp, frame, fpc)
+    f_hu = 1.0 + (sdr_factors(np.arange(smp.hu.size), H) - 1.0) * corr[:, None]
     f_gq = sdr_factors(np.arange(smp.gq.size), H)
     return f_hu, f_gq
 
@@ -442,7 +474,7 @@ def _rel(gap: np.ndarray, target: np.ndarray) -> float:
 
 def weight(units: Units, smp: Sample, frame: Frame, ctl: Controls, bands: np.ndarray,
            institutional: np.ndarray, *, replicates: bool = True, pi: float = PI,
-           fpc: bool = True) -> Weights:
+           fpc: str = "two") -> Weights:
     """L5's weighting (module notes; plan §1 L5, version 17), the full sample
     and, with ``replicates``, the 80 SDR replicates (``fpc``: the tract
     correction, :func:`replicate_factors`). ``info['gaps']``: per control, the
@@ -563,7 +595,7 @@ def weight(units: Units, smp: Sample, frame: Frame, ctl: Controls, bands: np.nda
             "gq_empty_cells": int(empty.sum()), "gq_in_empty_cells": float(G_cell[empty].sum()),
             "gq_type_spread": type_spread,
             "household_g": (float((W_hu[resp, 0] / d).min()), float((W_hu[resp, 0] / d).max())),
-            "replicates": R, "fpc": bool(fpc)}
+            "replicates": R, "fpc": fpc}
     return Weights(hu=W_hu, gq=W_gq, info=info)
 
 
@@ -623,6 +655,7 @@ __all__ = [
     "BETA",
     "CAPI_COMPLETION",
     "CAPI_RATE",
+    "FPC_MODES",
     "GQ_RESPONSE",
     "GQ_TYPES",
     "PI",
@@ -640,6 +673,7 @@ __all__ = [
     "draw_population",
     "draw_sample",
     "estimate",
+    "fpc_factors",
     "frame_units",
     "gq_probabilities",
     "household_probabilities",
