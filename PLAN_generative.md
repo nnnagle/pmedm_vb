@@ -1,6 +1,6 @@
 # Plan: a fully generative model (branch `generative-model`)
 
-> **Status: approved (version 9), amended through version 29.** Change it only when the plan itself
+> **Status: approved (version 9), amended through version 30.** Change it only when the plan itself
 > changes, and record each change below.
 >
 > | version | date | change |
@@ -34,6 +34,7 @@
 | 27 | 2026-12-13 | §7 phase 2 drafted for approval (replacing the outline): the inference model against the simulator, stages A–C, likelihood candidates, decisions for the user; §9 item 5 (the block-group occupied variance gap) |
 | 28 | 2026-12-13 | §7.3 rewritten (the user: "derive"): why not the Poisson variance; the route (Gaussian on cells chosen without the data, `v̂` left out at first); the design variance derived for this simulator, checked in scratch on the mock against the simulator's redraws (functionals 0.98–1.00; housing units' gaps from the systematic rounding and the rake's second-order term) |
 | 29 | 2026-12-13 | §7.5: the likelihood written out (the user asked): the observation model with the design variance as a function of the population, the collapse over the population, the log-likelihood, the approximations listed; a draft for approval |
+| 30 | 2026-12-13 | §7.6 G9 built (the user: "build g9"): how much of the sample the published estimates and their replicate covariance reveal; `estimate(..., replicates=True)` returns the block groups' replicate totals; mock-tested. Discussion behind it in §7.6; the V1 grid over `c` (0.5–4, `m` 0.5) queued to place the real vacancy spread |
 >
 > "Derived here" marks derivations made for this project, not taken from
 > the literature. "From memory" marks a literature claim not yet checked
@@ -473,6 +474,34 @@ noninterview cells = tracts and every tract framed (true in this PUMA);
 every GQ cell with respondents; the estimator's mean = the truth; Gaussian
 `Ŷ` (why cells are chosen); the population collapsed by its first two
 moments, `Σ` at the mean; `v̂` not used.
+
+### 7.6 G9: the sample in the published data (version 30; reported, no rule)
+
+**Why.** Most published block-group cells come from a few sampled units
+(G5: about 54% of nonzero household-only cells have a true count under 30,
+at most about 2–3 interviewed units), so `Ŷ` is a sum of a few weights and a
+Gaussian is a poor shape for it. Derived here (not from the literature):
+with the atoms drawn as a multinomial (the Dirichlet-multinomial as a
+mixture of them) and a within-block-group simple random sample (the
+design's sort and systematic draw), the interviewed units' atoms are
+`Mult(r_b, π_b)` (`DirMult(r_b, α_b π_b)`), the population dropping out;
+with a common weight per route `Ŷ = G'(w_s m_s + w_c m_c)`. The SDR
+replicates' covariance, with fixed weights, is `Σ_i c_i² w_i² x_i x_i'`
+plus terms between units adjacent in the sort (−) and 79 apart (+, the
+80-replicate design's period); checked numerically on `sdr_factors`. So
+`v̂_k` with `Ŷ_k` tells how many units contributed by route, and `Σ̂_jk`
+which units two cells share. If `(Ŷ, Σ̂)` nearly fixes the sample, the
+likelihood can be the multinomial over the recovered sample (the
+augmentation route, all cells jointly); if not, per-cell discrete
+likelihoods with a composite adjustment.
+
+**What.** The driver's G9 (module notes): D1 the route counts from
+`(Ŷ_k, v̂_k)` (oracle route weights: an upper bound in that, a crude
+nearest-point solver in the other), D2 `v̂` against its squares-only part,
+O1 shared units from the off-diagonals, I1 atoms alone in their class of
+identical published cells (atoms in one class are one category to the
+likelihood, so I1 bounds recovering atoms, not the likelihood). Settings:
+`c` 2 (V1: 0.25 is outside the real vacancy spread); the V1 grid queued.
 
 ### 7.4 Decisions for the user before building
 

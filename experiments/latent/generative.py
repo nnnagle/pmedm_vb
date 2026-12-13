@@ -1,6 +1,6 @@
 """The generative pathway's simulator and its checks (``PLAN_generative.md``
-version 24, §6). This version: G1–G8 and V1 (layers L0–L6,
-:mod:`pmedm_vb.latent.generative`).
+version 24, §6; G9 version 30, §7.6). This version: G1–G9 and V1 (layers
+L0–L6, :mod:`pmedm_vb.latent.generative`).
 
     python experiments/latent/generative.py <step6_stage2.py's arguments> \\
         --settings 2:2 0.25:2 --checks g1 g2 --report $HOME/gen_g12.txt
@@ -110,6 +110,27 @@ vacancy rate the PUMA's published vacant over total.
   population alone, ``Σ A (A + α)/(1 + α) / Σ A`` with ``α = κ A / U_P``;
   and per block group ``z = (V_b − s A_b) / √(DM variance + v_b)``, its
   standard deviation and share beyond 2, real and simulated. Reported.
+* **G9** (L5–L6: how much of the sample the published data reveal; plan
+  version 30, §7.6): ``--g9-draws`` samples of replicate 0's truth per
+  setting, the design; the published block-group cells (G7's), each
+  block group's replicate covariance ``Σ̂ = (4/80) Σ_r (Y_r − Y)(Y_r − Y)'``,
+  and, from the true sample, its squares-only part ``Σ_sq = Σ_i c_i² w_i²
+  x_i x_i'`` (unit ``i``'s cells ``x_i``, full-sample weight ``w_i``, FPC
+  factor ``c_i``) and the fixed-weight replicates' ``Σ_lin`` (the units'
+  replicate factors, weights not rerun). By the true contributors (interviewed
+  units in the cell): D1, household cells (0/1 over household atoms, none
+  over GQ) with at most ``G9_SOLVE_MAX``: ``(Ŷ, v̂)`` solved for the
+  self-response and CAPI contributors at the per-tract route weights and FPC
+  factors of the true sample (an oracle), the nearest grid point with gaps
+  relative to the observed values, against the truth, and whether ``Ŷ``
+  alone allows one grid point only; with the spread of the households'
+  weights about their tract's route mean. D2, ``v̂`` and ``Σ_lin``'s
+  diagonal over ``Σ_sq``'s. O1, pairs of nonzero cells: shared (a unit in
+  both) against ``Σ̂_jk`` above half the block group's smallest ``c²w²``,
+  and ``Σ̂_jk`` and ``Σ_lin``'s over ``Σ_sq``'s on shared pairs. I1, the
+  responding households whose atom is alone in its class of identical
+  published cells, among all household atoms and among the block group's
+  population. Reported.
   G5's bias and G6 split the functionals' cells by whether the truth has GQ
   persons in them, and G5 lists the cells with the largest |z|. Diagnostics
   (reported, not the design): ``--fpc single`` uses one tract finite
@@ -147,6 +168,7 @@ TAG_G7 = 907                 # G7's samples
 G7_DRAWS = 3                 # G7's samples per setting (its checks are exact)
 TAG_G8 = 908                 # G8 and V1's populations and samples (one set, shared)
 G8_DRAWS = 200               # G8 and V1's draws per setting (population and sample)
+TAG_G9 = 909                 # G9's samples
 TAU_SWEEP = (2.0, 1.0, 0.5, 0.25, 0.125, 0.1)
 BINS = [-np.inf, 0.1, 1, 3, 10, 30, 100, 300, 1000, np.inf]
 RULED_FROM = 1.0             # G2's bins ruled from this expected count (plan version 10)
@@ -1182,6 +1204,282 @@ def v1(out, settings, args) -> None:
     out("V1 reported")
 
 
+# --------------------------------------------------------------------------
+# G9: the sample from the published estimates and their replicate covariance
+# --------------------------------------------------------------------------
+
+#: G9's bins of a cell's true contributors (interviewed units): 1, 2, 3, 4–6,
+#: 7–15, 16–50, 51+.
+G9_BINS = (1, 2, 3, 4, 7, 16, 51)
+G9_LABELS = ("1", "2", "3", "4-6", "7-15", "16-50", "51+")
+G9_SOLVE_MAX = 15            # D1 solves the cells with at most this many true contributors
+G9_GRID = (61, 21)           # D1's grid: self-response 0..60, CAPI 0..20 contributors
+G9_KEEP = 200                # O1: ratios kept per block group and bin (a random subset)
+
+
+def g9_bin(n: np.ndarray) -> np.ndarray:
+    """G9's bin of each count of contributors (−1 for none)."""
+    return np.searchsorted(G9_BINS, n, side="right") - 1
+
+
+def g9_classes(G: sp.spmatrix, cols: np.ndarray, hh: np.ndarray) -> np.ndarray:
+    """Per atom, the class of its published block-group cells (atoms with
+    identical rows of ``G[:, cols]`` share a class); −1 for the GQ atoms."""
+    P = sp.csr_matrix(G)[hh][:, cols[cols < G.shape[1]]].tocsr()
+    P.sort_indices()
+    keys = [P.indices[P.indptr[i]:P.indptr[i + 1]].tobytes()
+            + P.data[P.indptr[i]:P.indptr[i + 1]].tobytes() for i in range(P.shape[0])]
+    _, inv = np.unique(np.array(keys, dtype=object), return_inverse=True)
+    out = np.full(G.shape[0], -1, dtype=np.int64)
+    out[hh] = inv
+    return out
+
+
+def g9_route_solve(Y, v, ws, wc, cs2, cc2):
+    """D1: per cell, the self-response and CAPI contributors ``(a, b)`` on
+    the grid nearest ``(Ŷ, v̂)``, each gap relative to the observed value
+    (``(0, 0)`` left out), and the number of grid points ``Ŷ`` alone allows (within half a
+    self-responder's weight)."""
+    a = np.arange(G9_GRID[0])[None, :, None]
+    b = np.arange(G9_GRID[1])[None, None, :]
+    ws, wc, cs2, cc2 = (x[:, None, None] for x in (ws, wc, cs2, cc2))
+    Yab = a * ws + b * wc
+    vab = a * cs2 * ws ** 2 + b * cc2 * wc ** 2
+    dY = (Y[:, None, None] - Yab) / ws
+    Yc, vc = Y[:, None, None], v[:, None, None]
+    d = ((Yc - Yab) / Yc) ** 2 + ((vc - vab) / vc) ** 2
+    d[:, 0, 0] = np.inf                               # a nonzero cell has a contributor
+    flat = d.reshape(d.shape[0], -1).argmin(axis=1)
+    ah, bh = np.unravel_index(flat, G9_GRID)
+    return ah, bh, (np.abs(dY) < 0.5).sum(axis=(1, 2))
+
+
+def g9(out, settings, args) -> None:
+    """G9 (module notes)."""
+    from pmedm_vb.latent.calibration import SDR_FACTOR, hadamard_paley
+    from pmedm_vb.latent.generative import (
+        controls,
+        draw_sample,
+        estimate,
+        fpc_factors,
+        frame_units,
+        replicate_factors,
+        weight,
+    )
+
+    out("=== G9: the sample from the published estimates and their replicate covariance ===")
+    g = _G
+    frame = g["frame"]
+    bands, inst = weighting_inputs()
+    pc = publication()
+    Gx = sp.csr_matrix(pc["G"], dtype=float)
+    Fx = Gx.shape[1]                                  # estimate adds housing units, vacant
+    cols = pc["columns"][pc["at_bg"]]
+    K = cols.size
+    hh = g["unit_type"] == "household"
+    Gc = Gx.tocsc()
+    hh_cell = np.zeros(K, bool)
+    for i, k in enumerate(cols):
+        if k < Fx:
+            col = Gc[:, k]
+            on = col.data != 0
+            hh_cell[i] = on.any() and hh[col.indices[on]].all() and (col.data[on] == 1).all()
+    cls = g9_classes(Gx, cols, hh)
+    n_cls = np.bincount(cls[hh])
+    unique_all = np.zeros(Gx.shape[0], bool)
+    unique_all[hh] = n_cls[cls[hh]] == 1
+    H = hadamard_paley()
+    out(f"  published block-group cells {K} (household cells, 0/1 over household atoms and "
+        f"none over GQ: {int(hh_cell.sum())}); household atoms {int(hh.sum())} in "
+        f"{n_cls.size} classes of identical published cells")
+    out("  oracle: D1's per-tract route weights and FPC factors are the true sample's (means "
+        "over its self-responders and CAPI households), so D1 is an upper bound")
+    nb = len(G9_BINS)
+    for c, m in settings:
+        tag = f"c{c:g}-t{m:g}"
+        pop = truth(c, m, 0)
+        units = frame_units(pop)
+        ctl = controls(pop, units, frame, bands, inst)
+        rng = np.random.default_rng([args.seed, TAG_G9, round(c * 1000), round(m * 1000)])
+        sub = np.random.default_rng([args.seed, TAG_G9, round(c * 1000), round(m * 1000), 1])
+        # I1 within each block group's population: atoms alone in their class there
+        hh_pop = pop.households.tocsr()
+        hh_pop.sort_indices()
+        alone_bg, ratio_bg = [], []
+        for b in range(frame.B):
+            present = hh_pop.indices[hh_pop.indptr[b]:hh_pop.indptr[b + 1]]
+            u, inv, cnt = np.unique(cls[present], return_inverse=True, return_counts=True)
+            alone_bg.append((present, cnt[inv] == 1))
+            if present.size:
+                ratio_bg.append(present.size / u.size)
+        cells = np.zeros(nb, np.int64)
+        d1 = np.zeros((nb, 4), np.int64)              # cells, exact, total right, Ŷ alone
+        r_hat, r_lin = [[] for _ in range(nb)], [[] for _ in range(nb)]
+        o1 = np.zeros((nb, 4), np.int64)              # shared, detected, not shared, quiet
+        o_hat, o_lin = [[] for _ in range(nb)], [[] for _ in range(nb)]
+        i1 = np.zeros(3, np.int64)                    # households, alone (atoms), alone (bg)
+        spread = ([], [])                             # weights over their tract-route mean
+        gap_v, gap_y = 0.0, 0.0
+        for _ in range(args.g9_draws):
+            smp = draw_sample(units, frame.bg_tract, rng)
+            W = weight(units, smp, frame, ctl, bands, inst)
+            e = estimate(units, smp, W, Gx, frame, replicates=True)
+            f_hu, f_gq = replicate_factors(units, smp, frame, H)
+            corr = fpc_factors(units, smp, frame)
+            hu_on, gq_on = W.hu[:, 0] != 0, W.gq[:, 0] != 0
+            a_hu = units.hu_atom[smp.hu[hu_on]]
+            a_gq = units.gq_atom[smp.gq[gq_on]]
+            vac = a_hu < 0
+            extra = sp.csr_matrix(np.column_stack([np.ones(a_hu.size), vac.astype(float)]))
+            C = sp.vstack([
+                sp.hstack([Gx[np.where(vac, 0, a_hu)].multiply((~vac)[:, None]), extra]),
+                sp.hstack([Gx[a_gq], sp.csr_matrix((a_gq.size, 2))])]).tocsr()[:, cols]
+            route = np.concatenate([np.where(vac, 2, np.where(smp.self_resp[hu_on], 0, 1)),
+                                    np.full(a_gq.size, 3)])
+            atom = np.concatenate([a_hu, a_gq])
+            w0 = np.concatenate([W.hu[hu_on, 0], W.gq[gq_on, 0]])
+            s = w0 * np.concatenate([corr[hu_on], np.ones(a_gq.size)])
+            dev = w0[:, None] * (np.vstack([f_hu[hu_on], f_gq[gq_on]]) - 1.0)
+            bg = np.concatenate([units.hu_bg[smp.hu[hu_on]], units.gq_bg[smp.gq[gq_on]]])
+            tract = frame.bg_tract[bg]
+            nT = frame.G_tract.size
+            orc = {}
+            for name, r_, x in (("ws", 0, w0), ("wc", 1, w0), ("cs2", 0, s ** 2 / w0 ** 2),
+                                ("cc2", 1, s ** 2 / w0 ** 2)):
+                on = route == r_
+                tot = np.bincount(tract[on], weights=x[on], minlength=nT)
+                n = np.bincount(tract[on], minlength=nT)
+                orc[name] = np.where(n > 0, tot / np.maximum(n, 1), np.nan)
+            orc["ws"] = np.where(np.isnan(orc["ws"]), np.nanmean(orc["ws"]), orc["ws"])
+            orc["wc"] = np.where(np.isnan(orc["wc"]), 3 * orc["ws"], orc["wc"])
+            orc["cs2"] = np.where(np.isnan(orc["cs2"]), np.nanmean(orc["cs2"]), orc["cs2"])
+            orc["cc2"] = np.where(np.isnan(orc["cc2"]), 1.0, orc["cc2"])
+            for r_, key in ((0, "ws"), (1, "wc")):
+                on = route == r_
+                spread[r_].append(w0[on] / orc[key][tract[on]])
+            # I1: responding households
+            resp = route <= 1
+            i1[0] += int(resp.sum())
+            i1[1] += int(unique_all[atom[resp]].sum())
+            order = np.argsort(bg, kind="stable")
+            bounds = np.searchsorted(bg[order], np.arange(frame.B + 1))
+            for b in range(frame.B):
+                idx = order[bounds[b]:bounds[b + 1]]
+                if idx.size == 0:
+                    continue
+                present, alone = alone_bg[b]
+                rb = idx[route[idx] <= 1]
+                i1[2] += int(alone[np.searchsorted(present, atom[rb])].sum())
+                Cb = C[idx].toarray()
+                nz = Cb != 0
+                ncon = nz.sum(axis=0)
+                Y = e.E_B[b, 0][cols]
+                D = e.E_B[b, 1:][:, cols] - Y
+                S_hat = SDR_FACTOR * D.T @ D
+                L = Cb.T @ dev[idx]
+                S_lin = SDR_FACTOR * L @ L.T
+                S_sq = (Cb * s[idx, None] ** 2).T @ Cb
+                gap_v = max(gap_v, float(np.max(np.abs(np.diag(S_hat) - e.v_B[b][cols])
+                                                / np.maximum(e.v_B[b][cols], 1.0))))
+                gap_y = max(gap_y, float(np.max(np.abs(Cb.T @ w0[idx] - Y)
+                                                / np.maximum(np.abs(Y), 1.0))))
+                live = np.flatnonzero(ncon > 0)
+                bins = g9_bin(ncon[live])
+                cells += np.bincount(bins, minlength=nb)
+                dh, dl, dq = np.diag(S_hat)[live], np.diag(S_lin)[live], np.diag(S_sq)[live]
+                for k_ in range(nb):
+                    on = bins == k_
+                    r_hat[k_].append(dh[on] / dq[on])
+                    r_lin[k_].append(dl[on] / dq[on])
+                # D1: household cells with few contributors
+                sel = live[hh_cell[live] & (ncon[live] <= G9_SOLVE_MAX)]
+                if sel.size:
+                    t = frame.bg_tract[b]
+                    one = np.ones(sel.size)
+                    ms = nz[route[idx] == 0][:, sel].sum(axis=0)
+                    mc = nz[route[idx] == 1][:, sel].sum(axis=0)
+                    ah, bh, nY = g9_route_solve(Y[sel], np.diag(S_hat)[sel],
+                                                orc["ws"][t] * one, orc["wc"][t] * one,
+                                                orc["cs2"][t] * one, orc["cc2"][t] * one)
+                    true_Y = np.abs(Y[sel] - (ms * orc["ws"][t] + mc * orc["wc"][t])) \
+                        < 0.5 * orc["ws"][t]
+                    bs = g9_bin(ms + mc)
+                    for k_, x in enumerate((one.astype(bool), (ah == ms) & (bh == mc),
+                                            ah + bh == ms + mc, (nY == 1) & true_Y)):
+                        d1[:, k_] += np.bincount(bs[x], minlength=nb)
+                # O1: pairs of nonzero cells
+                if live.size > 1:
+                    j, k = np.triu_indices(live.size, 1)
+                    j, k = live[j], live[k]
+                    nzi = nz.astype(np.int64)
+                    shared = (nzi.T @ nzi)[j, k] > 0
+                    pb = g9_bin(np.minimum(ncon[j], ncon[k]))
+                    tau = 0.5 * float(np.min(s[idx] ** 2))
+                    hat = S_hat[j, k]
+                    o1[:, 0] += np.bincount(pb[shared], minlength=nb)
+                    o1[:, 1] += np.bincount(pb[shared & (hat > tau)], minlength=nb)
+                    o1[:, 2] += np.bincount(pb[~shared], minlength=nb)
+                    o1[:, 3] += np.bincount(pb[~shared & (hat <= tau)], minlength=nb)
+                    for k_ in range(nb):
+                        on = np.flatnonzero(shared & (pb == k_))
+                        if on.size > G9_KEEP:
+                            on = sub.choice(on, G9_KEEP, replace=False)
+                        q_ = S_sq[j[on], k[on]]
+                        o_hat[k_].append(hat[on] / q_)
+                        o_lin[k_].append(S_lin[j[on], k[on]] / q_)
+
+        def qs(chunks, p):
+            x = np.concatenate(chunks) if chunks else np.array([])
+            return float(np.quantile(x, p)) if x.size else np.nan
+
+        out()
+        out(f"--- {tag} (replicate 0's truth; {args.g9_draws} samples, the design) ---")
+        out(f"  consistency: largest relative gap of the replicate variance from the replicate "
+            f"totals against estimate's {gap_v:.3g}; of Ŷ against the units' weighted sum "
+            f"{gap_y:.3g}")
+        tot = cells.sum()
+        out("  nonzero published block-group cells by true contributors (all samples): "
+            + ", ".join(f"{lab} {n} ({n / tot:.3f})" for lab, n in zip(G9_LABELS, cells)))
+        out("  D1, household cells: (Ŷ, v̂) solved for the self-response and CAPI contributors "
+            "(nearest grid point, gaps relative)")
+        for r_, lab in ((0, "self-response"), (1, "CAPI")):
+            x = np.concatenate(spread[r_])
+            out(f"    {lab} households' weights over their tract's mean (quantiles 0.1, 0.5, 0.9): "
+                f"{np.round(np.quantile(x, [0.1, 0.5, 0.9]), 3).tolist() if x.size else []}")
+        rows = {lab: {"cells": int(d1[k_, 0]),
+                      "exact": d1[k_, 1] / max(d1[k_, 0], 1),
+                      "total right": d1[k_, 2] / max(d1[k_, 0], 1),
+                      "Ŷ alone unique and right": d1[k_, 3] / max(d1[k_, 0], 1)}
+                for k_, lab in enumerate(G9_LABELS) if G9_BINS[k_] <= G9_SOLVE_MAX}
+        out(pd.DataFrame(rows).T.round(3).to_string())
+        out("  D2, v̂ over its squares-only part (Σ_i c_i² w_i² x_ik²), and the fixed-weight "
+            "replicates' over it (quantiles 0.1, 0.5, 0.9 over cells)")
+        rows = {lab: {"cells": int(cells[k_]),
+                      **{f"v_hat q{p}": qs(r_hat[k_], p) for p in (0.1, 0.5, 0.9)},
+                      **{f"v_lin q{p}": qs(r_lin[k_], p) for p in (0.1, 0.5, 0.9)}}
+                for k_, lab in enumerate(G9_LABELS)}
+        out(pd.DataFrame(rows).T.round(3).to_string())
+        out("  O1, pairs of nonzero cells by the smaller cell's true contributors: shared (a unit "
+            "in both) against Σ̂_jk > half the block group's smallest c²w²")
+        rows = {lab: {"shared": int(o1[k_, 0]),
+                      "detected": o1[k_, 1] / max(o1[k_, 0], 1),
+                      "Σ̂/Σsq q0.5": qs(o_hat[k_], 0.5),
+                      "Σ̂/Σsq q0.1": qs(o_hat[k_], 0.1),
+                      "Σ̂/Σsq q0.9": qs(o_hat[k_], 0.9),
+                      "Σlin/Σsq q0.5": qs(o_lin[k_], 0.5),
+                      "not shared": int(o1[k_, 2]),
+                      "quiet": o1[k_, 3] / max(o1[k_, 2], 1)}
+                for k_, lab in enumerate(G9_LABELS)}
+        out(pd.DataFrame(rows).T.round(3).to_string())
+        out(f"  I1: responding households {int(i1[0])}; alone in their class among all household "
+            f"atoms {i1[1] / max(i1[0], 1):.3f}, among their block group's population "
+            f"{i1[2] / max(i1[0], 1):.3f}; atoms per class in a block group's population "
+            f"(quantiles 0.1, 0.5, 0.9) "
+            f"{np.round(np.quantile(ratio_bg, [0.1, 0.5, 0.9]), 3).tolist()}")
+    out()
+    out("G9 reported")
+
+
 def concentration(out, P_truth, U_truth, live, m_truth) -> None:
     """G2's report: how concentrated ``p^H_b`` is (module notes)."""
     from pmedm_vb.latent.generative import household_probabilities
@@ -1211,10 +1509,12 @@ def main() -> None:
         if action.dest == "phase":
             action.required, action.default = False, "final"
     parser.add_argument("--settings", nargs="+", required=True, help="c:m pairs")
-    parser.add_argument("--checks", nargs="+", choices=("g1", "g2", "g3", "g4", "g5", "g6", "g7", "g8", "v1"), required=True)
+    parser.add_argument("--checks", nargs="+", choices=("g1", "g2", "g3", "g4", "g5", "g6", "g7", "g8", "v1",
+                                                  "g9"), required=True)
     parser.add_argument("--redraws", type=int, default=400,
                         help="G3–G6's sample redraws per setting")
     parser.add_argument("--report", type=Path, required=True)
+    parser.add_argument("--g9-draws", type=int, default=20, help="G9's samples per setting")
     parser.add_argument("--combos", type=int, default=20,
                         help="G2's random combinations of the functionals")
     parser.add_argument("--batches", type=int, default=50, help="G2's batches of the draws")
@@ -1250,7 +1550,7 @@ def main() -> None:
     for name in args.checks:
         out()
         {"g1": g1, "g2": g2, "g3": g3, "g4": g4, "g5": g5, "g6": g6, "g7": g7, "g8": g8,
-         "v1": v1}[name](out, settings, args)
+         "v1": v1, "g9": g9}[name](out, settings, args)
     out()
     out("done")
 

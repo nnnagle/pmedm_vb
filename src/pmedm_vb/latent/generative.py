@@ -633,17 +633,22 @@ class Estimates:
     """L5's estimates: per block group (``_B``) and tract (``_T``) the
     full-sample totals ``Y`` and the replicate variances ``v``
     ``(4/R) Σ_r (Y_r − Y)²`` (no zero-count rule: that is L6's). Columns: the
-    functionals, then housing units, then vacant units."""
+    functionals, then housing units, then vacant units. ``E_B``, with
+    ``estimate(..., replicates=True)``: per block group the full-sample and
+    replicate totals ``(B × (1 + R) × columns)``, from which the replicate
+    covariance of any cells follows; otherwise ``None``."""
 
     Y_B: np.ndarray
     v_B: np.ndarray
     Y_T: np.ndarray
     v_T: np.ndarray
+    E_B: np.ndarray | None = None
 
 
-def estimate(units: Units, smp: Sample, W: Weights, G: sp.spmatrix, frame: Frame
-             ) -> Estimates:
-    """The weighted totals and their replicate variances (``SDR_FACTOR``)."""
+def estimate(units: Units, smp: Sample, W: Weights, G: sp.spmatrix, frame: Frame, *,
+             replicates: bool = False) -> Estimates:
+    """The weighted totals and their replicate variances (``SDR_FACTOR``);
+    ``replicates``: also the block groups' replicate totals (``E_B``)."""
     from pmedm_vb.latent.calibration import SDR_FACTOR
 
     G = sp.csr_matrix(G, dtype=float)
@@ -677,7 +682,7 @@ def estimate(units: Units, smp: Sample, W: Weights, G: sp.spmatrix, frame: Frame
 
     Y_B, v_B = moments(E)
     Y_T, v_T = moments(ET)
-    return Estimates(Y_B=Y_B, v_B=v_B, Y_T=Y_T, v_T=v_T)
+    return Estimates(Y_B=Y_B, v_B=v_B, Y_T=Y_T, v_T=v_T, E_B=E if replicates else None)
 
 
 
