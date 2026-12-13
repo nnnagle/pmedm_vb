@@ -1,6 +1,6 @@
 # Plan: a fully generative model (branch `generative-model`)
 
-> **Status: approved (version 9), amended through version 27.** Change it only when the plan itself
+> **Status: approved (version 9), amended through version 28.** Change it only when the plan itself
 > changes, and record each change below.
 >
 > | version | date | change |
@@ -32,6 +32,7 @@
 | 25 | 2026-12-12 | G7 on the real setup (seed 2, four settings, 3 samples each): PASS, largest relative gap 1.8e-15, no cell breaking the zero rule. 364 cells published at block group and tract, 135 at tract only, 8 table totals (B23001 none: root not additive). Zero estimates: block groups 44–45% of cells at `c` 2, 58–60% at 0.25; tracts 27–28% and 39–41%. `w` 12.6–13.0 (the housing-unit average larger in every sample), against the real Tennessee average weight 17 (2019–2023) and 18 (2020–2024) (`census_data_sources.md` §4): the simulated zero-count variance is about 0.7 of the real. k = 4 for every block group; tracts 4 or 8. The user (2026-12-13): keep the simulated `w` (the PUMA's average, version 17) |
 | 26 | 2026-12-13 | G8 and V1 (commit 06df2f6, seed 2, four settings, 200 draws each), reported. G8, medians over areas, real against the simulator's median over draws: block groups, housing units' variance over their estimate 11.9 against 5.5–5.6, occupied's 12.3 against 5.8–5.9 (about 0.47 of the real; step 6 §23 found 0.45), housing units over occupied 1.0 and 1.0, vacant's over their estimate 26.6 against 22.5–22.7 (0.85), vacant over occupied 0.07 against 0.10–0.20 (the occupied denominator); tracts, housing units 7.3 against 0.08–0.19 and occupied 8.5 against 1.1–1.2 (the frame step holds the simulator's tract housing units; the real are not held, §23's recorded gap), vacant over occupied 0.17 against 0.83–0.93 (the simulator's tract occupied variance is nearly all vacant's, as in §23), vacant's over their estimate 26.6 against 21.9–22.0. Why the real block-group occupied variance is about twice the simulator's is not established. V1: real `φ` 11.2 (vacancy 0.054, 58 block groups); at `c` 2 the simulated median 7.6–8.2 (q0.1–q0.9 about −0.3 to 17), the real at its 66th–70th percentile, the Dirichlet-multinomial's own 10.6, per-block-group `z` sd 1.23 real against 1.06; at `c` 0.25 the simulated median 64–66, the real below all 200 draws, the Dirichlet-multinomial's own 72. So the real spread needs no block-group vacancy effect at `c` 2 and is far below the model's at 0.25. Phase 1 complete |
 | 27 | 2026-12-13 | §7 phase 2 drafted for approval (replacing the outline): the inference model against the simulator, stages A–C, likelihood candidates, decisions for the user; §9 item 5 (the block-group occupied variance gap) |
+| 28 | 2026-12-13 | §7.3 rewritten (the user: "derive"): why not the Poisson variance; the route (Gaussian on cells chosen without the data, `v̂` left out at first); the design variance derived for this simulator, checked in scratch on the mock against the simulator's redraws (functionals 0.98–1.00; housing units' gaps from the systematic rounding and the rake's second-order term) |
 >
 > "Derived here" marks derivations made for this project, not taken from
 > the literature. "From memory" marks a literature claim not yet checked
@@ -311,27 +312,95 @@ model's (§7.4 item 1).
   drawn from the model's own likelihood (I), then on the simulator's
   publication (M). `θ`, `τ`, `c` at the truth in the first version.
 
-### 7.3 Likelihood candidates (not yet chosen)
+### 7.3 The likelihood (version 28)
 
-1. **Gaussian with a design variance from the population** (`HANDOFF_generative.md`
-   §6): `Ŷ | x ~ N(K T0'x, Σ(x))`, `Σ(x)` a linearized design variance
-   (Horvitz–Thompson under Poisson sampling at the design's effective rate,
-   `Var = Σ_i (1−π_i)/π_i z_i z_i'`; Särndal, Swensson & Wretman 1992, not
-   yet re-read for this plan), and `v̂_j | x ~ Σ_jj(x) χ²_ν/ν` with `ν` and
-   any bias set from G6 (derived here). A Poisson approximation does not
-   have the systematic sample's fixed counts (phase 1's block-group
-   finding), so B1 measures that gap.
-2. **The current route as a baseline:** `Σ` from the published `v̂` (a
-   variance function), held fixed. Not generative; a reference arm.
-3. **Data augmentation over the sample** or **simulation-based inference**
-   over the whole chain: noted, not planned.
+**Why not the Poisson variance** (the user asked, 2026-12-13, whether the
+draft's likelihood was the one to build for this simulator; it was not):
+(a) a Poisson-sampling variance has the count term that this design's
+systematic sample within sorted block groups does not (phase 1, version 21);
+(b) `v̂`'s expectation is not `Ŷ`'s variance (G6: 2.2× for housing units at
+block group), so the two need separate functions; (c) 44–60% of published
+block-group cells are zero (G7) and small cells are nearly discrete, which a
+Gaussian does not describe.
+
+**Route** (proposed): first version, `Ŷ | x ~ N(Ŷ's mean, Σ(x))` with
+`Σ(x)` the design variance below, on cells chosen by a rule that does not
+look at the data (open: a fixed collapse, or a threshold on the prior's
+expected sample count); `v̂` left out (a posterior given part of the data
+stays calibrated). Later: a term for `v̂` with the replicate estimator's
+own expectation; a discrete or compound model for small cells;
+simulation-based inference noted (its scaling not checked).
+
+**The design variance** (derived here, first-order linearization; the
+simulator's steps, `PI` = 1/8 = `π`, CAPI interval `k` = 3, self-response
+`p`, completion `c`, GQ response `ρ`, `q = p + (1−p)c`). For one cell, `z_i`
+each unit's contribution (a household's from its atom, a vacant unit's, a GQ
+person's), already masked to the cell's area:
+
+1. *Rake* (step 5): `z̃_i = z_i − x_i'B` for households, `x_i` the six bands,
+   `B` the bands' part of the population regression of `z` on (1, bands)
+   over the PUMA's households (the intercept's control is its own estimate,
+   so its part is not subtracted); vacant units `z̃_i = z_i`. GREG
+   linearization (Deville & Särndal 1992, *JASA* 87, not re-read for this
+   plan); raking and GREG agree to first order.
+2. *Noninterview and frame steps* (steps 2–3, cells = tracts; step 4 is the
+   identity when every tract is framed, as in this PUMA): per tract `t` with
+   `N` households and `M` vacant units, `A = N + M`,
+   `ȳ_t = Σ_hh z̃/N`, `e_i = z̃_i − ȳ_t` (households),
+   `d_t = ȳ_t − Σ_all z̃/A`; the selection variable `y*_i = e_i + d_t`
+   (households), `z̃_i − Σ_all z̃/A` (vacant). `Σ_t y* = 0`: the frame step
+   removes the tract's count term.
+3. *Selection* (systematic 1-in-8 in sorted block groups, taken as
+   stratified simple random sampling by block group):
+   `V_sel = (1/π − 1) Σ_b A_b/(A_b − 1) Σ_{i∈b} (y*_i − ȳ*_b)²`.
+4. *Self-response* (independent): `V_self = (1/π) p(1−p)(1−c)²/q² Σ_hh e_i²`.
+5. *CAPI subsample* (systematic 1-in-`k` of the non-self-responders and
+   vacant units, taken as stratified by block group):
+   `V_CAPI = (1/π)(k − 1) Σ_b Σ_{i∈b} u_i (a_i − ā_b)²`, `u_i = 1 − p`
+   (households), 1 (vacant), `a_i = c e_i/q + d_t` (households), `y*_i`
+   (vacant), `ā_b` the `u`-weighted mean in `b`.
+6. *Completion* (independent): `V_compl = (1/π) k (1−p) c(1−c)/q² Σ_hh e_i²`.
+7. *GQ* (its own frame, stratified by block group; Bernoulli response;
+   ratio by tract × major type, every cell assumed to have respondents):
+   `r_i = z_i −` the cell's mean;
+   `V_GQ = (1/π − 1) Σ_b SS_b(r) + (1/π)(1−ρ)/ρ Σ r_i²`.
+
+`Var(Ŷ) ≈ V_sel + V_self + V_CAPI + V_compl + V_GQ`; a covariance is the same
+sums with products of two cells' variables; independent across tracts
+except through `B`. All sums are over units, and units of one atom in one
+block group are alike, so `Σ` is a function of the population `x` (atom
+counts per block group, vacant units, GQ persons).
+
+**Checked in scratch** (the mock population of the G5/G6 tests, 1,500–2,000
+redraws of the simulator's sample and weights, no replicates; not yet on the
+real setup). Formula over Monte Carlo, summed over cells:
+
+| | functionals, block group | functionals, tract | housing units, block group | housing units, tract | vacant |
+|---|---|---|---|---|---|
+| tracts about 700 housing units, no rake | 0.98–0.99 | 0.98–0.99 | 0.82–0.90 | 0 = 0 | 0.93–1.04 |
+| tracts 1,350–2,400 (the PUMA's size), no rake | 0.99–1.00 | 0.99 | 0.91–0.98 | 0 = 0 | 0.94–1.07 |
+| the same, full weighting | 0.98–0.99 | 0.98–0.99 | 0.82–0.90 | 0.19–0.72 | 0.94–1.07 |
+
+What it misses (found by the checks): **(i)** the systematic sample's
+rounding (each block group gets ⌊n/k⌋ or ⌈n/k⌉, neighbours dependent):
+with every household self-responding the formula gives 0 for block-group
+housing units and the Monte Carlo 70–110; it matters only where the
+stratified term is near zero (housing units by block group). The selection
+part is exact given the frame (enumerate the 8 starts); the CAPI part's
+universe is random. **(ii)** The rake's second-order term: for tract
+housing units the first-order term is near zero (the tract's share is
+nearly unrelated to the bands), so the variance is second order; the same
+gap with GREG in place of raking (0.19–0.72), so not raking's
+nonlinearity. **(iii)** Smaller tracts lose more to the linearization
+(0.96 against 0.99). Not covered: merged noninterview cells, unframed
+tracts, GQ cells without respondents (the GQ bias, §9 item 3).
 
 ### 7.4 Decisions for the user before building
 
 1. The structure (§7.1 rows 1–3): change the inference model to the
    simulator's (households tilted, GQ apart, a vacant atom, `A_b` known),
    or simplify the simulator to the model's.
-2. The likelihood route (§7.3).
+2. The likelihood route (§7.3): the first version as proposed, and how its cells are chosen (a fixed collapse, or a threshold on the prior's expected sample count); what to do about (i) and (ii) for the housing-unit cells.
 3. What is inferred in the first version: `U_b` and the counts with `θ`,
    `τ`, `c` known (proposed), and when `c` and `τ` join.
 4. The posterior approximation: the current Laplace and Gaussian
