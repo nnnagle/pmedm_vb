@@ -1,6 +1,6 @@
 # Plan: a fully generative model (branch `generative-model`)
 
-> **Status: approved (version 9), amended through version 26.** Change it only when the plan itself
+> **Status: approved (version 9), amended through version 27.** Change it only when the plan itself
 > changes, and record each change below.
 >
 > | version | date | change |
@@ -31,6 +31,7 @@
 | 24 | 2026-12-12 | G8 and V1 built (the user chose V1's statistic: the real against the simulated `φ`). Both on one set of draws per setting (200, each a new population and one sample under the design, weighted with its replicates). G8: by level, the medians over areas of housing units' replicate variance over their estimate, over occupied units', vacant over occupied, occupied's and vacant's over their estimates; the real values read from `vacancy.npz`. V1: `φ` as in §6, its simulated quantiles and the real value's rank among them; the Dirichlet-multinomial's own `φ` for the population alone, `Σ A(A + α)/(1 + α) / Σ A` (derived here: the vacant count's beta-binomial variance over the binomial's); per block group `z = (V_b − s A_b)/√(DM variance + v_b)`, its standard deviation and share beyond 2 |
 | 25 | 2026-12-12 | G7 on the real setup (seed 2, four settings, 3 samples each): PASS, largest relative gap 1.8e-15, no cell breaking the zero rule. 364 cells published at block group and tract, 135 at tract only, 8 table totals (B23001 none: root not additive). Zero estimates: block groups 44–45% of cells at `c` 2, 58–60% at 0.25; tracts 27–28% and 39–41%. `w` 12.6–13.0 (the housing-unit average larger in every sample), against the real Tennessee average weight 17 (2019–2023) and 18 (2020–2024) (`census_data_sources.md` §4): the simulated zero-count variance is about 0.7 of the real. k = 4 for every block group; tracts 4 or 8. The user (2026-12-13): keep the simulated `w` (the PUMA's average, version 17) |
 | 26 | 2026-12-13 | G8 and V1 (commit 06df2f6, seed 2, four settings, 200 draws each), reported. G8, medians over areas, real against the simulator's median over draws: block groups, housing units' variance over their estimate 11.9 against 5.5–5.6, occupied's 12.3 against 5.8–5.9 (about 0.47 of the real; step 6 §23 found 0.45), housing units over occupied 1.0 and 1.0, vacant's over their estimate 26.6 against 22.5–22.7 (0.85), vacant over occupied 0.07 against 0.10–0.20 (the occupied denominator); tracts, housing units 7.3 against 0.08–0.19 and occupied 8.5 against 1.1–1.2 (the frame step holds the simulator's tract housing units; the real are not held, §23's recorded gap), vacant over occupied 0.17 against 0.83–0.93 (the simulator's tract occupied variance is nearly all vacant's, as in §23), vacant's over their estimate 26.6 against 21.9–22.0. Why the real block-group occupied variance is about twice the simulator's is not established. V1: real `φ` 11.2 (vacancy 0.054, 58 block groups); at `c` 2 the simulated median 7.6–8.2 (q0.1–q0.9 about −0.3 to 17), the real at its 66th–70th percentile, the Dirichlet-multinomial's own 10.6, per-block-group `z` sd 1.23 real against 1.06; at `c` 0.25 the simulated median 64–66, the real below all 200 draws, the Dirichlet-multinomial's own 72. So the real spread needs no block-group vacancy effect at `c` 2 and is far below the model's at 0.25. Phase 1 complete |
+| 27 | 2026-12-13 | §7 phase 2 drafted for approval (replacing the outline): the inference model against the simulator, stages A–C, likelihood candidates, decisions for the user; §9 item 5 (the block-group occupied variance gap) |
 >
 > "Derived here" marks derivations made for this project, not taken from
 > the literature. "From memory" marks a literature claim not yet checked
@@ -267,14 +268,77 @@ target.
 | V1 | L3 vacancy against the real data | on the real B25002 block groups, the spread of vacancy rates beyond their replicate variances, against the Dirichlet-multinomial's alone at `c` 2 and 0.25 (the user: `e_b` dropped, but checked); version 24: `φ = Σ_b [(V_b − s A_b)² − v_b] / Σ_b s(1−s) A_b` on the real data and on the simulator's published estimates over G8's draws, with the Dirichlet-multinomial's value for the population alone and per block group `z` | reported |
 | G8 | L5–L6 against the real data | by tract and block group, the medians of housing units' replicate variance over their estimate (real: 7.3, 11.9), over occupied units' (0.98, 1.00), and vacant over occupied (0.17, 0.07) (`PLAN_latent_step6.md` §23) | reported |
 
-## 7. Phase 2, outline only (planned after phase 1)
+## 7. Phase 2: inference against the simulator (draft for approval, version 27)
 
-The likelihood of `(Ŷ, v̂)` given the population has no closed form with
-raking and CAPI. Candidates: a Gaussian with a design variance that is a
-function of the population (linearization) and a term for `v̂` informed by
-G6's `ν`; augmentation over the sample; simulation-based inference. Then
-the component ladder of `PLAN_latent_step6.md` §29 against this simulator:
-(I) tests on the model's own assumptions, then (M) tests on the simulator.
+**Aim.** The posterior of the latent quantities given the published data
+`(Ŷ, v̂)` matches the simulator's truth: calibrated intervals for `U_b`, the
+block groups' counts and the functionals. Rule and pass items as
+`PLAN_latent_step6.md` §29 §0: one component at a time, everything upstream
+at the truth, stop at the first failure; (M) tests ask whether the model
+matches the DGP, (I) tests whether the code's posterior matches the model
+(data drawn from the model's own assumptions).
+
+### 7.1 The inference model against the simulator (from the code)
+
+| | simulator (L0–L6) | current inference model (`HANDOFF_generative.md` §4) |
+|---|---|---|
+| 1 | households: `p^H_b` over the household atoms, tilted by `U_b` | one `p_b` over every atom, households and GQ, tilted by `U_b` |
+| 2 | GQ: untilted `p^G`, the tract's `G_t` split across block groups by `DirMult(β/B_t)` | GQ atoms in the same `p_b` |
+| 3 | a vacant atom, rate `s`; `A_b` housing units fixed (the frame) | no vacant units; block-group totals `N_b` from the totals module (published totals, a cut) |
+| 4 | counts `DirMult(A_b, α_b π_b)` | Gaussian with the Dirichlet-multinomial's moments (§29 C3: moments exact, shape poor below about 10–30) |
+| 5 | `Ŷ` from the ACS-like design (systematic, CAPI, weighting, calibration) | `Y ~ N(Dx, Σ)` |
+| 6 | `v̂` from 80 SDR replicates (G6: about 0.98–0.99 of the true variance at tract; at block group 2.2× for housing units, 1.1–1.2× for common cells; GQ cells biased) | `Σ` from a variance function fitted to `v̂`, held fixed; `v̂` given no likelihood |
+
+Rows 1–3 are differences of structure, decided before any test: the model
+can be changed to the simulator's structure, or the simulator to the
+model's (§7.4 item 1).
+
+### 7.2 Stages
+
+* **Stage A, no survey (exact or closed form).** A1 the mean structure
+  (done: G1, the engine's `p^H_b` against the simulator's, 1e-10).
+  A2 the counts: the model's count moments against the simulator's
+  Dirichlet-multinomial over households and vacant, and the GQ split (closed
+  form, as §29 C3). A3 the tables from counts: the model's operator against
+  the simulator's population tables (`estimate` with every unit at weight 1).
+* **Stage B, the likelihood of `Ŷ` (M).** B1 the model's `Σ(x)` (§7.3)
+  against the simulator's redraw variance of `Ŷ` at the truth, by level and
+  bin (G6's redraws reused); B2 the distribution of `v̂` given the truth
+  against the model's term for it (bias and `ν`, G6's numbers).
+* **Stage C, inference (I, then M).** C1 the conditional allocation given
+  `U` and the totals; C2 `U` (MAP and Laplace, or whatever §7.4 item 4
+  picks); C3 the block-group totals; C4 the assembly. Each first on data
+  drawn from the model's own likelihood (I), then on the simulator's
+  publication (M). `θ`, `τ`, `c` at the truth in the first version.
+
+### 7.3 Likelihood candidates (not yet chosen)
+
+1. **Gaussian with a design variance from the population** (`HANDOFF_generative.md`
+   §6): `Ŷ | x ~ N(K T0'x, Σ(x))`, `Σ(x)` a linearized design variance
+   (Horvitz–Thompson under Poisson sampling at the design's effective rate,
+   `Var = Σ_i (1−π_i)/π_i z_i z_i'`; Särndal, Swensson & Wretman 1992, not
+   yet re-read for this plan), and `v̂_j | x ~ Σ_jj(x) χ²_ν/ν` with `ν` and
+   any bias set from G6 (derived here). A Poisson approximation does not
+   have the systematic sample's fixed counts (phase 1's block-group
+   finding), so B1 measures that gap.
+2. **The current route as a baseline:** `Σ` from the published `v̂` (a
+   variance function), held fixed. Not generative; a reference arm.
+3. **Data augmentation over the sample** or **simulation-based inference**
+   over the whole chain: noted, not planned.
+
+### 7.4 Decisions for the user before building
+
+1. The structure (§7.1 rows 1–3): change the inference model to the
+   simulator's (households tilted, GQ apart, a vacant atom, `A_b` known),
+   or simplify the simulator to the model's.
+2. The likelihood route (§7.3).
+3. What is inferred in the first version: `U_b` and the counts with `θ`,
+   `τ`, `c` known (proposed), and when `c` and `τ` join.
+4. The posterior approximation: the current Laplace and Gaussian
+   conditional, or another.
+5. The step 6 chat's §29 stage S0 (queued 2026-12-09 on the other branch):
+   its results, if run, say which parts of the current model hold when `Σ`
+   is known, and may shorten stage C.
 
 ## 8. For approval
 
