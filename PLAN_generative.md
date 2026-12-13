@@ -1,6 +1,6 @@
 # Plan: a fully generative model (branch `generative-model`)
 
-> **Status: approved (version 9), amended through version 31.** Change it only when the plan itself
+> **Status: approved (version 9), amended through version 32.** Change it only when the plan itself
 > changes, and record each change below.
 >
 > | version | date | change |
@@ -36,6 +36,7 @@
 | 29 | 2026-12-13 | §7.5: the likelihood written out (the user asked): the observation model with the design variance as a function of the population, the collapse over the population, the log-likelihood, the approximations listed; a draft for approval |
 | 30 | 2026-12-13 | §7.6 G9 built (the user: "build g9"): how much of the sample the published estimates and their replicate covariance reveal; `estimate(..., replicates=True)` returns the block groups' replicate totals; mock-tested. Discussion behind it in §7.6; the V1 grid over `c` (0.5–4, `m` 0.5) queued to place the real vacancy spread |
 | 31 | 2026-12-13 | G9 (commit fd0d9bb, seed 2, `c` 2, `m` 0.5 and 0.125, 20 samples each), reported; the two `m` alike. Nonzero published block-group cells by true contributors: 1 0.23, 2 0.15, 3 0.11, 4–6 0.20, 7–15 0.18, 16–50 0.10, 51+ 0.04. Households' weights within 0.94–1.06 of their tract-route mean (q0.1–q0.9). D1 (oracle route weights, nearest point): route counts exact 0.995–0.997 at 1 contributor, 0.94–0.95 at 2, 0.86–0.89 at 3, 0.69–0.73 at 4–6, 0.35 at 7–15; `Ŷ` alone 0.85, 0.72, then 0 (the lattice `a + 3b`). D2: `v̂` over its squares-only part, median 1.00 to 3 contributors (q0.1–q0.9 0.90–1.06), 0.97 at 4–6, 0.91, 0.71, 0.44 at 51+; the fixed-weight replicates' 1.000 to 3. O1: shared pairs (by the smaller cell) detected 0.72–0.78 below 16 contributors, unshared quiet 0.88–0.97; `Σ̂_jk` over its squares-only part median 0.84 at 1 falling to 0.45 at 7–15, q0.1 negative; the fixed-weight replicates' 1.00 at 1, 0.61 at 7–15. I1: 138,767 household atoms in 138,560 classes; 0.995 of responding households alone in their class. Why the off-diagonals fall short is not established (candidates: the successive differences' centring on pairs with a large cell, the per-replicate rake) |
+| 32 | 2026-12-13 | §7.7 R1 built (the user: "build r1"): the real small block-group cells against the simulator's; G9's contributor construction moved to a helper (G9's mock output unchanged); mock-tested |
 >
 > "Derived here" marks derivations made for this project, not taken from
 > the literature. "From memory" marks a literature claim not yet checked
@@ -503,6 +504,26 @@ O1 shared units from the off-diagonals, I1 atoms alone in their class of
 identical published cells (atoms in one class are one category to the
 likelihood, so I1 bounds recovering atoms, not the likelihood). Settings:
 `c` 2 (V1: 0.25 is outside the real vacancy spread); the V1 grid queued.
+
+### 7.7 R1: the real small cells (version 32; reported, no rule)
+
+**Why.** G9: in the simulator a small cell's `(Ŷ, v̂)` fixes its route
+counts, because every weight is near one of two values (households' weights
+within 0.94–1.06 of their tract-route mean). Real weights vary more (how
+much, unmeasured here). R1 asks, from the published data alone, whether the
+real small cells show the same structure: `n_eff = Ŷ²/v̂` bunched near the
+simulator's values (about 1.1 for one contributor, 1.7 or 2.3 for two), the
+apparent single contributors' estimates (their weights) as concentrated, and
+the correlations of pairs of small cells split near 1 and 0 (shared or
+not). If so, the route through the recovered sample (§7.6) may carry to the
+real data; if not, it is the simulator's only.
+
+**What.** The driver's R1 (module notes). The real side is the step 6 "all"
+problem's block-group cells, the ones with Census replicates (the held-out
+tables carry none); the thresholds `R1_SINGLE` 1.3 and `R1_PAIR` 1.5 picked
+to catch one contributor in the simulator. The PUMS household weights are
+a guide only (the PUMS is a subsample with its own weights; how closely its
+weights follow the full sample's is not checked here). Block groups only.
 
 ### 7.4 Decisions for the user before building
 

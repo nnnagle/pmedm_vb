@@ -1,6 +1,6 @@
 """The generative pathway's simulator and its checks (``PLAN_generative.md``
-version 24, §6; G9 version 30, §7.6). This version: G1–G9 and V1 (layers
-L0–L6, :mod:`pmedm_vb.latent.generative`).
+version 24, §6; G9 version 30, §7.6; R1 version 32, §7.7). This version:
+G1–G9, V1 and R1 (layers L0–L6, :mod:`pmedm_vb.latent.generative`).
 
     python experiments/latent/generative.py <step6_stage2.py's arguments> \\
         --settings 2:2 0.25:2 --checks g1 g2 --report $HOME/gen_g12.txt
@@ -131,6 +131,22 @@ vacancy rate the PUMA's published vacant over total.
   responding households whose atom is alone in its class of identical
   published cells, among all household atoms and among the block group's
   population. Reported.
+* **R1** (the real small cells against the simulator's; plan version 32,
+  §7.7): the real side the step 6 "all" problem's block-group cells with
+  their Census replicate deviations (``sigma_l``), those with a published
+  name (G7's) if 50 or more, else all; household cells (0/1 over the
+  household units, none over GQ) from its ``X_B``. The simulated side
+  ``--r1-draws`` samples of replicate 0's truth per setting, the design,
+  G7's published block-group cells. Nonzero cells only. R1a: the real
+  estimates' and replicate estimates' share of whole numbers, and the
+  replicates' variance against the published. R1b: ``n_eff = Ŷ²/v̂``
+  histograms, real and simulated, household and person cells. R1c: the
+  cells with ``n_eff ≤ R1_SINGLE`` (apparent single contributors): their
+  ``Ŷ``, and over their tract's median. R1d: the PUMS household weights over
+  their median, and the simulated households' final weights. R1e: pairs of a
+  block group's cells both with ``n_eff ≤ R1_PAIR``, their replicate
+  correlation, real and simulated (the simulated split by whether the pair
+  shares an interviewed unit). Reported.
   G5's bias and G6 split the functionals' cells by whether the truth has GQ
   persons in them, and G5 lists the cells with the largest |z|. Diagnostics
   (reported, not the design): ``--fpc single`` uses one tract finite
@@ -147,6 +163,7 @@ from __future__ import annotations
 
 import json
 import os
+from itertools import pairwise
 from pathlib import Path
 
 import numpy as np
@@ -1222,6 +1239,41 @@ def g9_bin(n: np.ndarray) -> np.ndarray:
     return np.searchsorted(G9_BINS, n, side="right") - 1
 
 
+def household_cells(Xc: sp.csc_matrix, cols: np.ndarray, gq: np.ndarray) -> np.ndarray:
+    """Per column in ``cols`` of a units × cells matrix (columns past its
+    last, none), whether it is a household cell: 0/1 over the household
+    units, 0 over the GQ ones (``gq``), not empty."""
+    out = np.zeros(cols.size, bool)
+    for i, k in enumerate(cols):
+        if k < Xc.shape[1]:
+            col = Xc[:, k]
+            on = col.data != 0
+            out[i] = on.any() and not gq[col.indices[on]].any() and (col.data[on] == 1).all()
+    return out
+
+
+def contributors(units, smp, W, Gx: sp.csr_matrix, cols: np.ndarray):
+    """One sample's interviewed units (housing units, then GQ persons): their
+    cells ``C`` (columns ``cols`` of ``Gx`` + housing units + vacant, as
+    :func:`~pmedm_vb.latent.generative.estimate`), route (0 self-response, 1
+    CAPI household, 2 vacant, 3 GQ), atom, full-sample weight and block group,
+    and the masks of the interviewed among ``W.hu`` and ``W.gq``."""
+    hu_on, gq_on = W.hu[:, 0] != 0, W.gq[:, 0] != 0
+    a_hu = units.hu_atom[smp.hu[hu_on]]
+    a_gq = units.gq_atom[smp.gq[gq_on]]
+    vac = a_hu < 0
+    extra = sp.csr_matrix(np.column_stack([np.ones(a_hu.size), vac.astype(float)]))
+    C = sp.vstack([
+        sp.hstack([Gx[np.where(vac, 0, a_hu)].multiply((~vac)[:, None]), extra]),
+        sp.hstack([Gx[a_gq], sp.csr_matrix((a_gq.size, 2))])]).tocsr()[:, cols]
+    route = np.concatenate([np.where(vac, 2, np.where(smp.self_resp[hu_on], 0, 1)),
+                            np.full(a_gq.size, 3)])
+    atom = np.concatenate([a_hu, a_gq])
+    w0 = np.concatenate([W.hu[hu_on, 0], W.gq[gq_on, 0]])
+    bg = np.concatenate([units.hu_bg[smp.hu[hu_on]], units.gq_bg[smp.gq[gq_on]]])
+    return C, route, atom, w0, bg, hu_on, gq_on
+
+
 def g9_classes(G: sp.spmatrix, cols: np.ndarray, hh: np.ndarray) -> np.ndarray:
     """Per atom, the class of its published block-group cells (atoms with
     identical rows of ``G[:, cols]`` share a class); −1 for the GQ atoms."""
@@ -1273,17 +1325,10 @@ def g9(out, settings, args) -> None:
     bands, inst = weighting_inputs()
     pc = publication()
     Gx = sp.csr_matrix(pc["G"], dtype=float)
-    Fx = Gx.shape[1]                                  # estimate adds housing units, vacant
     cols = pc["columns"][pc["at_bg"]]
     K = cols.size
     hh = g["unit_type"] == "household"
-    Gc = Gx.tocsc()
-    hh_cell = np.zeros(K, bool)
-    for i, k in enumerate(cols):
-        if k < Fx:
-            col = Gc[:, k]
-            on = col.data != 0
-            hh_cell[i] = on.any() and hh[col.indices[on]].all() and (col.data[on] == 1).all()
+    hh_cell = household_cells(Gx.tocsc(), cols, ~hh)
     cls = g9_classes(Gx, cols, hh)
     n_cls = np.bincount(cls[hh])
     unique_all = np.zeros(Gx.shape[0], bool)
@@ -1326,21 +1371,9 @@ def g9(out, settings, args) -> None:
             e = estimate(units, smp, W, Gx, frame, replicates=True)
             f_hu, f_gq = replicate_factors(units, smp, frame, H)
             corr = fpc_factors(units, smp, frame)
-            hu_on, gq_on = W.hu[:, 0] != 0, W.gq[:, 0] != 0
-            a_hu = units.hu_atom[smp.hu[hu_on]]
-            a_gq = units.gq_atom[smp.gq[gq_on]]
-            vac = a_hu < 0
-            extra = sp.csr_matrix(np.column_stack([np.ones(a_hu.size), vac.astype(float)]))
-            C = sp.vstack([
-                sp.hstack([Gx[np.where(vac, 0, a_hu)].multiply((~vac)[:, None]), extra]),
-                sp.hstack([Gx[a_gq], sp.csr_matrix((a_gq.size, 2))])]).tocsr()[:, cols]
-            route = np.concatenate([np.where(vac, 2, np.where(smp.self_resp[hu_on], 0, 1)),
-                                    np.full(a_gq.size, 3)])
-            atom = np.concatenate([a_hu, a_gq])
-            w0 = np.concatenate([W.hu[hu_on, 0], W.gq[gq_on, 0]])
-            s = w0 * np.concatenate([corr[hu_on], np.ones(a_gq.size)])
+            C, route, atom, w0, bg, hu_on, gq_on = contributors(units, smp, W, Gx, cols)
+            s = w0 * np.concatenate([corr[hu_on], np.ones(gq_on.sum())])
             dev = w0[:, None] * (np.vstack([f_hu[hu_on], f_gq[gq_on]]) - 1.0)
-            bg = np.concatenate([units.hu_bg[smp.hu[hu_on]], units.gq_bg[smp.gq[gq_on]]])
             tract = frame.bg_tract[bg]
             nT = frame.G_tract.size
             orc = {}
@@ -1480,6 +1513,213 @@ def g9(out, settings, args) -> None:
     out("G9 reported")
 
 
+# --------------------------------------------------------------------------
+# R1: the real small cells against the simulator's
+# --------------------------------------------------------------------------
+
+TAG_R1 = 910
+R1_SINGLE = 1.3              # R1c: apparent single contributors, n_eff at most this
+R1_PAIR = 1.5                # R1e: pairs of cells both with n_eff at most this
+R1_NEFF = np.concatenate([np.round(np.arange(0, 4.01, 0.1), 1), [6.0, np.inf]])
+R1_RHO = np.round(np.arange(-1.0, 1.01, 0.1), 1)
+R1_Q = [0.05, 0.1, 0.25, 0.5, 0.75, 0.9, 0.95]
+
+
+class R1Side:
+    """R1's statistics of one side (real or simulated), pooled over block
+    groups (and samples)."""
+
+    def __init__(self):
+        self.Y, self.v, self.hh, self.one, self.one_tract = [], [], [], [], []
+        self.rho, self.shared = [], []
+
+    def add(self, Y: np.ndarray, S: np.ndarray, hh: np.ndarray, tract: int,
+            shared=None) -> None:
+        """One block group's nonzero cells: estimates ``Y``, replicate
+        covariance ``S``, household cell or not, its tract; ``shared``
+        (simulated only): whether two cells share an interviewed unit."""
+        v = np.diag(S).copy()
+        live = (Y != 0) & (v > 0)
+        if not live.any():
+            return
+        idx = np.flatnonzero(live)
+        Y, v, S = Y[idx], v[idx], S[np.ix_(idx, idx)]
+        neff = Y ** 2 / v
+        self.Y.append(Y)
+        self.v.append(v)
+        self.hh.append(hh[idx])
+        single = neff <= R1_SINGLE
+        self.one.append(Y[single])
+        self.one_tract.append(np.full(int(single.sum()), tract))
+        pick = np.flatnonzero(neff <= R1_PAIR)
+        if pick.size > 1:
+            j, k = np.triu_indices(pick.size, 1)
+            j, k = pick[j], pick[k]
+            self.rho.append(np.clip(S[j, k] / np.sqrt(v[j] * v[k]), -1.0, 1.0))
+            if shared is not None:
+                self.shared.append(shared[np.ix_(idx, idx)][j, k])
+
+    def arrays(self):
+        """Pooled: estimates, variances, household or not, the apparent single
+        contributors' estimates over their tract's median, the pairs'
+        correlations and (simulated) sharing."""
+        one, tr = _cat(self.one), _cat(self.one_tract).astype(np.int64)
+        rel = np.empty_like(one)
+        for t in np.unique(tr):
+            on = tr == t
+            rel[on] = one[on] / np.median(one[on])
+        return (_cat(self.Y), _cat(self.v), _cat(self.hh).astype(bool), rel,
+                _cat(self.rho), _cat(self.shared).astype(bool))
+
+
+def _cat(chunks: list) -> np.ndarray:
+    return np.concatenate(chunks) if chunks else np.array([])
+
+
+def r1_hist(x: np.ndarray, edges: np.ndarray) -> np.ndarray:
+    """Shares of ``x`` in the bins ``[e_i, e_{i+1})``."""
+    n = np.histogram(x, bins=edges)[0]
+    return n / max(n.sum(), 1)
+
+
+def r1_real(out) -> tuple[R1Side, dict]:
+    """R1's real side: the step 6 "all" problem's block-group cells with the
+    Census replicates (``sigma_l``), those matching a published name if 50 or
+    more do, else all."""
+    from pmedm_vb.data.variance import SDR_FACTOR
+
+    s = drv._S
+    pall = s["pall"]
+    side, info = R1Side(), {}
+    if pall.sigma_l is None:
+        out("  real: the all problem carries no replicate deviations; R1's real side skipped")
+        return side, info
+    B, split = pall.Y_B.shape[0], pall.Y_T.size
+    names = list(pall.bg_constraints)
+    pc = publication()
+    published = {n for n, b in zip(pc["names"], pc["at_bg"]) if b}
+    matched = np.array([j for j, n in enumerate(names) if n in published], dtype=np.int64)
+    use = matched if matched.size >= 50 else np.arange(len(names))
+    gq = pall.units["is_group_quarters"].to_numpy(bool)
+    hh = household_cells(pall.X_B.tocsc(), use, gq)
+    gap, n_int, n_rep_int, n_live = 0.0, 0, 0, 0
+    for b in range(B):
+        rows = split + use * B + b
+        Y = pall.Y_B[b, use].astype(float)
+        L = pall.sigma_l[rows]
+        S = SDR_FACTOR * L @ L.T
+        side.add(Y, S, hh, int(s["bg_tract"][b]))
+        live = Y != 0
+        n_live += int(live.sum())
+        n_int += int(np.sum(Y[live] == np.round(Y[live])))
+        reps = Y[live, None] + L[live]
+        n_rep_int += int(np.sum(np.abs(reps - np.round(reps)) < 1e-9))
+        v_pub = pall.sigma_v[rows][live]
+        gap = max(gap, float(np.max(np.abs(np.diag(S)[live] - v_pub) / np.maximum(v_pub, 1.0),
+                                    initial=0.0)))
+    w = pall.units["weight"].to_numpy(float)[~gq]
+    info = {"cells": len(names), "matched": int(matched.size), "used": int(use.size),
+            "household cells": int(hh.sum()), "nonzero": n_live,
+            "Y whole": n_int / max(n_live, 1),
+            "replicates whole": n_rep_int / max(80 * n_live, 1),
+            "variance gap": gap, "weights": w / np.median(w)}
+    return side, info
+
+
+def r1(out, settings, args) -> None:
+    """R1 (module notes)."""
+    from pmedm_vb.latent.calibration import SDR_FACTOR
+    from pmedm_vb.latent.generative import (
+        controls,
+        draw_sample,
+        estimate,
+        frame_units,
+        weight,
+    )
+
+    out("=== R1: the real block-group cells against the simulator's (small cells) ===")
+    g = _G
+    frame = g["frame"]
+    bands, inst = weighting_inputs()
+    real, info = r1_real(out)
+    if info:
+        out(f"  real: the all problem's {info['cells']} block-group cells, {info['matched']} "
+            f"with a published name, {info['used']} used ({info['household cells']} household "
+            f"cells); nonzero {info['nonzero']}")
+        out(f"  R1a: whole numbers among the nonzero estimates {info['Y whole']:.4f}, among "
+            f"their replicate estimates {info['replicates whole']:.4f}; largest relative gap "
+            f"of the replicates' variance against the published {info['variance gap']:.3g}")
+        out(f"  R1d: the PUMS household weights over their median (quantiles {R1_Q}): "
+            f"{np.round(np.quantile(info['weights'], R1_Q), 3).tolist()}")
+    pc = publication()
+    Gx = sp.csr_matrix(pc["G"], dtype=float)
+    cols = pc["columns"][pc["at_bg"]]
+    hh_atom = g["unit_type"] == "household"
+    hh_cell = household_cells(Gx.tocsc(), cols, ~hh_atom)
+    Yr, vr, hr, relr, rhor, _ = real.arrays()
+    for c, m in settings:
+        tag = f"c{c:g}-t{m:g}"
+        pop = truth(c, m, 0)
+        units = frame_units(pop)
+        ctl = controls(pop, units, frame, bands, inst)
+        rng = np.random.default_rng([args.seed, TAG_R1, round(c * 1000), round(m * 1000)])
+        sim, wsim = R1Side(), []
+        for _ in range(args.r1_draws):
+            smp = draw_sample(units, frame.bg_tract, rng)
+            W = weight(units, smp, frame, ctl, bands, inst)
+            e = estimate(units, smp, W, Gx, frame, replicates=True)
+            C, route, _, w0, bg, _, _ = contributors(units, smp, W, Gx, cols)
+            wsim.append(w0[route <= 1])
+            order = np.argsort(bg, kind="stable")
+            bounds = np.searchsorted(bg[order], np.arange(frame.B + 1))
+            for b in range(frame.B):
+                idx = order[bounds[b]:bounds[b + 1]]
+                Y = e.E_B[b, 0][cols]
+                D = e.E_B[b, 1:][:, cols] - Y
+                nz = (C[idx] != 0).astype(np.int64)
+                shared = (nz.T @ nz).toarray() > 0
+                sim.add(Y, SDR_FACTOR * D.T @ D, hh_cell, int(frame.bg_tract[b]), shared)
+        Ys, vs, hs, rels, rhos, shs = sim.arrays()
+        wsim = np.concatenate(wsim)
+        out()
+        out(f"--- {tag} (replicate 0's truth; {args.r1_draws} samples, the design) against "
+            "the real ---")
+        out(f"  simulated household weights over their median (quantiles {R1_Q}): "
+            f"{np.round(np.quantile(wsim / np.median(wsim), R1_Q), 3).tolist()}")
+        ne_r, ne_s = Yr ** 2 / vr, Ys ** 2 / vs
+        labels = [f"[{a + 0:g}, {b + 0:g})" for a, b in pairwise(R1_NEFF)]
+        tab = pd.DataFrame({
+            "real household": r1_hist(ne_r[hr], R1_NEFF),
+            "sim household": r1_hist(ne_s[hs], R1_NEFF),
+            "real person": r1_hist(ne_r[~hr], R1_NEFF),
+            "sim person": r1_hist(ne_s[~hs], R1_NEFF)}, index=labels)
+        out(f"  R1b: n_eff = Ŷ²/v̂ of the nonzero cells, shares (cells: real household "
+            f"{int(hr.sum())}, person {int((~hr).sum())}; sim household {int(hs.sum())}, "
+            f"person {int((~hs).sum())})")
+        out(tab.round(4).to_string())
+        out(f"  R1c: apparent single contributors (n_eff <= {R1_SINGLE}), quantiles {R1_Q}:")
+        for lab, Y_, ne in (("real", Yr, ne_r), ("sim", Ys, ne_s)):
+            one = ne <= R1_SINGLE
+            if one.any():
+                out(f"    {lab}: cells {int(one.sum())}; Ŷ "
+                    f"{np.round(np.quantile(Y_[one], R1_Q), 2).tolist()}")
+        for lab, rel in (("real", relr), ("sim", rels)):
+            if rel.size:
+                out(f"    {lab}: Ŷ over its tract's median single "
+                    f"{np.round(np.quantile(rel, R1_Q), 3).tolist()}")
+        tab = pd.DataFrame({
+            "real": r1_hist(rhor, R1_RHO),
+            "sim": r1_hist(rhos, R1_RHO),
+            "sim shared": r1_hist(rhos[shs], R1_RHO),
+            "sim not shared": r1_hist(rhos[~shs], R1_RHO)},
+            index=[f"[{a + 0:g}, {b + 0:g})" for a, b in pairwise(R1_RHO)])
+        out(f"  R1e: correlations of pairs of cells (a block group's, both n_eff <= {R1_PAIR}), "
+            f"shares (pairs: real {rhor.size}, sim {rhos.size}, of them shared {int(shs.sum())})")
+        out(tab.round(4).to_string())
+    out()
+    out("R1 reported")
+
+
 def concentration(out, P_truth, U_truth, live, m_truth) -> None:
     """G2's report: how concentrated ``p^H_b`` is (module notes)."""
     from pmedm_vb.latent.generative import household_probabilities
@@ -1510,11 +1750,12 @@ def main() -> None:
             action.required, action.default = False, "final"
     parser.add_argument("--settings", nargs="+", required=True, help="c:m pairs")
     parser.add_argument("--checks", nargs="+", choices=("g1", "g2", "g3", "g4", "g5", "g6", "g7", "g8", "v1",
-                                                  "g9"), required=True)
+                                                  "g9", "r1"), required=True)
     parser.add_argument("--redraws", type=int, default=400,
                         help="G3–G6's sample redraws per setting")
     parser.add_argument("--report", type=Path, required=True)
     parser.add_argument("--g9-draws", type=int, default=20, help="G9's samples per setting")
+    parser.add_argument("--r1-draws", type=int, default=20, help="R1's samples per setting")
     parser.add_argument("--combos", type=int, default=20,
                         help="G2's random combinations of the functionals")
     parser.add_argument("--batches", type=int, default=50, help="G2's batches of the draws")
@@ -1550,7 +1791,7 @@ def main() -> None:
     for name in args.checks:
         out()
         {"g1": g1, "g2": g2, "g3": g3, "g4": g4, "g5": g5, "g6": g6, "g7": g7, "g8": g8,
-         "v1": v1, "g9": g9}[name](out, settings, args)
+         "v1": v1, "g9": g9, "r1": r1}[name](out, settings, args)
     out()
     out("done")
 
