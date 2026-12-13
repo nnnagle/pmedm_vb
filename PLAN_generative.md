@@ -325,3 +325,12 @@ simulator's design, found by its checks; whether the real ACS shares it is
    is stochastic. A derivation made here puts the exact single correction
    for the simulator's protocol about 0.3% from the two-tier; tract cells
    come out at 0.98–0.99.
+5. **The simulator's block-group occupied variance is about half the real**
+   (version 26). Median replicate variance per occupied unit: real 12.3,
+   simulator 5.8–5.9 (housing units 11.9 against 5.5–5.6); vacant units
+   about 0.85 of the real at both levels. Step 6's earlier simulator found
+   the same (0.45, `PLAN_latent_step6.md` §23). The cause is not
+   established; §2's simplifications (one sampling rate, one CAPI rate, no
+   deletes, no householder factor) are candidates, none tested. And at
+   tract the simulator's housing units are held by the frame step while the
+   real are not (real 7.3 per unit, simulator 0.08–0.19), §23's recorded gap.
