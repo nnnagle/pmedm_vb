@@ -1,6 +1,6 @@
 # Plan: a fully generative model (branch `generative-model`)
 
-> **Status: approved (version 9), amended through version 28.** Change it only when the plan itself
+> **Status: approved (version 9), amended through version 29.** Change it only when the plan itself
 > changes, and record each change below.
 >
 > | version | date | change |
@@ -33,6 +33,7 @@
 | 26 | 2026-12-13 | G8 and V1 (commit 06df2f6, seed 2, four settings, 200 draws each), reported. G8, medians over areas, real against the simulator's median over draws: block groups, housing units' variance over their estimate 11.9 against 5.5–5.6, occupied's 12.3 against 5.8–5.9 (about 0.47 of the real; step 6 §23 found 0.45), housing units over occupied 1.0 and 1.0, vacant's over their estimate 26.6 against 22.5–22.7 (0.85), vacant over occupied 0.07 against 0.10–0.20 (the occupied denominator); tracts, housing units 7.3 against 0.08–0.19 and occupied 8.5 against 1.1–1.2 (the frame step holds the simulator's tract housing units; the real are not held, §23's recorded gap), vacant over occupied 0.17 against 0.83–0.93 (the simulator's tract occupied variance is nearly all vacant's, as in §23), vacant's over their estimate 26.6 against 21.9–22.0. Why the real block-group occupied variance is about twice the simulator's is not established. V1: real `φ` 11.2 (vacancy 0.054, 58 block groups); at `c` 2 the simulated median 7.6–8.2 (q0.1–q0.9 about −0.3 to 17), the real at its 66th–70th percentile, the Dirichlet-multinomial's own 10.6, per-block-group `z` sd 1.23 real against 1.06; at `c` 0.25 the simulated median 64–66, the real below all 200 draws, the Dirichlet-multinomial's own 72. So the real spread needs no block-group vacancy effect at `c` 2 and is far below the model's at 0.25. Phase 1 complete |
 | 27 | 2026-12-13 | §7 phase 2 drafted for approval (replacing the outline): the inference model against the simulator, stages A–C, likelihood candidates, decisions for the user; §9 item 5 (the block-group occupied variance gap) |
 | 28 | 2026-12-13 | §7.3 rewritten (the user: "derive"): why not the Poisson variance; the route (Gaussian on cells chosen without the data, `v̂` left out at first); the design variance derived for this simulator, checked in scratch on the mock against the simulator's redraws (functionals 0.98–1.00; housing units' gaps from the systematic rounding and the rake's second-order term) |
+| 29 | 2026-12-13 | §7.5: the likelihood written out (the user asked): the observation model with the design variance as a function of the population, the collapse over the population, the log-likelihood, the approximations listed; a draft for approval |
 >
 > "Derived here" marks derivations made for this project, not taken from
 > the literature. "From memory" marks a literature claim not yet checked
@@ -394,6 +395,84 @@ gap with GREG in place of raking (0.19–0.72), so not raking's
 nonlinearity. **(iii)** Smaller tracts lose more to the linearization
 (0.96 against 0.99). Not covered: merged noninterview cells, unframed
 tracts, GQ cells without respondents (the GQ bias, §9 item 3).
+
+### 7.5 The likelihood, written out (version 29; draft, derived here)
+
+**Notation.** Block groups `b`, tracts `t ∋ b`. Household atoms `a` (each
+with its published-cell contributions `z_a` and its six band counts `x_a`),
+GQ atoms `g` (contributions `z_g`, major type `τ(g)`), the vacant status
+(contributions `z_v`: 1 in the housing-unit and vacant cells, else 0). The
+frame is known: `A_b`, `G_t`, `s`. Design constants: `π` = 1/8, `k` = 3,
+`p` = 0.55, `c` = 0.63, `ρ` = 0.74, `q = p + (1−p)c`.
+
+**Cells.** `𝒥` is the set of published cells used, `(r, j)` with `r` a block
+group or tract and `j` a column; chosen by a rule that does not look at the
+data (open: §7.4 item 2). A unit in block group `b` contributes to cell
+`(r, j)` the amount `z_j · 1{b ∈ r}`; write `z_{ba}`, `z_{bg}`, `z_{bv}` for
+the vectors over `𝒥` of an atom placed in `b`. A total is dropped when all
+its leaves are in `𝒥` (otherwise `Σ` is singular).
+
+**Population** `x = (n, m, g)`: `n_{ba}` households of atom `a`, `m_b`
+vacant units, `g_{bg}` GQ persons; `N_b = Σ_a n_{ba}`, `A_b = N_b + m_b`,
+`G_b = Σ_g g_{bg}`. Its distribution given `U` is L2–L3 (§1). The true
+cells: `Y(x) = Σ_b [Σ_a n_{ba} z_{ba} + m_b z_{bv} + Σ_g g_{bg} z_{bg}]`.
+
+**Observation model.** `Ŷ_𝒥 | x ~ N(Y(x), Σ(x))`: the mean is the truth
+(the estimator unbiased to first order; GQ cells are not, §9 item 3);
+`Σ(x)` the design variance, built in four stages.
+
+1. *Rake residual.* `B = (Σ_{b,a} n_{ba} x̄_a x̄_a')⁻¹ Σ_{b,a} n_{ba} x̄_a z_{ba}'`,
+   `x̄_a = (1, x_a)`; `B_x` its rows for the bands. Then
+   `z̃_{ba} = z_{ba} − B_x' x_a`, `z̃_{bv} = z_{bv}`.
+2. *Tract residuals.* For each tract, `N_t = Σ_{b∈t} N_b`,
+   `M_t = Σ_{b∈t} m_b`, `A_t = N_t + M_t`,
+   `ȳ_t = N_t⁻¹ Σ_{b∈t} Σ_a n_{ba} z̃_{ba}`,
+   `Z̃_t = Σ_{b∈t} (Σ_a n_{ba} z̃_{ba} + m_b z̃_{bv})`,
+   `e_{ba} = z̃_{ba} − ȳ_t`, `d_t = ȳ_t − Z̃_t/A_t`;
+   `y*_{ba} = e_{ba} + d_t`, `y*_{bv} = z̃_{bv} − Z̃_t/A_t`.
+3. *GQ residuals.* `r_{bg} = z_{bg} − r̄_{t,τ(g)}`, `r̄_{tτ}` the mean of
+   `z` over the tract's GQ persons of type `τ`.
+4. *Phases* (each `Σ_b` over block groups; `⊗²` the outer product
+   `v v'`; `ȳ*_b`, `ā_b`, `r̄_b` the block group's weighted means of the
+   variable in that line):
+   * `V_sel = (1/π − 1) Σ_b A_b/(A_b − 1) [Σ_a n_{ba} (y*_{ba} − ȳ*_b)^{⊗2} + m_b (y*_{bv} − ȳ*_b)^{⊗2}]`
+   * `V_self = (1/π) p(1−p)(1−c)²/q² Σ_b Σ_a n_{ba} e_{ba}^{⊗2}`
+   * `V_CAPI = (1/π)(k − 1) Σ_b [(1−p) Σ_a n_{ba} (a_{ba} − ā_b)^{⊗2} + m_b (a_{bv} − ā_b)^{⊗2}]`,
+     `a_{ba} = (c/q) e_{ba} + d_t`, `a_{bv} = y*_{bv}`, `ā_b` weighted by `(1−p)` and 1
+   * `V_compl = (1/π) k (1−p) c(1−c)/q² Σ_b Σ_a n_{ba} e_{ba}^{⊗2}`
+   * `V_GQ = (1/π − 1) Σ_b G_b/(G_b − 1) Σ_g g_{bg} (r_{bg} − r̄_b)^{⊗2} + (1/π)(1−ρ)/ρ Σ_b Σ_g g_{bg} r_{bg}^{⊗2}`
+
+   `Σ(x) = V_sel + V_self + V_CAPI + V_compl + V_GQ`.
+
+**Collapsing the population.** `x` is latent and discrete (counts over
+155,047 atoms per block group), so it is integrated out approximately:
+given `U`, `x` has mean `μ(U)` and covariance `C(U)` in closed form for the
+households and vacant units (the Dirichlet-multinomial's, §29 C3); for GQ,
+the split and the counts nested (`α^G_b` depends on `G_b`; plugging in
+`E G_b` is an approximation, not checked). `Y(x) = D x` is linear, so
+
+`Ŷ_𝒥 | U ≈ N(D μ(U), S(U))`,   `S(U) = D C(U) D' + Σ(μ(U))`,
+
+with `Σ` evaluated at the population's mean (`Σ` is not linear in `x`
+through `ȳ_t`, `Z̃_t`, `B` and the block-group means, so
+`E Σ(x) ≠ Σ(E x)`; the gap is not measured). The log-likelihood is
+
+`ℓ(U) = −½ log|S(U)| − ½ (Ŷ_𝒥 − D μ(U))' S(U)⁻¹ (Ŷ_𝒥 − D μ(U))`,
+
+and the posterior `p(U | Ŷ_𝒥) ∝ exp(ℓ(U)) Π_b N(U_b; 0, τ² I)`, with `θ`,
+`τ`, `κ` known in the first version. Unlike today's engine, `S` depends on
+`U` through `Σ(μ(U))`, so its gradient goes through `Σ`. The counts given
+`U` and `Ŷ`, and so the functionals, follow from the joint Gaussian of
+`(x, Ŷ)` as today's conditional allocation, with `Σ(μ(U))` in place of
+today's fixed `Σ`.
+
+**Approximations, in one list.** Systematic sampling taken as stratified by
+block group (misses the rounding, §7.3 (i)); first-order linearization of
+the ratio steps and the rake (misses the rake's second order, §7.3 (ii));
+noninterview cells = tracts and every tract framed (true in this PUMA);
+every GQ cell with respondents; the estimator's mean = the truth; Gaussian
+`Ŷ` (why cells are chosen); the population collapsed by its first two
+moments, `Σ` at the mean; `v̂` not used.
 
 ### 7.4 Decisions for the user before building
 
