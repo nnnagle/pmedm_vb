@@ -1,6 +1,6 @@
 # Plan: a fully generative model (branch `generative-model`)
 
-> **Status: approved (version 9), amended through version 33.** Change it only when the plan itself
+> **Status: approved (version 9), amended through version 34.** Change it only when the plan itself
 > changes, and record each change below.
 >
 > | version | date | change |
@@ -38,6 +38,7 @@
 | 31 | 2026-12-13 | G9 (commit fd0d9bb, seed 2, `c` 2, `m` 0.5 and 0.125, 20 samples each), reported; the two `m` alike. Nonzero published block-group cells by true contributors: 1 0.23, 2 0.15, 3 0.11, 4–6 0.20, 7–15 0.18, 16–50 0.10, 51+ 0.04. Households' weights within 0.94–1.06 of their tract-route mean (q0.1–q0.9). D1 (oracle route weights, nearest point): route counts exact 0.995–0.997 at 1 contributor, 0.94–0.95 at 2, 0.86–0.89 at 3, 0.69–0.73 at 4–6, 0.35 at 7–15; `Ŷ` alone 0.85, 0.72, then 0 (the lattice `a + 3b`). D2: `v̂` over its squares-only part, median 1.00 to 3 contributors (q0.1–q0.9 0.90–1.06), 0.97 at 4–6, 0.91, 0.71, 0.44 at 51+; the fixed-weight replicates' 1.000 to 3. O1: shared pairs (by the smaller cell) detected 0.72–0.78 below 16 contributors, unshared quiet 0.88–0.97; `Σ̂_jk` over its squares-only part median 0.84 at 1 falling to 0.45 at 7–15, q0.1 negative; the fixed-weight replicates' 1.00 at 1, 0.61 at 7–15. I1: 138,767 household atoms in 138,560 classes; 0.995 of responding households alone in their class. Why the off-diagonals fall short is not established (candidates: the successive differences' centring on pairs with a large cell, the per-replicate rake) |
 | 32 | 2026-12-13 | §7.7 R1 built (the user: "build r1"): the real small block-group cells against the simulator's; G9's contributor construction moved to a helper (G9's mock output unchanged); mock-tested |
 | 33 | 2026-12-13 | R1 (commit 0974c4a, seed 2, `c` 2, `m` 0.5, 20 samples), reported. Real side: the all problem's 184 block-group cells (13 with a published name, so all used; 67 household cells), 6,510 nonzero. R1a: every real estimate and replicate estimate a whole number. R1d: PUMS household weights over their median, q0.05–q0.95 0.50–3.86 (simulated 0.89–3.01, two clusters, self-response and CAPI). R1c: real apparent single contributors (`n_eff` ≤ 1.3) `Ŷ` 5–50 (median 15), over their tract's median 0.47–3.39, continuous, near the PUMS spread; simulated two clusters at about 9.9 and 29. R1b: the simulator's sharp `n_eff` peaks (1.0–1.2, 1.6–1.8, 2.2–2.3) smeared in the real; 16% of real household cells have `n_eff` < 1 (`v̂ > Ŷ²`), the simulator 0.05%: not explained. R1e: real pair correlations 81% within ±0.1, 3.9% in [0.9, 1] (simulated 5.0%, shared pairs 98.8% there), 2.3% near −0.5 (the successive differences' neighbours; simulated 3.0%), more mass between (0.1–0.2 and −0.2 to −0.1: 9.0% against 0.1%). So the route lattice of §7.6 is the simulator's (its weights nearly two-valued); the real off-diagonals still mark shared units |
+| 34 | 2026-12-14 | Discussion (the user): real weights vary more partly because the ACS rakes to PEP totals, not the truth (no PEP-error model wanted); modelling weights from outside the data is not calibratable, and the published unweighted counts do not help (B00001/B00002 at block group end with 2014–2018 and are rounded to tens; B98001 is county and up only; PUMAs can split counties; the counts may carry noise). §7.8 R2 built (the user: "build R2"): whether the data reveal weights (lumpy) or their modes (multimodal); R1's real loading moved to `real_blocks` (R1's mock output unchanged); mock-tested |
 >
 > "Derived here" marks derivations made for this project, not taken from
 > the literature. "From memory" marks a literature claim not yet checked
@@ -525,6 +526,27 @@ tables carry none); the thresholds `R1_SINGLE` 1.3 and `R1_PAIR` 1.5 picked
 to catch one contributor in the simulator. The PUMS household weights are
 a guide only (the PUMS is a subsample with its own weights; how closely its
 weights follow the full sample's is not checked here). Block groups only.
+
+### 7.8 R2: are the weights readable? (version 34; reported, no rule)
+
+**Why.** Weights cannot be calibrated from outside the data, but the data
+may reveal them (derived here): a cell whose only contributor is one
+household has `Ŷ` its weight (rounded) and `n_eff ≈ 1/c²` whatever the
+weight; a household is in one cell of every household table, so its weight
+recurs, and the replicate correlation of two such cells is about 1 whatever
+the weight. Real weights may be lumpy (households of a tract and sampling
+stratum share a base weight and CAPI rate, D&M Tables 4-1, 4-4) or
+multimodal (CAPI modes at 2–3 times the base; spread from the rake by the
+householder's race × sex × age, pp. 11-18 and 11-22, and the 5-year
+model-assisted step, pp. 11-24–25). Lumpy: weights read off single cells,
+larger small cells decomposed as sums. Multimodal: a weight distribution with
+a few parameters per tract estimated from the single cells. Neither: the
+weight-free route (§7.5 discussion: Gaussian for large cells, zero/nonzero for
+small, the off-diagonals for shared households, `r_b` a parameter).
+
+**What.** The driver's R2 (module notes), household cells only (person
+weights differ within a household, p. 11-21), simulated values rounded as
+the real are.
 
 ### 7.4 Decisions for the user before building
 

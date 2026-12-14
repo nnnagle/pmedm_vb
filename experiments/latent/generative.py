@@ -1,6 +1,7 @@
 """The generative pathway's simulator and its checks (``PLAN_generative.md``
-version 24, §6; G9 version 30, §7.6; R1 version 32, §7.7). This version:
-G1–G9, V1 and R1 (layers L0–L6, :mod:`pmedm_vb.latent.generative`).
+version 24, §6; G9 version 30, §7.6; R1 version 32, §7.7; R2 version 34,
+§7.8). This version: G1–G9, V1, R1 and R2 (layers L0–L6,
+:mod:`pmedm_vb.latent.generative`).
 
     python experiments/latent/generative.py <step6_stage2.py's arguments> \\
         --settings 2:2 0.25:2 --checks g1 g2 --report $HOME/gen_g12.txt
@@ -147,6 +148,21 @@ vacancy rate the PUMA's published vacant over total.
   block group's cells both with ``n_eff ≤ R1_PAIR``, their replicate
   correlation, real and simulated (the simulated split by whether the pair
   shares an interviewed unit). Reported.
+* **R2** (are the weights readable from the published cells; plan version
+  34, §7.8): R1's real side (:func:`real_blocks`) and ``--r2-draws``
+  simulated samples per setting, the simulated estimates and replicates
+  rounded to whole numbers as the real are (R1a); household cells, nonzero.
+  Singles: cells with ``n_eff ≤ R1_SINGLE``. R2a/R2b: pairs of singles and
+  their share with equal estimates, in one block group split by the
+  replicate correlation (one household ``ρ ≥ R2_SAME``, two ``ρ < R2_DIFF``),
+  in one tract across block groups, and across tracts (within a sample).
+  R2c: cells with ``n_eff`` in ``R2_SUM`` whose estimate is the sum of two
+  singles of two households in their block group (within 1; and the
+  variance too, within ``R2_V_TOL``), against the same with the singles of a
+  random block group of another tract. R2d: the singles' estimates over
+  their tract's median; R2e: the household weights over their median (real:
+  the PUMS's; simulated: the final weights); histograms in ratio bins.
+  Reported.
   G5's bias and G6 split the functionals' cells by whether the truth has GQ
   persons in them, and G5 lists the cells with the largest |z|. Diagnostics
   (reported, not the design): ``--fpc single`` uses one tract finite
@@ -1582,18 +1598,18 @@ def r1_hist(x: np.ndarray, edges: np.ndarray) -> np.ndarray:
     return n / max(n.sum(), 1)
 
 
-def r1_real(out) -> tuple[R1Side, dict]:
-    """R1's real side: the step 6 "all" problem's block-group cells with the
-    Census replicates (``sigma_l``), those matching a published name if 50 or
-    more do, else all."""
+def real_blocks(out) -> dict | None:
+    """The real block-group cells with the Census replicates (``sigma_l``) of
+    the step 6 "all" problem, those matching a published name if 50 or more
+    do, else all: per block group its estimates, replicate deviations,
+    replicate covariance and tract; ``None`` (and a note) without replicates."""
     from pmedm_vb.data.variance import SDR_FACTOR
 
     s = drv._S
     pall = s["pall"]
-    side, info = R1Side(), {}
     if pall.sigma_l is None:
-        out("  real: the all problem carries no replicate deviations; R1's real side skipped")
-        return side, info
+        out("  real: the all problem carries no replicate deviations; the real side skipped")
+        return None
     B, split = pall.Y_B.shape[0], pall.Y_T.size
     names = list(pall.bg_constraints)
     pc = publication()
@@ -1602,27 +1618,41 @@ def r1_real(out) -> tuple[R1Side, dict]:
     use = matched if matched.size >= 50 else np.arange(len(names))
     gq = pall.units["is_group_quarters"].to_numpy(bool)
     hh = household_cells(pall.X_B.tocsc(), use, gq)
-    gap, n_int, n_rep_int, n_live = 0.0, 0, 0, 0
+    blocks = []
     for b in range(B):
         rows = split + use * B + b
-        Y = pall.Y_B[b, use].astype(float)
         L = pall.sigma_l[rows]
-        S = SDR_FACTOR * L @ L.T
-        side.add(Y, S, hh, int(s["bg_tract"][b]))
+        blocks.append({"b": b, "rows": rows, "Y": pall.Y_B[b, use].astype(float), "L": L,
+                       "S": SDR_FACTOR * L @ L.T, "tract": int(s["bg_tract"][b])})
+    w = pall.units["weight"].to_numpy(float)[~gq]
+    return {"names": names, "matched": matched, "use": use, "hh": hh, "blocks": blocks,
+            "weights": w / np.median(w), "pall": pall}
+
+
+def r1_real(out) -> tuple[R1Side, dict]:
+    """R1's real side (:func:`real_blocks`)."""
+    side, info = R1Side(), {}
+    rd = real_blocks(out)
+    if rd is None:
+        return side, info
+    pall, hh = rd["pall"], rd["hh"]
+    gap, n_int, n_rep_int, n_live = 0.0, 0, 0, 0
+    for blk in rd["blocks"]:
+        Y, L, S = blk["Y"], blk["L"], blk["S"]
+        side.add(Y, S, hh, blk["tract"])
         live = Y != 0
         n_live += int(live.sum())
         n_int += int(np.sum(Y[live] == np.round(Y[live])))
         reps = Y[live, None] + L[live]
         n_rep_int += int(np.sum(np.abs(reps - np.round(reps)) < 1e-9))
-        v_pub = pall.sigma_v[rows][live]
+        v_pub = pall.sigma_v[blk["rows"]][live]
         gap = max(gap, float(np.max(np.abs(np.diag(S)[live] - v_pub) / np.maximum(v_pub, 1.0),
                                     initial=0.0)))
-    w = pall.units["weight"].to_numpy(float)[~gq]
-    info = {"cells": len(names), "matched": int(matched.size), "used": int(use.size),
-            "household cells": int(hh.sum()), "nonzero": n_live,
+    info = {"cells": len(rd["names"]), "matched": int(rd["matched"].size),
+            "used": int(rd["use"].size), "household cells": int(hh.sum()), "nonzero": n_live,
             "Y whole": n_int / max(n_live, 1),
             "replicates whole": n_rep_int / max(80 * n_live, 1),
-            "variance gap": gap, "weights": w / np.median(w)}
+            "variance gap": gap, "weights": rd["weights"]}
     return side, info
 
 
@@ -1720,6 +1750,191 @@ def r1(out, settings, args) -> None:
     out("R1 reported")
 
 
+# --------------------------------------------------------------------------
+# R2: are the weights readable from the published cells?
+# --------------------------------------------------------------------------
+
+TAG_R2 = 911
+R2_SAME, R2_DIFF = 0.9, 0.5  # R2a/b: one household rho >= 0.9, two households rho < 0.5
+R2_SUM = (1.5, 2.5)          # R2c: cells with n_eff in this range tried as sums of two singles
+R2_V_TOL = 0.2               # R2c: the two singles' variances within this share of the cell's
+R2_EDGES = np.exp(np.round(np.arange(-1.4, 2.15, 0.1), 2))   # R2d/e: ratio bins, 0.25 to 8.2
+
+
+class R2Side:
+    """R2's statistics of one side (real or simulated) over its block
+    groups: household cells only, nonzero; ``group`` a sample (one for the
+    real side), so that block groups are paired within a sample."""
+
+    def __init__(self):
+        self.pairs = np.zeros((2, 2), np.int64)   # (one household, two) × (pairs, equal)
+        self.blocks, self.targets = [], []
+
+    def add(self, Y: np.ndarray, S: np.ndarray, hh: np.ndarray, tract: int, group: int) -> None:
+        v = np.diag(S)
+        idx = np.flatnonzero(hh & (Y > 0) & (v > 0))
+        Y, v, S = Y[idx], v[idx], S[np.ix_(idx, idx)]
+        neff = Y ** 2 / v
+        one = np.flatnonzero(neff <= R1_SINGLE)
+        Ys, vs = Y[one], v[one]
+        rho = np.clip(S[np.ix_(one, one)] / np.sqrt(np.outer(vs, vs)), -1.0, 1.0)
+        j, k = np.triu_indices(one.size, 1)
+        eq = np.abs(Ys[j] - Ys[k]) < 0.5
+        for r_, on in enumerate((rho[j, k] >= R2_SAME, rho[j, k] < R2_DIFF)):
+            self.pairs[r_] += (int(on.sum()), int((on & eq).sum()))
+        self.blocks.append({"Y": Ys, "v": vs, "two": rho < R2_DIFF, "tract": tract,
+                            "group": group})
+        for i in np.flatnonzero((neff >= R2_SUM[0]) & (neff <= R2_SUM[1])):
+            self.targets.append((Y[i], v[i], len(self.blocks) - 1))
+
+    def levels(self) -> dict:
+        """Pairs of singles and their share of equal estimates: in one block
+        group (one household; two households), in one tract (other block
+        groups) and in other tracts (the same sample)."""
+        val = np.concatenate([np.rint(b["Y"]) for b in self.blocks]) if self.blocks else []
+        n = [b["Y"].size for b in self.blocks]
+        blk = np.repeat(np.arange(len(n)), n)
+        tr = np.repeat([b["tract"] for b in self.blocks], n)
+        gr = np.repeat([b["group"] for b in self.blocks], n)
+        frame = pd.DataFrame({"v": val, "b": blk, "t": tr, "g": gr})
+
+        def count(keys):
+            n_all, n_eq = frame.groupby(keys).size(), frame.groupby(keys + ["v"]).size()
+            return int((n_all * (n_all - 1) // 2).sum()), int((n_eq * (n_eq - 1) // 2).sum())
+
+        pb, eb = count(["b"])
+        pt, et = count(["g", "t"])
+        pg, eg = count(["g"])
+        return {"one block group, one household": tuple(self.pairs[0]),
+                "one block group, two households": tuple(self.pairs[1]),
+                "one tract, other block groups": (pt - pb, et - eb),
+                "other tracts": (pg - pt, eg - et),
+                "singles": len(val)}
+
+    def sums(self, rng: np.random.Generator) -> np.ndarray:
+        """R2c: targets; matched as the sum of two singles of two households
+        in their own block group (Ŷ within 1; and v̂ too); the same against a
+        random block group of another tract in the sample (the null)."""
+        out = np.zeros((2, 3), np.int64)
+        by_group: dict = {}
+        for i, b in enumerate(self.blocks):
+            by_group.setdefault(b["group"], []).append(i)
+        for Yt, vt, i in self.targets:
+            own = self.blocks[i]
+            other = [k for k in by_group[own["group"]] if self.blocks[k]["tract"] != own["tract"]]
+            for row, blk in ((0, own), (1, self.blocks[rng.choice(other)] if other else None)):
+                if blk is None:
+                    continue
+                j, k = np.triu_indices(blk["Y"].size, 1)
+                ok = blk["two"][j, k]
+                j, k = j[ok], k[ok]
+                mY = np.abs(Yt - (blk["Y"][j] + blk["Y"][k])) <= 1.0
+                mv = np.abs(vt - (blk["v"][j] + blk["v"][k])) <= R2_V_TOL * vt
+                out[row] += (1, int(mY.any()), int((mY & mv).any()))
+        return out
+
+    def ratios(self) -> np.ndarray:
+        """The singles' estimates over their tract's median (per sample)."""
+        if not self.blocks:
+            return np.array([])
+        Y = np.concatenate([b["Y"] for b in self.blocks])
+        key = np.repeat([b["group"] * 100_000 + b["tract"] for b in self.blocks],
+                        [b["Y"].size for b in self.blocks])
+        out = np.empty_like(Y)
+        for t in np.unique(key):
+            on = key == t
+            out[on] = Y[on] / np.median(Y[on])
+        return out
+
+
+def r2(out, settings, args) -> None:
+    """R2 (module notes)."""
+    from pmedm_vb.latent.calibration import SDR_FACTOR
+    from pmedm_vb.latent.generative import (
+        controls,
+        draw_sample,
+        estimate,
+        frame_units,
+        weight,
+    )
+
+    out("=== R2: are the weights readable from the published cells? (household cells) ===")
+    g = _G
+    frame = g["frame"]
+    bands, inst = weighting_inputs()
+    real = R2Side()
+    rd = real_blocks(out)
+    if rd is not None:
+        for blk in rd["blocks"]:
+            real.add(blk["Y"], blk["S"], rd["hh"], blk["tract"], 0)
+        out(f"  real: {len(rd['use'])} block-group cells ({int(rd['hh'].sum())} household), "
+            f"{len(rd['blocks'])} block groups")
+    pc = publication()
+    Gx = sp.csr_matrix(pc["G"], dtype=float)
+    cols = pc["columns"][pc["at_bg"]]
+    hh_cell = household_cells(Gx.tocsc(), cols, g["unit_type"] != "household")
+    lv_r = real.levels()
+    rat_r = real.ratios()
+    rng_null = np.random.default_rng([args.seed, TAG_R2, 0])
+    sums_r = real.sums(rng_null)
+    for c, m in settings:
+        tag = f"c{c:g}-t{m:g}"
+        pop = truth(c, m, 0)
+        units = frame_units(pop)
+        ctl = controls(pop, units, frame, bands, inst)
+        rng = np.random.default_rng([args.seed, TAG_R2, round(c * 1000), round(m * 1000)])
+        sim, wsim = R2Side(), []
+        for d in range(args.r2_draws):
+            smp = draw_sample(units, frame.bg_tract, rng)
+            W = weight(units, smp, frame, ctl, bands, inst)
+            e = estimate(units, smp, W, Gx, frame, replicates=True)
+            E = np.rint(e.E_B)                        # published as whole numbers (R1a)
+            on = (W.hu[:, 0] != 0) & (units.hu_atom[smp.hu] >= 0)
+            wsim.append(W.hu[on, 0])
+            for b in range(frame.B):
+                Y = E[b, 0][cols]
+                D = E[b, 1:][:, cols] - Y
+                sim.add(Y, SDR_FACTOR * D.T @ D, hh_cell, int(frame.bg_tract[b]), d)
+        lv_s = sim.levels()
+        wsim = np.concatenate(wsim)
+        out()
+        out(f"--- {tag} (replicate 0's truth; {args.r2_draws} samples, the design, estimates and "
+            "replicates rounded to whole numbers) against the real ---")
+        out(f"  singles (household cells, n_eff <= {R1_SINGLE}): real {lv_r['singles']}, sim "
+            f"{lv_s['singles']}")
+        out(f"  R2a/R2b: pairs of singles and the share with equal estimates (one household "
+            f"rho >= {R2_SAME}, two households rho < {R2_DIFF}; other levels all pairs)")
+        rows = {}
+        for k_ in ("one block group, one household", "one block group, two households",
+                   "one tract, other block groups", "other tracts"):
+            (pr, er), (ps, es) = lv_r[k_], lv_s[k_]
+            rows[k_] = {"real pairs": pr, "real equal": er / max(pr, 1),
+                        "sim pairs": ps, "sim equal": es / max(ps, 1)}
+        out(pd.DataFrame(rows).T.round(4).to_string())
+        sums_s = sim.sums(rng)
+        out(f"  R2c: cells with n_eff in {list(R2_SUM)} as the sum of two singles of two "
+            f"households (Ŷ within 1; and v̂ within {R2_V_TOL:.0%}): own block group, and a "
+            "random block group of another tract (null)")
+        rows = {}
+        for lab, x in (("real own", sums_r[0]), ("real null", sums_r[1]),
+                       ("sim own", sums_s[0]), ("sim null", sums_s[1])):
+            rows[lab] = {"cells": int(x[0]), "Ŷ matched": x[1] / max(x[0], 1),
+                         "Ŷ and v̂ matched": x[2] / max(x[0], 1)}
+        out(pd.DataFrame(rows).T.round(4).to_string())
+        out("  R2d/R2e: shares by ratio to the median (bins from the lower edge): singles' "
+            "estimates over their tract's median; household weights over their median "
+            "(real: the PUMS's)")
+        tab = pd.DataFrame({
+            "real singles": r1_hist(rat_r, R2_EDGES),
+            "sim singles": r1_hist(sim.ratios(), R2_EDGES),
+            "PUMS weights": r1_hist(rd["weights"], R2_EDGES) if rd else np.nan,
+            "sim weights": r1_hist(wsim / np.median(wsim), R2_EDGES)},
+            index=[f"{a:.3f}" for a in R2_EDGES[:-1]])
+        out(tab.round(4).to_string())
+    out()
+    out("R2 reported")
+
+
 def concentration(out, P_truth, U_truth, live, m_truth) -> None:
     """G2's report: how concentrated ``p^H_b`` is (module notes)."""
     from pmedm_vb.latent.generative import household_probabilities
@@ -1750,12 +1965,13 @@ def main() -> None:
             action.required, action.default = False, "final"
     parser.add_argument("--settings", nargs="+", required=True, help="c:m pairs")
     parser.add_argument("--checks", nargs="+", choices=("g1", "g2", "g3", "g4", "g5", "g6", "g7", "g8", "v1",
-                                                  "g9", "r1"), required=True)
+                                                  "g9", "r1", "r2"), required=True)
     parser.add_argument("--redraws", type=int, default=400,
                         help="G3–G6's sample redraws per setting")
     parser.add_argument("--report", type=Path, required=True)
     parser.add_argument("--g9-draws", type=int, default=20, help="G9's samples per setting")
     parser.add_argument("--r1-draws", type=int, default=20, help="R1's samples per setting")
+    parser.add_argument("--r2-draws", type=int, default=20, help="R2's samples per setting")
     parser.add_argument("--combos", type=int, default=20,
                         help="G2's random combinations of the functionals")
     parser.add_argument("--batches", type=int, default=50, help="G2's batches of the draws")
@@ -1791,7 +2007,7 @@ def main() -> None:
     for name in args.checks:
         out()
         {"g1": g1, "g2": g2, "g3": g3, "g4": g4, "g5": g5, "g6": g6, "g7": g7, "g8": g8,
-         "v1": v1, "g9": g9, "r1": r1}[name](out, settings, args)
+         "v1": v1, "g9": g9, "r1": r1, "r2": r2}[name](out, settings, args)
     out()
     out("done")
 
