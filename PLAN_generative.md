@@ -1,6 +1,6 @@
 # Plan: a fully generative model (branch `generative-model`)
 
-> **Status: approved (version 9), amended through version 35.** Change it only when the plan itself
+> **Status: approved (version 9), amended through version 36.** Change it only when the plan itself
 > changes, and record each change below.
 >
 > | version | date | change |
@@ -40,6 +40,7 @@
 | 33 | 2026-12-13 | R1 (commit 0974c4a, seed 2, `c` 2, `m` 0.5, 20 samples), reported. Real side: the all problem's 184 block-group cells (13 with a published name, so all used; 67 household cells), 6,510 nonzero. R1a: every real estimate and replicate estimate a whole number. R1d: PUMS household weights over their median, q0.05–q0.95 0.50–3.86 (simulated 0.89–3.01, two clusters, self-response and CAPI). R1c: real apparent single contributors (`n_eff` ≤ 1.3) `Ŷ` 5–50 (median 15), over their tract's median 0.47–3.39, continuous, near the PUMS spread; simulated two clusters at about 9.9 and 29. R1b: the simulator's sharp `n_eff` peaks (1.0–1.2, 1.6–1.8, 2.2–2.3) smeared in the real; 16% of real household cells have `n_eff` < 1 (`v̂ > Ŷ²`), the simulator 0.05%: not explained. R1e: real pair correlations 81% within ±0.1, 3.9% in [0.9, 1] (simulated 5.0%, shared pairs 98.8% there), 2.3% near −0.5 (the successive differences' neighbours; simulated 3.0%), more mass between (0.1–0.2 and −0.2 to −0.1: 9.0% against 0.1%). So the route lattice of §7.6 is the simulator's (its weights nearly two-valued); the real off-diagonals still mark shared units |
 | 34 | 2026-12-14 | Discussion (the user): real weights vary more partly because the ACS rakes to PEP totals, not the truth (no PEP-error model wanted); modelling weights from outside the data is not calibratable, and the published unweighted counts do not help (B00001/B00002 at block group end with 2014–2018 and are rounded to tens; B98001 is county and up only; PUMAs can split counties; the counts may carry noise). §7.8 R2 built (the user: "build R2"): whether the data reveal weights (lumpy) or their modes (multimodal); R1's real loading moved to `real_blocks` (R1's mock output unchanged); mock-tested |
 | 35 | 2026-12-18 | R2 (commit b415a93, seed 2, `c` 2, `m` 0.5, 20 samples), reported. Real: 59 block groups, 67 household cells, 717 singles (`n_eff` ≤ 1.3). R2a/b, share of pairs of singles with equal estimates: one block group and one household (ρ ≥ 0.9) real 0.73 (140 pairs), simulated 0.96; one block group, two households real 0.065, one tract other block groups 0.047, other tracts 0.040 (simulated 0.41, 0.42, 0.28: its weights nearly two-valued). So real weights barely repeat exactly between households: not lumpy. Why 27% of real one-household pairs differ is not established. R2c, cells with `n_eff` 1.5–2.5 as the sum of two singles: real own 0.74 (with `v̂` 0.66) against null 0.53 (0.43); simulated 0.78 (0.78) against 0.64 (0.62); real signal present but the chance rate high. R2d/e: real singles over their tract's median spread 0.5–3.3 with a long tail, one broad mode at 0.8–1.2 and a flat shoulder 1.5–3.3, no CAPI mode; the PUMS weights over their median alike (0.5–1.6, tail past 4); simulated two spikes (0.8–1.1 and 2.5–3.0). So real weights look continuous and right-skewed, neither lumpy nor clearly multimodal, and the singles and the PUMS agree on the shape |
+| 36 | 2026-12-18 | The inference model changed to the simulator's structure (the user: "change the model to the simulator's structure"; approved with totals and B25001/B25002 out of the fit and Laplace on `U`), §7.9. GQ addresses (the user: "Add GQ restriction"): the simulator's and the model's GQ split restricted to block groups with a GQ address in the Census Address Count Listing Files (2020 Census and December 2024 snapshots), `gq_address_inputs.py`; `Frame.gq_ok`. Every earlier check ran without it. `frame_model.py` built; gradient and Jacobian against finite differences, means and covariances against 40,000 simulator draws (toy, κ 50 and 3), all within Monte Carlo error |
 >
 > "Derived here" marks derivations made for this project, not taken from
 > the literature. "From memory" marks a literature claim not yet checked
@@ -548,6 +549,19 @@ small, the off-diagonals for shared households, `r_b` a parameter).
 **What.** The driver's R2 (module notes), household cells only (person
 weights differ within a household, p. 11-21), simulated values rounded as
 the real are.
+
+### 7.9 The frame model (version 36)
+
+The inference model with the simulator's structure, `src/pmedm_vb/latent/frame_model.py` (module notes give the derivations), for one PUMA given `θ`, `τ`, `κ`:
+
+1. `u_b ~ N(0, τ²I)`; `p^H_b` the simulator's, over the household atoms.
+2. Housing units `DirMult(A_b, α_b π_b)`, `π_b = ((1 − s)p^H_b, s)`, `A_b` and `s` known (the frame). The vacant atom has no table row, so `n_b = (1 − s)A_b`, `c_b = (1 − s)A_b(A_b + α_b)/(1 + α_b)`, `Cov = c_b(M2_b − (1 − s)μ_bμ_b')`.
+3. GQ: `G_t` split over the tract's block groups with a GQ address (`gq_ok`; a tract with GQ persons and none: all its block groups), `p^G` untilted. Constant in `U`: its mean is taken off `Y`, its covariance (beta-binomial split moments) added to each tract's block.
+4. `Y ~ N(m, Σ̂ + S_model)`, `Σ̂` diagonal, the publication's variances (zero cells `w·k`); no GVF, no composition inflation, no free shares and no cut totals.
+5. Fitted cells: the step 6 default problem's cells (`T0`'s base cells), no table totals, no B25001/B25002 (their means are known given `A_b`, `s`).
+6. Posterior: Laplace on `U` (`fit_cut_U`, `cut_information`, which ignore `ψ` here); block-group counts conditional on `U` and `Y` (to be built with the coverage test, with the `(1 − s)` and GQ terms).
+
+**GQ addresses** (Census Address Count Listing Files, Geography Division): per census block, the Master Address File's housing-unit and GQ address counts (GQ addresses, not persons). In Knox County 107 of 301 block groups have a GQ address in the 2020 Census file, 110 in December 2024. The ACS frame is a filtered extract of the MAF (D&M 2022 §3.6), so MAF housing-unit counts are not `A_b`; `gq_addresses.json` compares them with B25001 before any change to `A_b`.
 
 ### 7.4 Decisions for the user before building
 

@@ -256,14 +256,40 @@ def setup(args) -> None:
     pdef = s["pdef"]
     gq_cols = table_leaves(pdef.tract_constraints, GQ_TABLE)
     G_tract = np.rint(np.maximum(pdef.Y_T[:, gq_cols].sum(axis=1), 0.0)).astype(np.int64)
+    gq_ok, gq_note = gq_block_groups(args, s["bg_tract"], G_tract)
     frame = Frame(A=np.rint(np.maximum(total, 0.0)).astype(np.int64), G_tract=G_tract,
-                  bg_tract=s["bg_tract"], vacancy=float(vacant.sum() / total.sum()))
+                  bg_tract=s["bg_tract"], vacancy=float(vacant.sum() / total.sum()),
+                  gq_ok=gq_ok)
     unit_type = np.asarray(_G["atoms"].unit_type)
     logb = s["logb_zones"][:, 0]
     _G.update(frame=frame, tau_ref=tau_ref, unit_type=unit_type, logb=logb,
               log_base_hh=logb + np.asarray(s["H"] @ s["theta"], float).ravel(),
               hh=np.flatnonzero(unit_type == "household"),
-              gq=np.flatnonzero(unit_type != "household"))
+              gq=np.flatnonzero(unit_type != "household"), gq_note=gq_note)
+    print(f"GQ block groups (plan version 36): {gq_note}")
+
+
+def gq_block_groups(args, bg_tract: np.ndarray, G_tract: np.ndarray) -> tuple[np.ndarray, dict]:
+    """The block groups that may hold GQ persons (plan version 36): those
+    with a GQ address in either snapshot of ``gq_addresses.npz``
+    (``gq_address_inputs.py``); in a tract with GQ persons but no such block
+    group, all of its block groups (counted in the note)."""
+    s = drv._S
+    with np.load(args.inputs / str(args.puma) / "gq_addresses.npz") as z:
+        if not np.array_equal(z["bg_geoid"].astype(str),
+                              np.array(s["area_template"].block_groups)):
+            raise SystemExit("gq_addresses.npz's block groups are not the problem's")
+        ok = (z["gq_2020"] > 0) | (z["gq_2024"] > 0)
+    nT = G_tract.size
+    has = np.bincount(bg_tract, weights=ok.astype(float), minlength=nT) > 0
+    fallback = np.flatnonzero((G_tract > 0) & ~has)
+    ok = ok | np.isin(bg_tract, fallback)
+    gq_bg = np.bincount(bg_tract, weights=ok.astype(float), minlength=nT)
+    note = {"block_groups": int(ok.size), "may_hold_gq": int(ok.sum()),
+            "tracts_with_gq": int((G_tract > 0).sum()),
+            "tracts_fallback_all": int(fallback.size),
+            "gq_bgs_per_gq_tract": np.bincount(gq_bg[G_tract > 0].astype(int)).tolist()}
+    return ok, note
 
 
 def truth(c: float, m: float, k: int):

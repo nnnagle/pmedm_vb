@@ -18,8 +18,9 @@ is added for the frame.
 tract, the PUMA's vacancy rate ``s``):
 
 1. ``u_b`` per block group (all block groups, in order).
-2. GQ persons split across each tract's ``B_t`` block groups
-   (:func:`split_gq`): ``(G_b)_{b∈t} ~ DirMult(G_t, (β/B_t) 1)``.
+2. GQ persons split across each tract's ``B_t`` block groups that may hold
+   them (:func:`split_gq`; ``Frame.gq_ok``, plan version 36: those with a GQ
+   address): ``(G_b)_{b∈t} ~ DirMult(G_t, (β/B_t) 1)``, the others 0.
 3. Housing units, per block group: one Dirichlet-multinomial over the
    household atoms and the vacant atom,
    ``DirMult(A_b, α_b π_b)``, ``π_b = ((1 − s) p^H_b, s)``.
@@ -123,13 +124,15 @@ GQ_RESPONSE = 0.74
 class Frame:
     """The fixed frame (L3): ``A`` housing units per block group, ``G_tract``
     GQ persons per tract, ``bg_tract`` each block group's tract, ``vacancy``
-    the PUMA's vacancy rate ``s``, ``beta`` the GQ split's concentration."""
+    the PUMA's vacancy rate ``s``, ``beta`` the GQ split's concentration,
+    ``gq_ok`` the block groups that may hold GQ persons (``None``: all)."""
 
     A: np.ndarray
     G_tract: np.ndarray
     bg_tract: np.ndarray
     vacancy: float
     beta: float = BETA
+    gq_ok: np.ndarray | None = None
 
     def __post_init__(self):
         self.A = np.asarray(self.A, dtype=np.int64)
@@ -145,9 +148,19 @@ class Frame:
             raise ValueError("beta must be positive")
         if self.bg_tract.min() < 0 or self.bg_tract.max() >= self.G_tract.size:
             raise ValueError("bg_tract out of range")
-        has_bg = np.bincount(self.bg_tract, minlength=self.G_tract.size) > 0
+        if self.gq_ok is None:
+            self.gq_ok = np.ones(self.A.size, dtype=bool)
+        self.gq_ok = np.asarray(self.gq_ok, dtype=bool)
+        if self.gq_ok.shape != self.A.shape:
+            raise ValueError("gq_ok needs one entry per block group")
+        has_bg = np.bincount(self.bg_tract, weights=self.gq_ok.astype(float),
+                             minlength=self.G_tract.size) > 0
         if (self.G_tract[~has_bg] > 0).any():
-            raise ValueError("a tract with GQ persons has no block group")
+            raise ValueError("a tract with GQ persons has no block group that may hold them")
+
+    def gq_members(self, t: int) -> np.ndarray:
+        """Tract ``t``'s block groups that may hold GQ persons, in order."""
+        return np.flatnonzero((self.bg_tract == t) & self.gq_ok)
 
     @property
     def B(self) -> int:
@@ -216,11 +229,11 @@ def gq_probabilities(log_base_gq: np.ndarray, gq: np.ndarray) -> np.ndarray:
 
 
 def split_gq(frame: Frame, rng: np.random.Generator) -> np.ndarray:
-    """``(B,)``: each tract's GQ persons split across its block groups
-    (module notes, item 2)."""
+    """``(B,)``: each tract's GQ persons split across its block groups that
+    may hold them (module notes, item 2)."""
     out = np.zeros(frame.B, dtype=np.int64)
     for t in range(frame.G_tract.size):
-        members = np.flatnonzero(frame.bg_tract == t)
+        members = frame.gq_members(t)
         if frame.G_tract[t] == 0:
             continue
         out[members] = dirmult(int(frame.G_tract[t]), frame.beta,
