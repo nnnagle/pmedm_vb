@@ -46,6 +46,7 @@ a tract, so the tract rows carry none of it.
 
 from __future__ import annotations
 
+import copy
 import time
 
 import numpy as np
@@ -136,7 +137,7 @@ class FrameLikelihood(TractShareLikelihood):
         mu_s, V_s = mu[self.src], V[np.ix_(self.src, self.src)]
         outer = np.outer(mu_s, mu_s)
         EG = np.zeros(self.area.B)
-        blocks = []
+        blocks, splits = [], []
         for t, tract in enumerate(self.tracts):
             n = tract["rows"].size
             blk = np.zeros((n, n))
@@ -146,6 +147,7 @@ class FrameLikelihood(TractShareLikelihood):
                 if not ok:
                     raise ValueError(f"tract {t} has GQ persons and no block group may hold them")
                 mean, var, cov, ec = split_moments(G_tract[t], len(ok), beta, a)
+                splits.append({"members": ok, "mean": mean, "var": var, "cov": cov, "ec": ec})
                 for j in ok:
                     EG[members[j]] = mean
                     lj = tract["local"][j]
@@ -153,9 +155,12 @@ class FrameLikelihood(TractShareLikelihood):
                     for k in ok:
                         if k != j:
                             blk[np.ix_(lj, tract["local"][k])] += cov * outer
+            else:
+                splits.append(None)
             blocks.append(0.5 * (blk + blk.T))
         self.gq_mean = self.stack_weighted(np.repeat(mu[:, None], self.area.B, axis=1), EG)
-        self.gq_blocks, self.gq_expected = blocks, EG
+        self.gq_blocks, self.gq_expected, self.gq_splits = blocks, EG, splits
+        self.gq_mu, self.gq_V = mu, V
         self.Y_fit = self.area.Y - self.gq_mean
 
     def sigma_block(self, t: int) -> np.ndarray:
@@ -244,6 +249,67 @@ class FrameLikelihood(TractShareLikelihood):
             J[np.ix_(self.local_rows(b), np.arange(b * K, (b + 1) * K))] = ev.n[b] * Cb[self.src]
         return J
 
+    def with_data(self, Y: np.ndarray) -> FrameLikelihood:
+        """A shallow copy fitted to other data ``Y`` (the area's rows), the
+        same ``Σ`` and model."""
+        out = copy.copy(self)
+        Y = np.asarray(Y, float)
+        if Y.shape != self.area.Y.shape:
+            raise ValueError("Y must have the area's rows")
+        out.Y_fit = Y - self.gq_mean
+        return out
+
+
+def frame_conditional_moments(engine: FrameLikelihood, ev: FreeShareEvaluation,
+                              cells: np.ndarray) -> dict:
+    """Per block group, the conditional mean and variance of its counts in
+    the base ``cells`` (households and GQ persons) given ``Y`` and ``U`` (the
+    ``U`` of ``ev``), and their means given ``U`` alone (module notes; derived
+    here): with ``K_b = Cov(T0'x_b, Y_t)`` on its tract's rows,
+
+        E = E[T0'x_b] + K_b [S⁻¹(Y − m)]_t,    Var = diag Cov(T0'x_b) − diag(K_b [S⁻¹]_tt K_b'),
+
+    ``Cov(T0'x_b, Y_t)`` the household part ``c_b (M2_b − ρ μ_b μ_b')`` on
+    ``b``'s own positions and the GQ part on each GQ member's. ``negative``:
+    conditional variances below 0 (set to 0)."""
+    pairs, B, rho = engine.pairs, engine.area.B, engine.rho
+    cells = np.asarray(cells)
+    src = engine.src
+    Pu = pairs.aggregate(ev.p)
+    Wp = pairs.second_moments(Pu)
+    inverses = engine.tract_inverses(ev)
+    muG, VG = engine.gq_mu, engine.gq_V
+    outerG = np.outer(muG[cells], muG[src])
+    VG_rows = VG[np.ix_(cells, src)]
+    C = cells.size
+    mean, var, prior = np.zeros((B, C)), np.zeros((B, C)), np.zeros((B, C))
+    negative = 0
+    for t, tract in enumerate(engine.tracts):
+        rows = tract["rows"]
+        r_t, inv = ev.r[rows], inverses[t]
+        split = engine.gq_splits[t]
+        for j, b in enumerate(tract["members"]):
+            K = np.zeros((C, rows.size))
+            mu = ev.mu[:, b]
+            cb = ev.c[b]
+            M2 = pairs.unpack(Wp[:, b])
+            d = cb * (np.diag(M2)[cells] - rho * mu[cells] ** 2)
+            K[:, tract["local"][j]] += cb * (M2[np.ix_(cells, src)] - rho * np.outer(mu[cells],
+                                                                                      mu[src]))
+            pm = ev.n[b] * mu[cells]
+            if split is not None and j in split["members"]:
+                pm = pm + split["mean"] * muG[cells]
+                d = d + split["ec"] * np.diag(VG)[cells] + split["var"] * muG[cells] ** 2
+                for k in split["members"]:
+                    blockG = (split["ec"] * VG_rows + split["var"] * outerG if k == j
+                              else split["cov"] * outerG)
+                    K[:, tract["local"][k]] += blockG
+            v = d - np.einsum("ij,ij->i", K @ inv, K)
+            constant = d <= 1e-12 * np.maximum(np.abs(pm), 1.0)
+            negative += int(((v < 0) & ~constant).sum())
+            mean[b], var[b], prior[b] = pm + K @ r_t, np.maximum(v, 0.0), pm
+    return {"mean": mean, "var": var, "prior_mean": prior, "negative": negative}
+
 
 def frame_engine(area: AreaInputs, H: np.ndarray, theta: np.ndarray, G: np.ndarray,
                  log_base: np.ndarray, household: np.ndarray, pairs: PairOperator,
@@ -264,4 +330,5 @@ def frame_engine(area: AreaInputs, H: np.ndarray, theta: np.ndarray, G: np.ndarr
                            gq_ok, beta)
 
 
-__all__ = ["FrameLikelihood", "betabinom_pmf", "dirmult_weight", "frame_engine", "split_moments"]
+__all__ = ["FrameLikelihood", "betabinom_pmf", "dirmult_weight", "frame_conditional_moments",
+           "frame_engine", "split_moments"]

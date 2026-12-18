@@ -1,6 +1,6 @@
 """The generative pathway's simulator and its checks (``PLAN_generative.md``
 version 24, §6; G9 version 30, §7.6; R1 version 32, §7.7; R2 version 34,
-§7.8). This version: G1–G9, V1, R1 and R2 (layers L0–L6,
+§7.8; C0/C1 version 37, §7.10). This version: G1–G9, V1, R1, R2, C0 and C1 (layers L0–L6,
 :mod:`pmedm_vb.latent.generative`).
 
     python experiments/latent/generative.py <step6_stage2.py's arguments> \\
@@ -163,6 +163,19 @@ vacancy rate the PUMA's published vacant over total.
   their tract's median; R2e: the household weights over their median (real:
   the PUMS's; simulated: the final weights); histograms in ratio bins.
   Reported.
+* **C0, C1** (``--checks c``; coverage at the true parameters; plan version
+  37, §7.10): per setting, ``--c-draws`` replicates, each a new population
+  (with ``gq_addresses.npz``'s GQ restriction), sample and weights. C1 fits
+  :mod:`~pmedm_vb.latent.frame_model` to the sample's estimates of the step 6
+  default problem's cells with the zero rule (``Σ̂`` diagonal); C0 to the
+  true counts in the same rows plus ``N(0, Σ̂)``. θ, τ, κ at the truth; the
+  MAP of ``U``, its Laplace sd and ``--c-udraws`` draws; each block group's
+  cell counts from the mixture of the conditional Gaussians given ``U`` and
+  ``Y``, scored against the population (PIT for the 50% and 90% intervals,
+  standardized error for the msse and ``|z| > 3``), by group (household-only
+  cells; GQ cells in block groups that may and may not hold GQ) and by the
+  truth's expected count. ``U``'s z over block groups with housing units.
+  Reported against handoff §8's bands.
   G5's bias and G6 split the functionals' cells by whether the truth has GQ
   persons in them, and G5 lists the cells with the largest |z|. Diagnostics
   (reported, not the design): ``--fpc single`` uses one tract finite
@@ -179,6 +192,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from itertools import pairwise
 from pathlib import Path
 
@@ -1961,6 +1975,192 @@ def r2(out, settings, args) -> None:
     out("R2 reported")
 
 
+# --------------------------------------------------------------------------
+# C0, C1: coverage at the true parameters (plan §7.10, version 37)
+# --------------------------------------------------------------------------
+
+TAG_C = 912
+C_BINS = (-np.inf, 1.0, 3.0, 10.0, 30.0, np.inf)
+C_LABELS = ("<1", "1-3", "3-10", "10-30", "30+")
+C_GROUPS = ("household-only cells", "GQ cells, block groups that may hold GQ",
+            "GQ cells, block groups that may not")
+C_BANDS = {"cov50": (0.42, 0.58), "cov90": (0.85, 0.95), "msse": (0.8, 1.25), "tail": (0.0, 0.01)}
+
+
+def c_publication(units, smp, W, frame, T0, persons, area):
+    """C1's data on ``area``'s rows: the base cells estimated (L5), the
+    zero rule (L6: ``w·k``, k by the area's estimated persons), ``Σ̂``'s
+    diagonal; ``floored``: nonzero estimates with no replicate variance
+    (given 1)."""
+    from pmedm_vb.latent.generative import estimate, k_value, zero_count_weight
+
+    cols = area.columns
+    Gx = sp.hstack([sp.csr_matrix(T0), sp.csr_matrix(persons[:, None])]).tocsr()
+    e = estimate(units, smp, W, Gx, frame)
+    pc = T0.shape[1]
+    w, _ = zero_count_weight(units, smp, W, persons)
+    kB, kT = w * k_value(e.Y_B[:, pc]), w * k_value(e.Y_T[:, pc])
+    YT, vT = e.Y_T[:, cols.tract_src], e.v_T[:, cols.tract_src]
+    YB, vB = e.Y_B[:, cols.bg_src], e.v_B[:, cols.bg_src]
+    vT = np.where(YT == 0, kT[:, None], vT)
+    vB = np.where(YB == 0, kB[:, None], vB)
+    Y = np.concatenate([YT.T.ravel(), YB.T.ravel()])
+    v = np.concatenate([vT.T.ravel(), vB.T.ravel()])
+    floored = int((v <= 0).sum())
+    return Y, np.where(v <= 0, 1.0, v), floored, w
+
+
+def c_fit(engine, tau, theta0, n_draws, rng):
+    """The MAP of ``U``, its Laplace sd, and ``n_draws`` Laplace draws."""
+    from scipy.linalg import cho_factor, cho_solve, cholesky, solve_triangular
+
+    from pmedm_vb.latent.free_shares import cut_information, fit_cut_U
+
+    B, K = engine.area.B, engine.K
+    fit, _ = fit_cut_U(engine, theta0, tau, np.zeros(B - 1), optimizers=("gn",))
+    ev = engine.evaluate(theta0, fit.U, gradient=False)
+    info = cut_information(engine, ev, tau)
+    sd = np.sqrt(np.diag(cho_solve(cho_factor(info, lower=True), np.eye(info.shape[0]))))
+    R = cholesky(info, lower=False)
+    draws = fit.U.ravel()[:, None] + solve_triangular(R, rng.standard_normal((B * K, n_draws)),
+                                                      lower=False)
+    return fit, sd.reshape(B, K), draws.T.reshape(n_draws, B, K)
+
+
+def c_counts(engine, theta0, Us, cells, truth):
+    """Per cell, the posterior's PIT of the truth and its standardized error
+    (the mixture over the ``U`` draws of the conditional Gaussians);
+    ``degenerate``: no predictive variance."""
+    from scipy.special import ndtr
+
+    from pmedm_vb.latent.frame_model import frame_conditional_moments
+
+    pit = np.zeros(truth.shape)
+    m1, m2, vbar = np.zeros(truth.shape), np.zeros(truth.shape), np.zeros(truth.shape)
+    negative = 0
+    for U in Us:
+        ev = engine.evaluate(theta0, U, gradient=False)
+        cm = frame_conditional_moments(engine, ev, cells)
+        mu, var = cm["mean"], cm["var"]
+        negative += cm["negative"]
+        sd = np.sqrt(var)
+        live = sd > 0
+        z = np.where(live, (truth - mu) / np.where(live, sd, 1.0), 0.0)
+        pit += np.where(live, ndtr(z), np.where(truth > mu, 1.0, np.where(truth < mu, 0.0, 0.5)))
+        m1 += mu
+        m2 += mu * mu
+        vbar += var
+    n = len(Us)
+    pit /= n
+    mean = m1 / n
+    total = vbar / n + np.maximum(m2 / n - mean ** 2, 0.0)
+    degenerate = total <= 1e-12
+    z = np.where(degenerate, 0.0, (truth - mean) / np.sqrt(np.where(degenerate, 1.0, total)))
+    return pit, z, degenerate, negative
+
+
+def c_report(out, arm: str, scores: dict) -> None:
+    """The scores by group and expected-count bin (§8's bands; reported)."""
+    pit, z, expct, group = (np.concatenate(scores[k]) for k in ("pit", "z", "expected", "group"))
+
+    def line(label, on):
+        n = int(on.sum())
+        if n == 0:
+            return f"    {label:>7}: no cells"
+        vals = {"cov50": float((np.abs(pit[on] - 0.5) <= 0.25).mean()),
+                "cov90": float((np.abs(pit[on] - 0.5) <= 0.45).mean()),
+                "msse": float(np.mean(z[on] ** 2)), "tail": float((np.abs(z[on]) > 3).mean())}
+        flags = [k for k, (lo, hi) in C_BANDS.items() if not lo <= vals[k] <= hi]
+        return (f"    {label:>7}: n {n:7d}  cov50 {vals['cov50']:.3f}  cov90 {vals['cov90']:.3f}  "
+                f"msse {vals['msse']:6.3f}  |z|>3 {vals['tail']:.4f}  "
+                f"{'outside: ' + ', '.join(flags) if flags else 'in bands'}")
+
+    bins = np.digitize(expct, C_BINS[1:-1])
+    for g, name in enumerate(C_GROUPS):
+        out(f"  {arm}, {name}:")
+        on = group == g
+        out(line("all", on))
+        for i, lab in enumerate(C_LABELS):
+            out(line(lab, on & (bins == i)))
+
+
+def coverage(out, settings, args) -> None:
+    """C0 and C1 (plan §7.10)."""
+    from pmedm_vb.latent.frame_model import frame_conditional_moments, frame_engine
+    from pmedm_vb.latent.generative import controls, draw_sample, frame_units, weight
+    from pmedm_vb.latent.tract_shares import diagonal_sigma, with_tables
+
+    g, s = _G, drv._S
+    out("=== C0/C1: coverage at the true parameters (plan §7.10) ===")
+    out(f"  GQ block groups: {g['gq_note']}")
+    frame, tmp = g["frame"], s["area_template"]
+    T0 = sp.csr_matrix(s["T0"])
+    bands, inst = weighting_inputs()
+    hh = g["unit_type"] == "household"
+    persons = np.where(hh, bands.sum(axis=1), 1.0)      # as publication()'s
+    cells = tmp.columns.bg_src
+    gq_cell = np.asarray(abs(T0[~hh]).sum(axis=0)).ravel()[cells] > 0
+    B, K = frame.B, s["H"].shape[1]
+    theta0 = np.zeros(K)
+    out(f"  block groups {B}, tracts {frame.G_tract.size}, block-group cells {cells.size} "
+        f"(GQ cells {int(gq_cell.sum())}), tract cells {tmp.columns.tract_src.size}, U "
+        f"{B} x {K}; {args.c_draws} replicates per arm, {args.c_udraws} Laplace draws of U")
+    group = np.where(~gq_cell[None, :], 0, np.where(frame.gq_ok[:, None], 1, 2))
+    group = np.broadcast_to(group, (B, cells.size))
+    live_U = frame.A > 0
+    for c, m in settings:
+        tag = f"c{c:g}-t{m:g}"
+        tau, kappa = m * g["tau_ref"], c * s["n_A"]
+        out()
+        out(f"--- {tag}: tau {tau:.4f}, kappa {kappa:.1f} ---")
+        sc = {arm: {k: [] for k in ("pit", "z", "expected", "group", "uz")} for arm in ("C0", "C1")}
+        notes = {"floored": 0, "negative": 0, "degenerate": 0, "not_converged": 0}
+        for k in range(args.c_draws):
+            t0 = time.perf_counter()
+            rng = np.random.default_rng([args.seed, TAG_C, round(c * 1000), round(m * 1000), k])
+            pop = truth(c, m, k + 1)
+            units = frame_units(pop)
+            ctl = controls(pop, units, frame, bands, inst)
+            smp = draw_sample(units, frame.bg_tract, rng)
+            W = weight(units, smp, frame, ctl, bands, inst)
+            Y1, v, floored, _ = c_publication(units, smp, W, frame, T0, persons, tmp)
+            notes["floored"] += floored
+            area = with_tables(tmp, Y1, diagonal_sigma(v, 0.0), tmp.households, tmp.gq)
+            eng = frame_engine(area, s["H"], s["theta"], s["H"], g["logb"], hh, s["pairs"],
+                               frame.A, frame.vacancy, kappa, frame.units, frame.G_tract,
+                               frame.gq_ok, frame.beta)
+            X = np.asarray((pop.counts() @ T0).todense())          # (B, J0)
+            truth_x = X[:, cells]
+            ev_true = eng.evaluate(theta0, pop.U, gradient=False)
+            expected = frame_conditional_moments(eng, ev_true, cells)["prior_mean"]
+            # C0: the true counts in area's rows, measured with N(0, Σ̂) exactly
+            XT = np.zeros((frame.G_tract.size, X.shape[1]))
+            np.add.at(XT, frame.bg_tract, X)
+            rows = np.concatenate([XT[:, tmp.columns.tract_src].T.ravel(), truth_x.T.ravel()])
+            Y0 = rows + np.sqrt(v) * rng.standard_normal(v.size)
+            for arm, e in (("C0", eng.with_data(Y0)), ("C1", eng)):
+                fit, sd, Us = c_fit(e, tau, theta0, args.c_udraws, rng)
+                notes["not_converged"] += int(not fit.converged)
+                sc[arm]["uz"].append(((pop.U - fit.U) / sd)[live_U].ravel())
+                pit, z, degenerate, negative = c_counts(e, theta0, Us, cells, truth_x)
+                notes["negative"] += negative
+                notes["degenerate"] += int(degenerate.sum())
+                keep = ~degenerate
+                for key, val in (("pit", pit), ("z", z), ("expected", expected),
+                                 ("group", group)):
+                    sc[arm][key].append(np.asarray(val)[keep])
+            out(f"  replicate {k + 1}/{args.c_draws}: {time.perf_counter() - t0:.0f} s")
+        out(f"  notes: {notes} (floored: nonzero estimates with no replicate variance, given 1; "
+            "negative: conditional variances below 0, set to 0; degenerate: cells with no "
+            "predictive variance, left out)")
+        for arm in ("C0", "C1"):
+            uz = np.concatenate(sc[arm]["uz"])
+            out(f"  {arm}, U (block groups with housing units): z mean {uz.mean():.3f}, sd "
+                f"{uz.std():.3f} ({'in band' if 0.9 <= uz.std() <= 1.1 else 'outside 0.9-1.1'}),"
+                f" |z|>3 {(np.abs(uz) > 3).mean():.4f}")
+            c_report(out, arm, sc[arm])
+
+
 def concentration(out, P_truth, U_truth, live, m_truth) -> None:
     """G2's report: how concentrated ``p^H_b`` is (module notes)."""
     from pmedm_vb.latent.generative import household_probabilities
@@ -1991,13 +2191,17 @@ def main() -> None:
             action.required, action.default = False, "final"
     parser.add_argument("--settings", nargs="+", required=True, help="c:m pairs")
     parser.add_argument("--checks", nargs="+", choices=("g1", "g2", "g3", "g4", "g5", "g6", "g7", "g8", "v1",
-                                                  "g9", "r1", "r2"), required=True)
+                                                  "g9", "r1", "r2", "c"), required=True)
     parser.add_argument("--redraws", type=int, default=400,
                         help="G3–G6's sample redraws per setting")
     parser.add_argument("--report", type=Path, required=True)
     parser.add_argument("--g9-draws", type=int, default=20, help="G9's samples per setting")
     parser.add_argument("--r1-draws", type=int, default=20, help="R1's samples per setting")
     parser.add_argument("--r2-draws", type=int, default=20, help="R2's samples per setting")
+    parser.add_argument("--c-draws", type=int, default=20,
+                        help="C0/C1's replicates (population, sample, data) per setting")
+    parser.add_argument("--c-udraws", type=int, default=200,
+                        help="C0/C1's Laplace draws of U per fit")
     parser.add_argument("--combos", type=int, default=20,
                         help="G2's random combinations of the functionals")
     parser.add_argument("--batches", type=int, default=50, help="G2's batches of the draws")
@@ -2033,7 +2237,7 @@ def main() -> None:
     for name in args.checks:
         out()
         {"g1": g1, "g2": g2, "g3": g3, "g4": g4, "g5": g5, "g6": g6, "g7": g7, "g8": g8,
-         "v1": v1, "g9": g9, "r1": r1, "r2": r2}[name](out, settings, args)
+         "v1": v1, "g9": g9, "r1": r1, "r2": r2, "c": coverage}[name](out, settings, args)
     out()
     out("done")
 

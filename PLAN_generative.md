@@ -1,6 +1,6 @@
 # Plan: a fully generative model (branch `generative-model`)
 
-> **Status: approved (version 9), amended through version 36.** Change it only when the plan itself
+> **Status: approved (version 9), amended through version 37.** Change it only when the plan itself
 > changes, and record each change below.
 >
 > | version | date | change |
@@ -41,6 +41,7 @@
 | 34 | 2026-12-14 | Discussion (the user): real weights vary more partly because the ACS rakes to PEP totals, not the truth (no PEP-error model wanted); modelling weights from outside the data is not calibratable, and the published unweighted counts do not help (B00001/B00002 at block group end with 2014–2018 and are rounded to tens; B98001 is county and up only; PUMAs can split counties; the counts may carry noise). §7.8 R2 built (the user: "build R2"): whether the data reveal weights (lumpy) or their modes (multimodal); R1's real loading moved to `real_blocks` (R1's mock output unchanged); mock-tested |
 | 35 | 2026-12-18 | R2 (commit b415a93, seed 2, `c` 2, `m` 0.5, 20 samples), reported. Real: 59 block groups, 67 household cells, 717 singles (`n_eff` ≤ 1.3). R2a/b, share of pairs of singles with equal estimates: one block group and one household (ρ ≥ 0.9) real 0.73 (140 pairs), simulated 0.96; one block group, two households real 0.065, one tract other block groups 0.047, other tracts 0.040 (simulated 0.41, 0.42, 0.28: its weights nearly two-valued). So real weights barely repeat exactly between households: not lumpy. Why 27% of real one-household pairs differ is not established. R2c, cells with `n_eff` 1.5–2.5 as the sum of two singles: real own 0.74 (with `v̂` 0.66) against null 0.53 (0.43); simulated 0.78 (0.78) against 0.64 (0.62); real signal present but the chance rate high. R2d/e: real singles over their tract's median spread 0.5–3.3 with a long tail, one broad mode at 0.8–1.2 and a flat shoulder 1.5–3.3, no CAPI mode; the PUMS weights over their median alike (0.5–1.6, tail past 4); simulated two spikes (0.8–1.1 and 2.5–3.0). So real weights look continuous and right-skewed, neither lumpy nor clearly multimodal, and the singles and the PUMS agree on the shape |
 | 36 | 2026-12-18 | The inference model changed to the simulator's structure (the user: "change the model to the simulator's structure"; approved with totals and B25001/B25002 out of the fit and Laplace on `U`), §7.9. GQ addresses (the user: "Add GQ restriction"): the simulator's and the model's GQ split restricted to block groups with a GQ address in the Census Address Count Listing Files (2020 Census and December 2024 snapshots), `gq_address_inputs.py`; `Frame.gq_ok`. Every earlier check ran without it. `frame_model.py` built; gradient and Jacobian against finite differences, means and covariances against 40,000 simulator draws (toy, κ 50 and 3), all within Monte Carlo error |
+| 37 | 2026-12-18 | GQ addresses for PUMA 4701502 (the user's run): 20 of 59 block groups have a GQ address in either snapshot (19 in 2020, 18 in 2024; 28 addresses each); MAF housing units 43,940 (2020) and 45,756 (2024) against B25001's 44,809, by block group MAF/B25001 q0.05–q0.95 0.79–1.34 (2020), 0.80–1.38 (2024), quartiles 0.90–1.11 (2020); `A_b` stays B25001. §7.10 C0/C1 approved (the user: "Approve the plan", with scores split into household-only and GQ cells) and built: `frame_conditional_moments` (toy: residual variance over conditional variance 0.99–1.03 in 20,000 draws), `--checks c`; mock-tested (C0 in bands; C1 not, a mock of 6 block groups) |
 >
 > "Derived here" marks derivations made for this project, not taken from
 > the literature. "From memory" marks a literature claim not yet checked
@@ -562,6 +563,15 @@ The inference model with the simulator's structure, `src/pmedm_vb/latent/frame_m
 6. Posterior: Laplace on `U` (`fit_cut_U`, `cut_information`, which ignore `ψ` here); block-group counts conditional on `U` and `Y` (to be built with the coverage test, with the `(1 − s)` and GQ terms).
 
 **GQ addresses** (Census Address Count Listing Files, Geography Division): per census block, the Master Address File's housing-unit and GQ address counts (GQ addresses, not persons). In Knox County 107 of 301 block groups have a GQ address in the 2020 Census file, 110 in December 2024. The ACS frame is a filtered extract of the MAF (D&M 2022 §3.6), so MAF housing-unit counts are not `A_b`; `gq_addresses.json` compares them with B25001 before any change to `A_b`.
+
+### 7.10 C0/C1: coverage at the true parameters (version 37)
+
+**What it evaluates.** Whether the frame model's posterior is calibrated when everything but the data is known: θ, τ, `c` at the truth, the model fitted to a simulated publication, its intervals scored against the simulated population. C0 fits the true counts measured with exactly the model's Gaussian error (`Y0 = D x + N(0, Σ̂)`), so it tests the computation (the Gaussian collapse of the Dirichlet-multinomials, Laplace on `U`, the conditional Gaussian of the counts); C1 fits the simulated survey's estimates. If C0 passes and C1 fails, the failure is in the likelihood's description of the published data.
+
+1. Per replicate (`--c-draws`, default 20; setting `c` 2, `m` 0.5): a new population, sample and weights; C1's data the estimates of the step 6 default problem's cells (tract and block-group rows) with L6's zero rule, `Σ̂` their diagonal (a nonzero estimate without replicate variance gets 1, counted).
+2. Fit: `frame_engine` at the truth; the MAP of `U` (`fit_cut_U`, Gauss–Newton L-BFGS), its Laplace sd, `--c-udraws` (200) draws.
+3. Counts: per block group and block-group cell (households and GQ persons), the mixture over the draws of the conditional Gaussian given `U` and `Y` (`frame_conditional_moments`); the truth's PIT (50% interval `|PIT − ½| ≤ ¼`, 90% `≤ 0.45`) and standardized error (mixture mean and variance); cells with no predictive variance left out (counted).
+4. Scores by group (household-only cells: no GQ atom in the cell; GQ cells in block groups that may hold GQ; GQ cells in those that may not) and by the truth's expected count (`<1, 1–3, 3–10, 10–30, 30+`): 50% and 90% coverage, msse, share `|z| > 3` against handoff §8's bands; `U`'s z (block groups with housing units) sd against 0.9–1.1. Reported, no decision rule.
 
 ### 7.4 Decisions for the user before building
 
