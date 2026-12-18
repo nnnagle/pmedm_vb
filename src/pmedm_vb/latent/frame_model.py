@@ -47,6 +47,7 @@ a tract, so the tract rows carry none of it.
 from __future__ import annotations
 
 import copy
+import re
 import time
 
 import numpy as np
@@ -197,7 +198,11 @@ class FrameLikelihood(TractShareLikelihood):
                 V -= rho * np.outer(mu[:, b], mu[:, b])
                 local = tract["local"][j]
                 Bt[np.ix_(local, local)] += c[b] * V[np.ix_(self.src, self.src)]
-            factors.append(cho_factor(Bt, lower=True, overwrite_a=True, check_finite=False))
+            try:
+                factors.append(cho_factor(Bt, lower=True, overwrite_a=False,
+                                          check_finite=False))
+            except np.linalg.LinAlgError as err:
+                raise np.linalg.LinAlgError(self.diagnose(t, Bt, str(err))) from err
         X, K_factor = [None] * len(factors), None
         logdet = sum(2.0 * float(np.log(np.diag(f[0])).sum()) for f in factors)
         if self.Lr is not None:
@@ -248,6 +253,30 @@ class FrameLikelihood(TractShareLikelihood):
                   - np.outer(ev.mu[:, b], gbar))
             J[np.ix_(self.local_rows(b), np.arange(b * K, (b + 1) * K))] = ev.n[b] * Cb[self.src]
         return J
+
+    def diagnose(self, t: int, Bt: np.ndarray, message: str) -> str:
+        """Why tract ``t``'s block failed: per part (``Σ``'s diagonal, GQ,
+        households) its smallest eigenvalue and whether it is finite, and the
+        failing local row's values."""
+        tract = self.tracts[t]
+        d = self.d[tract["rows"]]
+        G = self.gq_blocks[t]
+        Hh = Bt - np.diag(d) - G
+        parts = []
+        for name, P in (("Sigma diag", np.diag(d)), ("GQ", G), ("households", Hh), ("all", Bt)):
+            fin = bool(np.isfinite(P).all())
+            ev = float(np.linalg.eigvalsh(P).min()) if fin else float("nan")
+            parts.append(f"{name}: finite {fin}, min eigenvalue {ev:.4g}")
+        m = re.search(r"(\d+)-th", message) or re.search(r"info = \[(\d+)\]", message)
+        row = ""
+        if m:
+            i = int(m.group(1)) - 1
+            J_T = self.area.J_T
+            where = (f"tract cell {self.area.tract_cells[i]!r}" if i < J_T else
+                     f"local row {i} (block-group cell)")
+            row = (f"; failing row {i}, {where}: Sigma {d[i]:.4g}, GQ {G[i, i]:.4g}, "
+                   f"households {Hh[i, i]:.4g}, Y {self.area.Y[tract['rows'][i]]:.6g}")
+        return f"tract {t} ({self.area.tracts[t]}): {message}; " + "; ".join(parts) + row
 
     def with_data(self, Y: np.ndarray) -> FrameLikelihood:
         """A shallow copy fitted to other data ``Y`` (the area's rows), the

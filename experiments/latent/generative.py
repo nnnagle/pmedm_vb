@@ -1984,14 +1984,16 @@ C_BINS = (-np.inf, 1.0, 3.0, 10.0, 30.0, np.inf)
 C_LABELS = ("<1", "1-3", "3-10", "10-30", "30+")
 C_GROUPS = ("household-only cells", "GQ cells, block groups that may hold GQ",
             "GQ cells, block groups that may not")
+C_V_TINY = 1e-9             # a replicate variance this small relative to Ŷ² is rounding
 C_BANDS = {"cov50": (0.42, 0.58), "cov90": (0.85, 0.95), "msse": (0.8, 1.25), "tail": (0.0, 0.01)}
 
 
 def c_publication(units, smp, W, frame, T0, persons, area):
     """C1's data on ``area``'s rows: the base cells estimated (L5), the
     zero rule (L6: ``w·k``, k by the area's estimated persons), ``Σ̂``'s
-    diagonal; ``floored``: nonzero estimates with no replicate variance
-    (given 1)."""
+    diagonal; ``floored``: nonzero estimates with no replicate variance up
+    to rounding (``v ≤ C_V_TINY·max(Ŷ², 1)``; cells the weighting controls
+    exactly), given 1."""
     from pmedm_vb.latent.generative import estimate, k_value, zero_count_weight
 
     cols = area.columns
@@ -2006,8 +2008,8 @@ def c_publication(units, smp, W, frame, T0, persons, area):
     vB = np.where(YB == 0, kB[:, None], vB)
     Y = np.concatenate([YT.T.ravel(), YB.T.ravel()])
     v = np.concatenate([vT.T.ravel(), vB.T.ravel()])
-    floored = int((v <= 0).sum())
-    return Y, np.where(v <= 0, 1.0, v), floored, w
+    low = v <= C_V_TINY * np.maximum(Y * Y, 1.0)          # no replicate variance, up to rounding
+    return Y, np.where(low, 1.0, v), int(low.sum()), w
 
 
 def c_fit(engine, tau, theta0, n_draws, rng):
@@ -2150,7 +2152,7 @@ def coverage(out, settings, args) -> None:
                                  ("group", group)):
                     sc[arm][key].append(np.asarray(val)[keep])
             out(f"  replicate {k + 1}/{args.c_draws}: {time.perf_counter() - t0:.0f} s")
-        out(f"  notes: {notes} (floored: nonzero estimates with no replicate variance, given 1; "
+        out(f"  notes: {notes} (floored: estimates with no replicate variance up to rounding, given 1; "
             "negative: conditional variances below 0, set to 0; degenerate: cells with no "
             "predictive variance, left out)")
         for arm in ("C0", "C1"):
