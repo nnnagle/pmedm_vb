@@ -1984,6 +1984,8 @@ C_BINS = (-np.inf, 1.0, 3.0, 10.0, 30.0, np.inf)
 C_LABELS = ("<1", "1-3", "3-10", "10-30", "30+")
 C_GROUPS = ("household-only cells", "GQ cells, block groups that may hold GQ",
             "GQ cells, block groups that may not")
+C_ARMS = ("C0", "C1", "C1-indep", "C1-noT")
+C_DROP = 1e12               # C1-noT: a row with this variance carries no information
 C_V_TINY = 1e-9             # a replicate variance this small relative to Ŷ² is rounding
 C_BANDS = {"cov50": (0.42, 0.58), "cov90": (0.85, 0.95), "msse": (0.8, 1.25), "tail": (0.0, 0.01)}
 
@@ -2029,15 +2031,19 @@ def c_fit(engine, tau, theta0, n_draws, rng):
     return fit, sd.reshape(B, K), draws.T.reshape(n_draws, B, K)
 
 
-def c_counts(engine, theta0, Us, cells, truth):
-    """Per cell, the posterior's PIT of the truth and its standardized error
-    (the mixture over the ``U`` draws of the conditional Gaussians);
-    ``degenerate``: no predictive variance."""
+def c_counts(engine, theta0, Us, cells, truth, rng):
+    """Per cell, the posterior's randomized PIT of the truth and its
+    standardized error (the mixture over the ``U`` draws of the conditional
+    Gaussians); ``degenerate``: no predictive variance. The truth is an
+    integer: the PIT is drawn uniformly between the mixture's CDF at
+    ``x − ½`` and ``x + ½`` (the randomized PIT of Czado, Gneiting and Held
+    2009, *Biometrics*, for count data, applied here to the Gaussian
+    discretized with a continuity correction; that discretization is ours)."""
     from scipy.special import ndtr
 
     from pmedm_vb.latent.frame_model import frame_conditional_moments
 
-    pit = np.zeros(truth.shape)
+    lo, hi = np.zeros(truth.shape), np.zeros(truth.shape)
     m1, m2, vbar = np.zeros(truth.shape), np.zeros(truth.shape), np.zeros(truth.shape)
     negative = 0
     for U in Us:
@@ -2047,13 +2053,15 @@ def c_counts(engine, theta0, Us, cells, truth):
         negative += cm["negative"]
         sd = np.sqrt(var)
         live = sd > 0
-        z = np.where(live, (truth - mu) / np.where(live, sd, 1.0), 0.0)
-        pit += np.where(live, ndtr(z), np.where(truth > mu, 1.0, np.where(truth < mu, 0.0, 0.5)))
+        safe = np.where(live, sd, 1.0)
+        for acc, x in ((lo, truth - 0.5), (hi, truth + 0.5)):
+            acc += np.where(live, ndtr((x - mu) / safe), (x >= mu).astype(float))
         m1 += mu
         m2 += mu * mu
         vbar += var
     n = len(Us)
-    pit /= n
+    lo, hi = lo / n, hi / n
+    pit = lo + rng.random(truth.shape) * (hi - lo)
     mean = m1 / n
     total = vbar / n + np.maximum(m2 / n - mean ** 2, 0.0)
     degenerate = total <= 1e-12
@@ -2063,7 +2071,8 @@ def c_counts(engine, theta0, Us, cells, truth):
 
 def c_report(out, arm: str, scores: dict) -> None:
     """The scores by group and expected-count bin (§8's bands; reported)."""
-    pit, z, expct, group = (np.concatenate(scores[k]) for k in ("pit", "z", "expected", "group"))
+    pit, z, expct, group, yzero = (np.concatenate(scores[k])
+                                   for k in ("pit", "z", "expected", "group", "yzero"))
 
     def line(label, on):
         n = int(on.sum())
@@ -2082,12 +2091,14 @@ def c_report(out, arm: str, scores: dict) -> None:
         out(f"  {arm}, {name}:")
         on = group == g
         out(line("all", on))
+        out(line("Ŷ = 0", on & yzero))
+        out(line("Ŷ > 0", on & ~yzero))
         for i, lab in enumerate(C_LABELS):
             out(line(lab, on & (bins == i)))
 
 
 def coverage(out, settings, args) -> None:
-    """C0 and C1 (plan §7.10)."""
+    """C0, C1, C1-indep and C1-noT (plan §7.10, versions 37–38)."""
     from pmedm_vb.latent.frame_model import frame_conditional_moments, frame_engine
     from pmedm_vb.latent.generative import controls, draw_sample, frame_units, weight
     from pmedm_vb.latent.tract_shares import diagonal_sigma, with_tables
@@ -2110,13 +2121,20 @@ def coverage(out, settings, args) -> None:
     group = np.where(~gq_cell[None, :], 0, np.where(frame.gq_ok[:, None], 1, 2))
     group = np.broadcast_to(group, (B, cells.size))
     live_U = frame.A > 0
+    nT, J_T = frame.G_tract.size, tmp.columns.tract_src.size
+    core = np.isin(tmp.columns.tract_src, cells)          # tract rows of block-group cells
+    core_rows = (np.flatnonzero(core)[:, None] * nT + np.arange(nT)[None, :]).ravel()
+    out(f"  C1-noT: {int(core.sum())} of {J_T} tract cells are block-group cells' sums, their "
+        f"rows' variance set to {C_DROP:g} (left out)")
     for c, m in settings:
         tag = f"c{c:g}-t{m:g}"
         tau, kappa = m * g["tau_ref"], c * s["n_A"]
         out()
         out(f"--- {tag}: tau {tau:.4f}, kappa {kappa:.1f} ---")
-        sc = {arm: {k: [] for k in ("pit", "z", "expected", "group", "uz")} for arm in ("C0", "C1")}
-        notes = {"floored": 0, "negative": 0, "degenerate": 0, "not_converged": 0}
+        sc = {arm: {k: [] for k in ("pit", "z", "expected", "group", "yzero", "uz")}
+              for arm in C_ARMS}
+        notes = {"floored": 0, "floored_indep": 0, "negative": 0, "degenerate": 0,
+                 "not_converged": 0}
         for k in range(args.c_draws):
             t0 = time.perf_counter()
             rng = np.random.default_rng([args.seed, TAG_C, round(c * 1000), round(m * 1000), k])
@@ -2127,10 +2145,22 @@ def coverage(out, settings, args) -> None:
             W = weight(units, smp, frame, ctl, bands, inst)
             Y1, v, floored, _ = c_publication(units, smp, W, frame, T0, persons, tmp)
             notes["floored"] += floored
-            area = with_tables(tmp, Y1, diagonal_sigma(v, 0.0), tmp.households, tmp.gq)
-            eng = frame_engine(area, s["H"], s["theta"], s["H"], g["logb"], hh, s["pairs"],
-                               frame.A, frame.vacancy, kappa, frame.units, frame.G_tract,
-                               frame.gq_ok, frame.beta)
+            # C1-indep: the variances of a second, independent sample of the same population
+            smp2 = draw_sample(units, frame.bg_tract, rng)
+            W2 = weight(units, smp2, frame, ctl, bands, inst)
+            _, v2, floored2, _ = c_publication(units, smp2, W2, frame, T0, persons, tmp)
+            notes["floored_indep"] += floored2
+            v_noT = v.copy()
+            v_noT[core_rows] = C_DROP
+
+            def engine_for(var, Y1=Y1, kappa=kappa):
+                area = with_tables(tmp, Y1, diagonal_sigma(var, 0.0), tmp.households, tmp.gq)
+                return frame_engine(area, s["H"], s["theta"], s["H"], g["logb"], hh,
+                                    s["pairs"], frame.A, frame.vacancy, kappa, frame.units,
+                                    frame.G_tract, frame.gq_ok, frame.beta)
+
+            eng = engine_for(v)
+            yzero = Y1[J_T * nT:].reshape(cells.size, B).T == 0
             X = np.asarray((pop.counts() @ T0).todense())          # (B, J0)
             truth_x = X[:, cells]
             ev_true = eng.evaluate(theta0, pop.U, gradient=False)
@@ -2140,22 +2170,24 @@ def coverage(out, settings, args) -> None:
             np.add.at(XT, frame.bg_tract, X)
             rows = np.concatenate([XT[:, tmp.columns.tract_src].T.ravel(), truth_x.T.ravel()])
             Y0 = rows + np.sqrt(v) * rng.standard_normal(v.size)
-            for arm, e in (("C0", eng.with_data(Y0)), ("C1", eng)):
+            for arm, e in (("C0", eng.with_data(Y0)), ("C1", eng), ("C1-indep", engine_for(v2)),
+                           ("C1-noT", engine_for(v_noT))):
                 fit, sd, Us = c_fit(e, tau, theta0, args.c_udraws, rng)
                 notes["not_converged"] += int(not fit.converged)
                 sc[arm]["uz"].append(((pop.U - fit.U) / sd)[live_U].ravel())
-                pit, z, degenerate, negative = c_counts(e, theta0, Us, cells, truth_x)
+                pit, z, degenerate, negative = c_counts(e, theta0, Us, cells, truth_x, rng)
                 notes["negative"] += negative
                 notes["degenerate"] += int(degenerate.sum())
                 keep = ~degenerate
                 for key, val in (("pit", pit), ("z", z), ("expected", expected),
-                                 ("group", group)):
+                                 ("group", group), ("yzero", yzero)):
                     sc[arm][key].append(np.asarray(val)[keep])
             out(f"  replicate {k + 1}/{args.c_draws}: {time.perf_counter() - t0:.0f} s")
         out(f"  notes: {notes} (floored: estimates with no replicate variance up to rounding, given 1; "
             "negative: conditional variances below 0, set to 0; degenerate: cells with no "
-            "predictive variance, left out)")
-        for arm in ("C0", "C1"):
+            "predictive variance, left out; coverage from the randomized PIT; Ŷ = 0 by C1's "
+            "estimate)")
+        for arm in C_ARMS:
             uz = np.concatenate(sc[arm]["uz"])
             out(f"  {arm}, U (block groups with housing units): z mean {uz.mean():.3f}, sd "
                 f"{uz.std():.3f} ({'in band' if 0.9 <= uz.std() <= 1.1 else 'outside 0.9-1.1'}),"
