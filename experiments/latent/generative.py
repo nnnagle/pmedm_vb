@@ -175,7 +175,11 @@ vacancy rate the PUMA's published vacant over total.
   standardized error for the msse and ``|z| > 3``), by group (household-only
   cells; GQ cells in block groups that may and may not hold GQ) and by the
   truth's expected count. ``U``'s z over block groups with housing units.
-  Reported against handoff §8's bands.
+  Reported against handoff §8's bands. Version 39: C1-avg fits C1's ``Ŷ``
+  with ``v̄``, the raw replicate variances averaged over
+  ``--c-avg-samples`` further independent samples of the population; D1
+  scores C1's errors per published row against ``v̂``, ``v̄`` and the
+  estimates' variance over those samples (no fitting).
   G5's bias and G6 split the functionals' cells by whether the truth has GQ
   persons in them, and G5 lists the cells with the largest |z|. Diagnostics
   (reported, not the design): ``--fpc single`` uses one tract finite
@@ -1984,18 +1988,15 @@ C_BINS = (-np.inf, 1.0, 3.0, 10.0, 30.0, np.inf)
 C_LABELS = ("<1", "1-3", "3-10", "10-30", "30+")
 C_GROUPS = ("household-only cells", "GQ cells, block groups that may hold GQ",
             "GQ cells, block groups that may not")
-C_ARMS = ("C0", "C1", "C1-indep", "C1-noT")
-C_DROP = 1e12               # C1-noT: a row with this variance carries no information
+C_ARMS = ("C0", "C1", "C1-avg")
 C_V_TINY = 1e-9             # a replicate variance this small relative to Ŷ² is rounding
 C_BANDS = {"cov50": (0.42, 0.58), "cov90": (0.85, 0.95), "msse": (0.8, 1.25), "tail": (0.0, 0.01)}
 
 
-def c_publication(units, smp, W, frame, T0, persons, area):
-    """C1's data on ``area``'s rows: the base cells estimated (L5), the
-    zero rule (L6: ``w·k``, k by the area's estimated persons), ``Σ̂``'s
-    diagonal; ``floored``: nonzero estimates with no replicate variance up
-    to rounding (``v ≤ C_V_TINY·max(Ŷ², 1)``; cells the weighting controls
-    exactly), given 1."""
+def c_rows(units, smp, W, frame, T0, persons, area):
+    """One sample's estimates on ``area``'s rows (the base cells, L5): ``Ŷ``,
+    the raw replicate variance and the zero rule's ``w·k`` per row (L6;
+    ``k`` by the area's estimated persons)."""
     from pmedm_vb.latent.generative import estimate, k_value, zero_count_weight
 
     cols = area.columns
@@ -2006,12 +2007,20 @@ def c_publication(units, smp, W, frame, T0, persons, area):
     kB, kT = w * k_value(e.Y_B[:, pc]), w * k_value(e.Y_T[:, pc])
     YT, vT = e.Y_T[:, cols.tract_src], e.v_T[:, cols.tract_src]
     YB, vB = e.Y_B[:, cols.bg_src], e.v_B[:, cols.bg_src]
-    vT = np.where(YT == 0, kT[:, None], vT)
-    vB = np.where(YB == 0, kB[:, None], vB)
     Y = np.concatenate([YT.T.ravel(), YB.T.ravel()])
     v = np.concatenate([vT.T.ravel(), vB.T.ravel()])
-    low = v <= C_V_TINY * np.maximum(Y * Y, 1.0)          # no replicate variance, up to rounding
-    return Y, np.where(low, 1.0, v), int(low.sum()), w
+    kz = np.concatenate([np.repeat(kT[None, :], YT.shape[1], axis=0).ravel(),
+                         np.repeat(kB[None, :], YB.shape[1], axis=0).ravel()])
+    return Y, v, kz
+
+
+def c_publish(Y, v, kz):
+    """L6's variance per row: the zero rule (``w·k``) for a zero estimate; a
+    variance zero up to rounding (``v ≤ C_V_TINY·max(Ŷ², 1)``; cells the
+    weighting controls exactly) given 1. Returns it and the floored count."""
+    v = np.where(Y == 0, kz, v)
+    low = v <= C_V_TINY * np.maximum(Y * Y, 1.0)
+    return np.where(low, 1.0, v), int(low.sum())
 
 
 def c_fit(engine, tau, theta0, n_draws, rng):
@@ -2097,8 +2106,45 @@ def c_report(out, arm: str, scores: dict) -> None:
             out(line(lab, on & (bins == i)))
 
 
+def d1_report(out, d1: dict) -> None:
+    """D1 (plan §7.10, version 39): per published row, C1's error against
+    the truth over each variance: ``v̂`` (C1's published), ``v̄`` (C1-avg's)
+    and ``s²`` (the estimates' variance over the further samples); msse, the
+    pooled ratio ``Σe²/Σv`` and the mean signed ``e/√s²``; rows with no
+    ``s²`` (the weighting controls them, or never observed) left out."""
+    e, v, vbar, s2, level, gq, tru, yz = (np.concatenate(d1[k]) for k in
+                                         ("e", "v", "vbar", "s2", "level", "gq", "truth",
+                                          "yzero"))
+    ok = s2 > C_V_TINY * np.maximum(tru * tru, 1.0)
+    out(f"  D1: C1's errors per published row over each variance ({int((~ok).sum())} rows "
+        "with no s² left out)")
+    bins = np.digitize(tru, C_BINS[1:-1])
+
+    def line(label, on):
+        on = on & ok
+        n = int(on.sum())
+        if n == 0:
+            return f"    {label:>7}: no rows"
+        msse = [float(np.mean(e[on] ** 2 / x[on])) for x in (v, vbar, s2)]
+        pool = [float(np.sum(e[on] ** 2) / np.sum(x[on])) for x in (v, vbar, s2)]
+        bias = float(np.mean(e[on] / np.sqrt(s2[on])))
+        return (f"    {label:>7}: n {n:6d}  msse v̂ {msse[0]:7.3f}  v̄ {msse[1]:7.3f}  s² "
+                f"{msse[2]:6.3f}  pooled v̂ {pool[0]:6.3f}  v̄ {pool[1]:6.3f}  s² {pool[2]:6.3f}"
+                f"  mean e/s {bias:+.3f}")
+
+    for lv, lname in ((1, "block-group rows"), (0, "tract rows")):
+        for gflag, gname in ((False, "household-only cells"), (True, "GQ cells")):
+            on = (level == lv) & (gq == gflag)
+            out(f"  D1, {lname}, {gname}:")
+            out(line("all", on))
+            out(line("Ŷ = 0", on & yz))
+            out(line("Ŷ > 0", on & ~yz))
+            for i, lab in enumerate(C_LABELS):
+                out(line(lab, on & (bins == i)))
+
+
 def coverage(out, settings, args) -> None:
-    """C0, C1, C1-indep and C1-noT (plan §7.10, versions 37–38)."""
+    """C0, C1, C1-avg and D1 (plan §7.10, versions 37–39)."""
     from pmedm_vb.latent.frame_model import frame_conditional_moments, frame_engine
     from pmedm_vb.latent.generative import controls, draw_sample, frame_units, weight
     from pmedm_vb.latent.tract_shares import diagonal_sigma, with_tables
@@ -2122,10 +2168,10 @@ def coverage(out, settings, args) -> None:
     group = np.broadcast_to(group, (B, cells.size))
     live_U = frame.A > 0
     nT, J_T = frame.G_tract.size, tmp.columns.tract_src.size
-    core = np.isin(tmp.columns.tract_src, cells)          # tract rows of block-group cells
-    core_rows = (np.flatnonzero(core)[:, None] * nT + np.arange(nT)[None, :]).ravel()
-    out(f"  C1-noT: {int(core.sum())} of {J_T} tract cells are block-group cells' sums, their "
-        f"rows' variance set to {C_DROP:g} (left out)")
+    gq_base = np.asarray(abs(T0[~hh]).sum(axis=0)).ravel() > 0
+    row_level = np.r_[np.zeros(J_T * nT, int), np.ones(cells.size * B, int)]
+    row_gq = np.r_[np.repeat(gq_base[tmp.columns.tract_src], nT), np.repeat(gq_base[cells], B)]
+    out(f"  C1-avg and D1: {args.c_avg_samples} further samples of each replicate's population")
     for c, m in settings:
         tag = f"c{c:g}-t{m:g}"
         tau, kappa = m * g["tau_ref"], c * s["n_A"]
@@ -2133,8 +2179,9 @@ def coverage(out, settings, args) -> None:
         out(f"--- {tag}: tau {tau:.4f}, kappa {kappa:.1f} ---")
         sc = {arm: {k: [] for k in ("pit", "z", "expected", "group", "yzero", "uz")}
               for arm in C_ARMS}
-        notes = {"floored": 0, "floored_indep": 0, "negative": 0, "degenerate": 0,
+        notes = {"floored": 0, "avg_published": 0, "negative": 0, "degenerate": 0,
                  "not_converged": 0}
+        d1 = {k: [] for k in ("e", "v", "vbar", "s2", "level", "gq", "truth", "yzero")}
         for k in range(args.c_draws):
             t0 = time.perf_counter()
             rng = np.random.default_rng([args.seed, TAG_C, round(c * 1000), round(m * 1000), k])
@@ -2143,15 +2190,22 @@ def coverage(out, settings, args) -> None:
             ctl = controls(pop, units, frame, bands, inst)
             smp = draw_sample(units, frame.bg_tract, rng)
             W = weight(units, smp, frame, ctl, bands, inst)
-            Y1, v, floored, _ = c_publication(units, smp, W, frame, T0, persons, tmp)
+            Y1, v_raw, kz = c_rows(units, smp, W, frame, T0, persons, tmp)
+            v, floored = c_publish(Y1, v_raw, kz)
             notes["floored"] += floored
-            # C1-indep: the variances of a second, independent sample of the same population
-            smp2 = draw_sample(units, frame.bg_tract, rng)
-            W2 = weight(units, smp2, frame, ctl, bands, inst)
-            _, v2, floored2, _ = c_publication(units, smp2, W2, frame, T0, persons, tmp)
-            notes["floored_indep"] += floored2
-            v_noT = v.copy()
-            v_noT[core_rows] = C_DROP
+            # C1-avg and D1: further independent samples of the same population
+            Ys, vs = [], []
+            for _ in range(args.c_avg_samples):
+                smp_s = draw_sample(units, frame.bg_tract, rng)
+                W_s = weight(units, smp_s, frame, ctl, bands, inst)
+                Y_s, v_s, _ = c_rows(units, smp_s, W_s, frame, T0, persons, tmp)
+                Ys.append(Y_s)
+                vs.append(v_s)
+            vbar_raw = np.mean(vs, axis=0)                 # raw replicate variances averaged
+            s2 = np.var(Ys, axis=0, ddof=1)                # the estimates' variance over samples
+            low = vbar_raw <= C_V_TINY * np.maximum(Y1 * Y1, 1.0)
+            v_avg = np.where(low, v, vbar_raw)             # never observed: C1's published
+            notes["avg_published"] += int(low.sum())
 
             def engine_for(var, Y1=Y1, kappa=kappa):
                 area = with_tables(tmp, Y1, diagonal_sigma(var, 0.0), tmp.households, tmp.gq)
@@ -2170,8 +2224,11 @@ def coverage(out, settings, args) -> None:
             np.add.at(XT, frame.bg_tract, X)
             rows = np.concatenate([XT[:, tmp.columns.tract_src].T.ravel(), truth_x.T.ravel()])
             Y0 = rows + np.sqrt(v) * rng.standard_normal(v.size)
-            for arm, e in (("C0", eng.with_data(Y0)), ("C1", eng), ("C1-indep", engine_for(v2)),
-                           ("C1-noT", engine_for(v_noT))):
+            d1["e"].append(Y1 - rows)
+            for key, val in (("v", v), ("vbar", v_avg), ("s2", s2), ("level", row_level),
+                             ("gq", row_gq), ("truth", rows), ("yzero", Y1 == 0)):
+                d1[key].append(val)
+            for arm, e in (("C0", eng.with_data(Y0)), ("C1", eng), ("C1-avg", engine_for(v_avg))):
                 fit, sd, Us = c_fit(e, tau, theta0, args.c_udraws, rng)
                 notes["not_converged"] += int(not fit.converged)
                 sc[arm]["uz"].append(((pop.U - fit.U) / sd)[live_U].ravel())
@@ -2185,8 +2242,10 @@ def coverage(out, settings, args) -> None:
             out(f"  replicate {k + 1}/{args.c_draws}: {time.perf_counter() - t0:.0f} s")
         out(f"  notes: {notes} (floored: estimates with no replicate variance up to rounding, given 1; "
             "negative: conditional variances below 0, set to 0; degenerate: cells with no "
-            "predictive variance, left out; coverage from the randomized PIT; Ŷ = 0 by C1's "
-            "estimate)")
+            "predictive variance, left out; avg_published: rows whose averaged variance is zero "
+            "up to rounding, given C1's published variance; coverage from the randomized PIT; "
+            "Ŷ = 0 by C1's estimate)")
+        d1_report(out, d1)
         for arm in C_ARMS:
             uz = np.concatenate(sc[arm]["uz"])
             out(f"  {arm}, U (block groups with housing units): z mean {uz.mean():.3f}, sd "
@@ -2236,6 +2295,8 @@ def main() -> None:
                         help="C0/C1's replicates (population, sample, data) per setting")
     parser.add_argument("--c-udraws", type=int, default=200,
                         help="C0/C1's Laplace draws of U per fit")
+    parser.add_argument("--c-avg-samples", type=int, default=20,
+                        help="C1-avg and D1's further samples per replicate")
     parser.add_argument("--combos", type=int, default=20,
                         help="G2's random combinations of the functionals")
     parser.add_argument("--batches", type=int, default=50, help="G2's batches of the draws")
