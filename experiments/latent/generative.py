@@ -190,7 +190,10 @@ vacancy rate the PUMA's published vacant over total.
   the arms fitted. Version 41: the -noT arms leave out every redundant
   cell's rows (``redundant_cells``: over the household atoms, a linear
   combination of the block-group cells and the cells before them), not only
-  the tract cells with a block-group cell's column.
+  the tract cells with a block-group cell's column. Version 42: C0-avg-noT
+  fits the true counts plus ``N(0, v̄)``, C1-flip-noT the true counts plus
+  C1's errors with a random sign per row, both with C1-avg-noT's ``Σ``; the
+  scores add the posterior sd over ``√v̄`` (the data's own sd).
   G5's bias and G6 split the functionals' cells by whether the truth has GQ
   persons in them, and G5 lists the cells with the largest |z|. Diagnostics
   (reported, not the design): ``--fpc single`` uses one tract finite
@@ -1999,7 +2002,7 @@ C_BINS = (-np.inf, 1.0, 3.0, 10.0, 30.0, np.inf)
 C_LABELS = ("<1", "1-3", "3-10", "10-30", "30+")
 C_GROUPS = ("household-only cells", "GQ cells, block groups that may hold GQ",
             "GQ cells, block groups that may not")
-C_ARMS = ("C0", "C1", "C1-avg", "C1-avg-noT", "C1-avg-cov-noT")
+C_ARMS = ("C0", "C1", "C1-avg", "C1-avg-noT", "C1-avg-cov-noT", "C0-avg-noT", "C1-flip-noT")
 C_DROP = 1e12               # the -noT arms: a row with this variance carries no information
 C_V_TINY = 1e-9             # a replicate variance this small relative to Ŷ² is rounding
 C_BANDS = {"cov50": (0.42, 0.58), "cov90": (0.85, 0.95), "msse": (0.8, 1.25), "tail": (0.0, 0.01)}
@@ -2147,13 +2150,15 @@ def c_counts(engine, theta0, Us, cells, truth, rng):
     total = vbar / n + np.maximum(m2 / n - mean ** 2, 0.0)
     degenerate = total <= 1e-12
     z = np.where(degenerate, 0.0, (truth - mean) / np.sqrt(np.where(degenerate, 1.0, total)))
-    return pit, z, degenerate, negative
+    return pit, z, degenerate, negative, np.sqrt(total)
 
 
 def c_report(out, arm: str, scores: dict) -> None:
-    """The scores by group and expected-count bin (§8's bands; reported)."""
-    pit, z, expct, group, yzero = (np.concatenate(scores[k])
-                                   for k in ("pit", "z", "expected", "group", "yzero"))
+    """The scores by group and expected-count bin (§8's bands; reported);
+    ``sd/√v̄``: the posterior sd over the data's own (C1-avg's ``v̄`` of the
+    cell's block-group row), its 10%, 50% and 90% quantiles."""
+    pit, z, expct, group, yzero, sharp = (np.concatenate(scores[k]) for k in
+                                          ("pit", "z", "expected", "group", "yzero", "sharp"))
 
     def line(label, on):
         n = int(on.sum())
@@ -2163,8 +2168,10 @@ def c_report(out, arm: str, scores: dict) -> None:
                 "cov90": float((np.abs(pit[on] - 0.5) <= 0.45).mean()),
                 "msse": float(np.mean(z[on] ** 2)), "tail": float((np.abs(z[on]) > 3).mean())}
         flags = [k for k, (lo, hi) in C_BANDS.items() if not lo <= vals[k] <= hi]
+        q = np.quantile(sharp[on], [0.1, 0.5, 0.9])
         return (f"    {label:>7}: n {n:7d}  cov50 {vals['cov50']:.3f}  cov90 {vals['cov90']:.3f}  "
-                f"msse {vals['msse']:6.3f}  |z|>3 {vals['tail']:.4f}  "
+                f"msse {vals['msse']:6.3f}  |z|>3 {vals['tail']:.4f}  sd/√v̄ {q[0]:.2f} "
+                f"{q[1]:.2f} {q[2]:.2f}  "
                 f"{'outside: ' + ', '.join(flags) if flags else 'in bands'}")
 
     bins = np.digitize(expct, C_BINS[1:-1])
@@ -2291,8 +2298,8 @@ def d2_report(out, d2: dict, sums: list) -> None:
 
 
 def coverage(out, settings, args) -> None:
-    """C0, C1, C1-avg, C1-avg-noT, C1-avg-cov-noT, D1 and D2 (plan §7.10,
-    versions 37–40); ``--c-arms`` the arms fitted."""
+    """C0, C1, C1-avg, C1-avg-noT, C1-avg-cov-noT, C0-avg-noT, C1-flip-noT,
+    D1 and D2 (plan §7.10, versions 37–42); ``--c-arms`` the arms fitted."""
     from pmedm_vb.latent.frame_model import frame_conditional_moments, frame_engine
     from pmedm_vb.latent.generative import controls, draw_sample, frame_units, weight
     from pmedm_vb.latent.tract_shares import diagonal_sigma, with_tables
@@ -2342,7 +2349,7 @@ def coverage(out, settings, args) -> None:
         tau, kappa = m * g["tau_ref"], c * s["n_A"]
         out()
         out(f"--- {tag}: tau {tau:.4f}, kappa {kappa:.1f} ---")
-        sc = {arm: {k: [] for k in ("pit", "z", "expected", "group", "yzero", "uz")}
+        sc = {arm: {k: [] for k in ("pit", "z", "expected", "group", "yzero", "uz", "sharp")}
               for arm in args.c_arms}
         notes = {"floored": 0, "avg_published": 0, "negative": 0, "degenerate": 0,
                  "not_converged": 0, "cov_not_pd": 0}
@@ -2413,6 +2420,11 @@ def coverage(out, settings, args) -> None:
             np.add.at(XT, frame.bg_tract, X)
             rows = np.concatenate([XT[:, tmp.columns.tract_src].T.ravel(), truth_x.T.ravel()])
             Y0 = rows + np.sqrt(v) * rng.standard_normal(v.size)
+            # C0-avg-noT: the true counts plus N(0, v̄); C1-flip-noT: plus C1's own errors,
+            # each row's sign drawn at random (their sizes kept, their structure not)
+            Y0_avg = rows + np.sqrt(v_avg) * rng.standard_normal(v.size)
+            Y_flip = rows + rng.choice([-1.0, 1.0], v.size) * (Y1 - rows)
+            sd_data = np.sqrt(v_avg[J_T * nT:].reshape(cells.size, B).T)
             d1["e"].append(Y1 - rows)
             for key, val in (("v", v), ("vbar", v_avg), ("s2", s2), ("level", row_level),
                              ("gq", row_gq), ("truth", rows), ("yzero", Y1 == 0)):
@@ -2429,6 +2441,10 @@ def coverage(out, settings, args) -> None:
                     e = engine_for(v_avg)
                 elif arm == "C1-avg-noT":
                     e = engine_for(v_noT)
+                elif arm == "C0-avg-noT":
+                    e = engine_for(v_noT).with_data(Y0_avg)
+                elif arm == "C1-flip-noT":
+                    e = engine_for(v_noT).with_data(Y_flip)
                 else:
                     e = engine_for(v_noT).with_sigma_blocks(blocks)
                 arm_rng = np.random.default_rng([args.seed, TAG_C, round(c * 1000),
@@ -2436,12 +2452,14 @@ def coverage(out, settings, args) -> None:
                 fit, sd, Us = c_fit(e, tau, theta0, args.c_udraws, arm_rng)
                 notes["not_converged"] += int(not fit.converged)
                 sc[arm]["uz"].append(((pop.U - fit.U) / sd)[live_U].ravel())
-                pit, z, degenerate, negative = c_counts(e, theta0, Us, cells, truth_x, arm_rng)
+                pit, z, degenerate, negative, sd_post = c_counts(e, theta0, Us, cells, truth_x,
+                                                                 arm_rng)
                 notes["negative"] += negative
                 notes["degenerate"] += int(degenerate.sum())
                 keep = ~degenerate
                 for key, val in (("pit", pit), ("z", z), ("expected", expected),
-                                 ("group", group), ("yzero", yzero)):
+                                 ("group", group), ("yzero", yzero),
+                                 ("sharp", sd_post / sd_data)):
                     sc[arm][key].append(np.asarray(val)[keep])
             out(f"  replicate {k + 1}/{args.c_draws}: {time.perf_counter() - t0:.0f} s")
         out(f"  notes: {notes} (floored: estimates with no replicate variance up to rounding, given 1; "
