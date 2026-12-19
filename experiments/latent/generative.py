@@ -179,7 +179,15 @@ vacancy rate the PUMA's published vacant over total.
   with ``v̄``, the raw replicate variances averaged over
   ``--c-avg-samples`` further independent samples of the population; D1
   scores C1's errors per published row against ``v̂``, ``v̄`` and the
-  estimates' variance over those samples (no fitting).
+  estimates' variance over those samples (no fitting). Version 40:
+  C1-avg-noT as C1-avg with the tract rows that are sums of block-group
+  cells given variance ``C_DROP`` (no information); C1-avg-cov-noT as
+  C1-avg-noT with, per tract, the replicate covariance averaged over the
+  further samples (rows never observed and the dropped rows diagonal;
+  cross-tract covariance left out); D2 scores C1's errors summed within a
+  table (per block group, per tract) and over a tract's block groups,
+  against ``Σv̄`` and that averaged covariance (no fitting). ``--c-arms``:
+  the arms fitted.
   G5's bias and G6 split the functionals' cells by whether the truth has GQ
   persons in them, and G5 lists the cells with the largest |z|. Diagnostics
   (reported, not the design): ``--fpc single`` uses one tract finite
@@ -1988,20 +1996,22 @@ C_BINS = (-np.inf, 1.0, 3.0, 10.0, 30.0, np.inf)
 C_LABELS = ("<1", "1-3", "3-10", "10-30", "30+")
 C_GROUPS = ("household-only cells", "GQ cells, block groups that may hold GQ",
             "GQ cells, block groups that may not")
-C_ARMS = ("C0", "C1", "C1-avg")
+C_ARMS = ("C0", "C1", "C1-avg", "C1-avg-noT", "C1-avg-cov-noT")
+C_DROP = 1e12               # the -noT arms: a row with this variance carries no information
 C_V_TINY = 1e-9             # a replicate variance this small relative to Ŷ² is rounding
 C_BANDS = {"cov50": (0.42, 0.58), "cov90": (0.85, 0.95), "msse": (0.8, 1.25), "tail": (0.0, 0.01)}
 
 
-def c_rows(units, smp, W, frame, T0, persons, area):
+def c_rows(units, smp, W, frame, T0, persons, area, *, deviations: bool = False):
     """One sample's estimates on ``area``'s rows (the base cells, L5): ``Ŷ``,
     the raw replicate variance and the zero rule's ``w·k`` per row (L6;
-    ``k`` by the area's estimated persons)."""
+    ``k`` by the area's estimated persons); with ``deviations``, also the
+    replicate deviations ``Ŷ_r − Ŷ`` (rows × replicates)."""
     from pmedm_vb.latent.generative import estimate, k_value, zero_count_weight
 
     cols = area.columns
     Gx = sp.hstack([sp.csr_matrix(T0), sp.csr_matrix(persons[:, None])]).tocsr()
-    e = estimate(units, smp, W, Gx, frame)
+    e = estimate(units, smp, W, Gx, frame, replicates=deviations)
     pc = T0.shape[1]
     w, _ = zero_count_weight(units, smp, W, persons)
     kB, kT = w * k_value(e.Y_B[:, pc]), w * k_value(e.Y_T[:, pc])
@@ -2011,7 +2021,16 @@ def c_rows(units, smp, W, frame, T0, persons, area):
     v = np.concatenate([vT.T.ravel(), vB.T.ravel()])
     kz = np.concatenate([np.repeat(kT[None, :], YT.shape[1], axis=0).ravel(),
                          np.repeat(kB[None, :], YB.shape[1], axis=0).ravel()])
-    return Y, v, kz
+    if not deviations:
+        return Y, v, kz
+    EB = e.E_B                                              # (B, 1 + R, F)
+    ET = np.zeros((frame.G_tract.size,) + EB.shape[1:])
+    np.add.at(ET, frame.bg_tract, EB)
+    dT = (ET[:, 1:, :] - ET[:, :1, :])[:, :, cols.tract_src]   # (nT, R, J_T)
+    dB = (EB[:, 1:, :] - EB[:, :1, :])[:, :, cols.bg_src]      # (B, R, J_B)
+    L = np.concatenate([dT.transpose(2, 0, 1).reshape(-1, dT.shape[1]),
+                        dB.transpose(2, 0, 1).reshape(-1, dB.shape[1])])
+    return Y, v, kz, L
 
 
 def c_publish(Y, v, kz):
@@ -2143,8 +2162,84 @@ def d1_report(out, d1: dict) -> None:
                 out(line(lab, on & (bins == i)))
 
 
+def d2_sums(area) -> list[dict]:
+    """D2's sums (plan §7.10, version 40), each within one tract: per block
+    group and table, its cells; per tract and table, its tract cells; per
+    tract and block-group cell, that cell over the tract's block groups.
+    Each entry: ``kind``, ``table``, the tract and the sum's positions in
+    the tract's local layout (:meth:`AreaInputs.tract_rows`)."""
+    J_T, J_B = area.J_T, area.J_B
+    t_tab = np.array([n.split(".", 1)[0] for n in area.tract_cells])
+    b_tab = np.array([n.split(".", 1)[0] for n in area.bg_cells])
+    sums = []
+    for t in range(area.n_tracts):
+        members = area.tract_members(t)
+        for tab in np.unique(t_tab):
+            sums.append({"kind": "tract cells, by table", "table": tab, "tract": t,
+                         "pos": np.flatnonzero(t_tab == tab)})
+        for j in range(len(members)):
+            for tab in np.unique(b_tab):
+                sums.append({"kind": "block-group cells, by block group and table",
+                             "table": tab, "tract": t,
+                             "pos": J_T + j * J_B + np.flatnonzero(b_tab == tab)})
+        if len(members) > 1:
+            for i in range(J_B):
+                sums.append({"kind": "a block-group cell, over the tract's block groups",
+                             "table": b_tab[i], "tract": t,
+                             "pos": J_T + np.arange(len(members)) * J_B + i})
+    return sums
+
+
+def d2_entries(e, vbar, covs, n_samples, sums, tract_rows) -> dict:
+    """Per D2 sum, ``(Σe)²`` and its two variances: ``Σv̄`` (the rows
+    independent) and ``1'C̄1`` (the replicate covariance averaged over the
+    further samples)."""
+    num, diag, cov = (np.empty(len(sums)) for _ in range(3))
+    for i, sm in enumerate(sums):
+        r = tract_rows[sm["tract"]][sm["pos"]]
+        num[i] = e[r].sum() ** 2
+        diag[i] = vbar[r].sum()
+        cov[i] = covs[sm["tract"]][np.ix_(sm["pos"], sm["pos"])].sum() / n_samples
+    return {"num": num, "diag": diag, "cov": cov}
+
+
+def d2_report(out, d2: dict, sums: list) -> None:
+    """D2 (plan §7.10, version 40): C1's errors summed within tables or
+    over a tract's block groups, over the sum's variance with the rows
+    independent (``Σv̄``) and with the averaged replicate covariance
+    (``1'C̄1``); sums with no variance (``1'C̄1`` zero up to rounding) left
+    out. Independence would give msse 1 with ``Σv̄`` only if the rows'
+    errors were uncorrelated."""
+    num, diag, cov = (np.concatenate(d2[k]) for k in ("num", "diag", "cov"))
+    reps = len(d2["num"])
+    kind = np.tile([sm["kind"] for sm in sums], reps)
+    table = np.tile([sm["table"] for sm in sums], reps)
+    ok = cov > C_V_TINY * np.maximum(diag, 1.0)
+    out(f"  D2: C1's errors summed, over the sum's variance ({int((~ok).sum())} sums with no "
+        "variance left out)")
+
+    def line(label, on):
+        on = on & ok
+        n = int(on.sum())
+        if n == 0:
+            return f"    {label:>10}: no sums"
+        md, mc = float(np.mean(num[on] / diag[on])), float(np.mean(num[on] / cov[on]))
+        pd_, pc = (float(num[on].sum() / x[on].sum()) for x in (diag, cov))
+        ratio = float(np.median(cov[on] / diag[on]))
+        return (f"    {label:>10}: n {n:6d}  msse Σv̄ {md:7.3f}  1'C̄1 {mc:7.3f}  pooled Σv̄ "
+                f"{pd_:6.3f}  1'C̄1 {pc:6.3f}  median 1'C̄1/Σv̄ {ratio:6.3f}")
+
+    for kname in dict.fromkeys(kind):
+        out(f"  D2, {kname}:")
+        on = kind == kname
+        out(line("all", on))
+        for tab in dict.fromkeys(table[on]):
+            out(line(tab, on & (table == tab)))
+
+
 def coverage(out, settings, args) -> None:
-    """C0, C1, C1-avg and D1 (plan §7.10, versions 37–39)."""
+    """C0, C1, C1-avg, C1-avg-noT, C1-avg-cov-noT, D1 and D2 (plan §7.10,
+    versions 37–40); ``--c-arms`` the arms fitted."""
     from pmedm_vb.latent.frame_model import frame_conditional_moments, frame_engine
     from pmedm_vb.latent.generative import controls, draw_sample, frame_units, weight
     from pmedm_vb.latent.tract_shares import diagonal_sigma, with_tables
@@ -2172,16 +2267,25 @@ def coverage(out, settings, args) -> None:
     row_level = np.r_[np.zeros(J_T * nT, int), np.ones(cells.size * B, int)]
     row_gq = np.r_[np.repeat(gq_base[tmp.columns.tract_src], nT), np.repeat(gq_base[cells], B)]
     out(f"  C1-avg and D1: {args.c_avg_samples} further samples of each replicate's population")
+    core = np.isin(tmp.columns.tract_src, cells)          # tract rows of block-group cells
+    core_rows = (np.flatnonzero(core)[:, None] * nT + np.arange(nT)[None, :]).ravel()
+    out(f"  -noT arms: {int(core.sum())} of {J_T} tract cells are block-group cells' sums, "
+        f"their rows' variance set to {C_DROP:g} (left out); arms fitted {args.c_arms}")
+    tract_rows = [tmp.tract_rows(t) for t in range(nT)]       # each tract's rows, local order
+    area_rows = tmp.Y.size
+    d2_groups = d2_sums(tmp)
+    from pmedm_vb.latent.calibration import SDR_FACTOR
     for c, m in settings:
         tag = f"c{c:g}-t{m:g}"
         tau, kappa = m * g["tau_ref"], c * s["n_A"]
         out()
         out(f"--- {tag}: tau {tau:.4f}, kappa {kappa:.1f} ---")
         sc = {arm: {k: [] for k in ("pit", "z", "expected", "group", "yzero", "uz")}
-              for arm in C_ARMS}
+              for arm in args.c_arms}
         notes = {"floored": 0, "avg_published": 0, "negative": 0, "degenerate": 0,
-                 "not_converged": 0}
+                 "not_converged": 0, "cov_not_pd": 0}
         d1 = {k: [] for k in ("e", "v", "vbar", "s2", "level", "gq", "truth", "yzero")}
+        d2 = {k: [] for k in ("num", "diag", "cov")}
         for k in range(args.c_draws):
             t0 = time.perf_counter()
             rng = np.random.default_rng([args.seed, TAG_C, round(c * 1000), round(m * 1000), k])
@@ -2194,13 +2298,19 @@ def coverage(out, settings, args) -> None:
             v, floored = c_publish(Y1, v_raw, kz)
             notes["floored"] += floored
             # C1-avg and D1: further independent samples of the same population
-            Ys, vs = [], []
+            Ys, vs, covs = [], [], None
             for _ in range(args.c_avg_samples):
                 smp_s = draw_sample(units, frame.bg_tract, rng)
                 W_s = weight(units, smp_s, frame, ctl, bands, inst)
-                Y_s, v_s, _ = c_rows(units, smp_s, W_s, frame, T0, persons, tmp)
+                Y_s, v_s, _, L_s = c_rows(units, smp_s, W_s, frame, T0, persons, tmp,
+                                          deviations=True)
                 Ys.append(Y_s)
                 vs.append(v_s)
+                if covs is None:
+                    covs = [np.zeros((len(r), len(r))) for r in tract_rows]
+                for t, r in enumerate(tract_rows):
+                    Lt = L_s[r]
+                    covs[t] += SDR_FACTOR * (Lt @ Lt.T)
             vbar_raw = np.mean(vs, axis=0)                 # raw replicate variances averaged
             s2 = np.var(Ys, axis=0, ddof=1)                # the estimates' variance over samples
             low = vbar_raw <= C_V_TINY * np.maximum(Y1 * Y1, 1.0)
@@ -2215,6 +2325,23 @@ def coverage(out, settings, args) -> None:
 
             eng = engine_for(v)
             yzero = Y1[J_T * nT:].reshape(cells.size, B).T == 0
+            v_noT = v_avg.copy()
+            v_noT[core_rows] = C_DROP
+            # C1-avg-cov-noT: the replicate covariance averaged over the samples, per tract;
+            # rows never observed keep C1's published variance alone, the -noT rows dropped
+            dropped = np.zeros(area_rows, bool)
+            dropped[core_rows] = True
+            blocks = []
+            for t, r in enumerate(tract_rows):
+                Ct = covs[t] / args.c_avg_samples          # a copy: covs feeds D2 below
+                off = low[r] | dropped[r]
+                Ct[off, :] = 0.0
+                Ct[:, off] = 0.0
+                Ct[np.flatnonzero(off), np.flatnonzero(off)] = np.where(
+                    dropped[r][off], C_DROP, v[r][off])
+                blocks.append(Ct)
+                if "C1-avg-cov-noT" in args.c_arms:
+                    notes["cov_not_pd"] += int(np.linalg.eigvalsh(Ct)[0] <= 0)
             X = np.asarray((pop.counts() @ T0).todense())          # (B, J0)
             truth_x = X[:, cells]
             ev_true = eng.evaluate(theta0, pop.U, gradient=False)
@@ -2228,11 +2355,26 @@ def coverage(out, settings, args) -> None:
             for key, val in (("v", v), ("vbar", v_avg), ("s2", s2), ("level", row_level),
                              ("gq", row_gq), ("truth", rows), ("yzero", Y1 == 0)):
                 d1[key].append(val)
-            for arm, e in (("C0", eng.with_data(Y0)), ("C1", eng), ("C1-avg", engine_for(v_avg))):
-                fit, sd, Us = c_fit(e, tau, theta0, args.c_udraws, rng)
+            for key, val in d2_entries(Y1 - rows, v_avg, covs, args.c_avg_samples, d2_groups,
+                                       tract_rows).items():
+                d2[key].append(val)
+            for arm in args.c_arms:
+                if arm == "C0":
+                    e = eng.with_data(Y0)
+                elif arm == "C1":
+                    e = eng
+                elif arm == "C1-avg":
+                    e = engine_for(v_avg)
+                elif arm == "C1-avg-noT":
+                    e = engine_for(v_noT)
+                else:
+                    e = engine_for(v_noT).with_sigma_blocks(blocks)
+                arm_rng = np.random.default_rng([args.seed, TAG_C, round(c * 1000),
+                                                 round(m * 1000), k, C_ARMS.index(arm) + 1])
+                fit, sd, Us = c_fit(e, tau, theta0, args.c_udraws, arm_rng)
                 notes["not_converged"] += int(not fit.converged)
                 sc[arm]["uz"].append(((pop.U - fit.U) / sd)[live_U].ravel())
-                pit, z, degenerate, negative = c_counts(e, theta0, Us, cells, truth_x, rng)
+                pit, z, degenerate, negative = c_counts(e, theta0, Us, cells, truth_x, arm_rng)
                 notes["negative"] += negative
                 notes["degenerate"] += int(degenerate.sum())
                 keep = ~degenerate
@@ -2243,10 +2385,13 @@ def coverage(out, settings, args) -> None:
         out(f"  notes: {notes} (floored: estimates with no replicate variance up to rounding, given 1; "
             "negative: conditional variances below 0, set to 0; degenerate: cells with no "
             "predictive variance, left out; avg_published: rows whose averaged variance is zero "
-            "up to rounding, given C1's published variance; coverage from the randomized PIT; "
+            "up to rounding, given C1's published variance; cov_not_pd: tract blocks of the "
+            "averaged covariance not positive definite (before the model's part); coverage "
+            "from the randomized PIT; "
             "Ŷ = 0 by C1's estimate)")
         d1_report(out, d1)
-        for arm in C_ARMS:
+        d2_report(out, d2, d2_groups)
+        for arm in args.c_arms:
             uz = np.concatenate(sc[arm]["uz"])
             out(f"  {arm}, U (block groups with housing units): z mean {uz.mean():.3f}, sd "
                 f"{uz.std():.3f} ({'in band' if 0.9 <= uz.std() <= 1.1 else 'outside 0.9-1.1'}),"
@@ -2297,6 +2442,8 @@ def main() -> None:
                         help="C0/C1's Laplace draws of U per fit")
     parser.add_argument("--c-avg-samples", type=int, default=20,
                         help="C1-avg and D1's further samples per replicate")
+    parser.add_argument("--c-arms", nargs="+", default=list(C_ARMS), choices=C_ARMS,
+                        help="C's arms fitted (D1 and D2 always)")
     parser.add_argument("--combos", type=int, default=20,
                         help="G2's random combinations of the functionals")
     parser.add_argument("--batches", type=int, default=50, help="G2's batches of the draws")

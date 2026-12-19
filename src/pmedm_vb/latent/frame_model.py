@@ -164,8 +164,34 @@ class FrameLikelihood(TractShareLikelihood):
         self.gq_mu, self.gq_V = mu, V
         self.Y_fit = self.area.Y - self.gq_mean
 
+    def survey_block(self, t: int) -> np.ndarray:
+        """``Σ_tt`` (a fresh array): the dense block given to
+        :meth:`with_sigma_blocks`, else the area's diagonal."""
+        blocks = getattr(self, "dense_blocks", None)
+        return blocks[t].copy() if blocks is not None else super().sigma_block(t)
+
     def sigma_block(self, t: int) -> np.ndarray:
-        return super().sigma_block(t) + self.gq_blocks[t]
+        return self.survey_block(t) + self.gq_blocks[t]
+
+    def with_sigma_blocks(self, blocks: list) -> FrameLikelihood:
+        """A shallow copy with ``Σ`` dense within each tract (``blocks[t]`` in
+        tract ``t``'s local layout, symmetric positive definite; tracts
+        independent), as ``tract_shares.DenseTractShareLikelihood``. The
+        area's ``Σ`` must carry no replicate factor."""
+        if self.Lr is not None:
+            raise ValueError("dense blocks replace the replicate factor: none expected")
+        if len(blocks) != len(self.tracts):
+            raise ValueError("one block per tract")
+        out = copy.copy(self)
+        dense = []
+        for tract, blk in zip(self.tracts, blocks):
+            blk = np.asarray(blk, float)
+            n = tract["rows"].size
+            if blk.shape != (n, n):
+                raise ValueError("a block does not match its tract's rows")
+            dense.append(0.5 * (blk + blk.T))
+        out.dense_blocks = dense
+        return out
 
     # -- parameters ---------------------------------------------------------------
 
@@ -259,11 +285,12 @@ class FrameLikelihood(TractShareLikelihood):
         households) its smallest eigenvalue and whether it is finite, and the
         failing local row's values."""
         tract = self.tracts[t]
-        d = self.d[tract["rows"]]
+        Sig = self.survey_block(t)
+        d = np.diag(Sig)
         G = self.gq_blocks[t]
-        Hh = Bt - np.diag(d) - G
+        Hh = Bt - Sig - G
         parts = []
-        for name, P in (("Sigma diag", np.diag(d)), ("GQ", G), ("households", Hh), ("all", Bt)):
+        for name, P in (("Sigma", Sig), ("GQ", G), ("households", Hh), ("all", Bt)):
             fin = bool(np.isfinite(P).all())
             ev = float(np.linalg.eigvalsh(P).min()) if fin else float("nan")
             parts.append(f"{name}: finite {fin}, min eigenvalue {ev:.4g}")
