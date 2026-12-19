@@ -187,7 +187,10 @@ vacancy rate the PUMA's published vacant over total.
   cross-tract covariance left out); D2 scores C1's errors summed within a
   table (per block group, per tract) and over a tract's block groups,
   against ``Σv̄`` and that averaged covariance (no fitting). ``--c-arms``:
-  the arms fitted.
+  the arms fitted. Version 41: the -noT arms leave out every redundant
+  cell's rows (``redundant_cells``: over the household atoms, a linear
+  combination of the block-group cells and the cells before them), not only
+  the tract cells with a block-group cell's column.
   G5's bias and G6 split the functionals' cells by whether the truth has GQ
   persons in them, and G5 lists the cells with the largest |z|. Diagnostics
   (reported, not the design): ``--fpc single`` uses one tract finite
@@ -2033,6 +2036,56 @@ def c_rows(units, smp, W, frame, T0, persons, area, *, deviations: bool = False)
     return Y, v, kz, L
 
 
+C_RED_TOL = 1e-8            # redundant_cells: relative residual below this is a combination
+
+
+def redundant_cells(T0, hh, bg_src, tract_src, bg_names, tract_names) -> dict:
+    """The cells whose rows add nothing (plan §7.10, version 41): over the
+    household atoms, a cell whose column of ``T0`` is a linear combination
+    of the columns before it, block-group cells first (in order), then
+    tract cells (so a tract cell is checked against every block-group cell
+    and the tract cells before it). Its rows are then the same linear
+    combination of other rows for every population and every sample (the
+    model's covariance and the survey's are both singular there; GQ atoms
+    left out). A tract cell with a block-group cell's column is flagged
+    whatever it holds; any other column zero over the household atoms (a
+    GQ-only cell) is kept. Returns the flags and, per cell other than an exact duplicate of
+    a block-group cell, a line naming the cells it combines (largest
+    coefficients first)."""
+    X = sp.csc_matrix(T0)[np.flatnonzero(hh)]
+    order = [("bg", j, bg_src[j], bg_names[j]) for j in range(len(bg_src))] + \
+            [("tract", j, tract_src[j], tract_names[j]) for j in range(len(tract_src))]
+    flags = {"bg": np.zeros(len(bg_src), bool), "tract": np.zeros(len(tract_src), bool)}
+    Q, kept, kept_cols, lines = [], [], [], []
+    for level, j, col, name in order:
+        if level == "tract" and col in bg_src:
+            flags["tract"][j] = True                   # the same column as a block-group cell
+            continue
+        x = X[:, col].toarray().ravel()
+        nx = np.linalg.norm(x)
+        if nx == 0:
+            continue
+        r = x.copy()
+        if Q:
+            Qm = np.column_stack(Q)
+            for _ in range(2):                         # twice: Gram–Schmidt reorthogonalized
+                r -= Qm @ (Qm.T @ r)
+        nr = np.linalg.norm(r)
+        if nr <= C_RED_TOL * nx:
+            flags[level][j] = True
+            coef = np.linalg.lstsq(np.column_stack(kept_cols), x, rcond=None)[0]
+            top = np.argsort(-np.abs(coef))
+            terms = [f"{coef[i]:+.3g} {kept[i]}" for i in top[:10] if abs(coef[i]) > 1e-6]
+            more = int((np.abs(coef) > 1e-6).sum()) - len(terms)
+            lines.append(f"{level} cell {name} = " + " ".join(terms)
+                         + (f" (and {more} more)" if more > 0 else ""))
+        else:
+            Q.append(r / nr)
+            kept.append(f"{level}:{name}")
+            kept_cols.append(x)
+    return {"bg": flags["bg"], "tract": flags["tract"], "lines": lines}
+
+
 def c_publish(Y, v, kz):
     """L6's variance per row: the zero rule (``w·k``) for a zero estimate; a
     variance zero up to rounding (``v ≤ C_V_TINY·max(Ŷ², 1)``; cells the
@@ -2267,10 +2320,19 @@ def coverage(out, settings, args) -> None:
     row_level = np.r_[np.zeros(J_T * nT, int), np.ones(cells.size * B, int)]
     row_gq = np.r_[np.repeat(gq_base[tmp.columns.tract_src], nT), np.repeat(gq_base[cells], B)]
     out(f"  C1-avg and D1: {args.c_avg_samples} further samples of each replicate's population")
-    core = np.isin(tmp.columns.tract_src, cells)          # tract rows of block-group cells
-    core_rows = (np.flatnonzero(core)[:, None] * nT + np.arange(nT)[None, :]).ravel()
-    out(f"  -noT arms: {int(core.sum())} of {J_T} tract cells are block-group cells' sums, "
-        f"their rows' variance set to {C_DROP:g} (left out); arms fitted {args.c_arms}")
+    red = redundant_cells(T0, hh, cells, tmp.columns.tract_src, tmp.bg_cells, tmp.tract_cells)
+    flag_T, flag_B = red["tract"], red["bg"]
+    core_rows = np.concatenate([
+        (np.flatnonzero(flag_T)[:, None] * nT + np.arange(nT)[None, :]).ravel(),
+        J_T * nT + (np.flatnonzero(flag_B)[:, None] * B + np.arange(B)[None, :]).ravel()])
+    duplicates = np.isin(tmp.columns.tract_src, cells)
+    out(f"  -noT arms: rows of redundant cells (over household atoms, a linear combination of "
+        f"the block-group cells and the cells before them) given variance {C_DROP:g} (left "
+        f"out): tract cells {int(flag_T.sum())} of {J_T} ({int((flag_T & duplicates).sum())} "
+        f"the same column as a block-group cell), block-group cells {int(flag_B.sum())} of "
+        f"{cells.size}; arms fitted {args.c_arms}")
+    for line in red["lines"]:
+        out(f"    {line}")
     tract_rows = [tmp.tract_rows(t) for t in range(nT)]       # each tract's rows, local order
     area_rows = tmp.Y.size
     d2_groups = d2_sums(tmp)
