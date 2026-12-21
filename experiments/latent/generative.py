@@ -200,7 +200,10 @@ vacancy rate the PUMA's published vacant over total.
   posterior-mean error at the true ``U`` split into the part from the true
   counts and the part from C1's errors (real and sign-flipped). Version 45:
   C follows ``--fpc``, ``--full-response``, ``--weighting`` and ``--sort``
-  (diagnostics, as for G5/G6), in every sample it draws.
+  (diagnostics, as for G5/G6), in every sample it draws. Version 46: D5,
+  ``K e`` over the further samples' errors against sign-flipped and
+  Gaussian errors (independent rows, or the averaged within-tract replicate
+  covariance).
   G5's bias and G6 split the functionals' cells by whether the truth has GQ
   persons in them, and G5 lists the cells with the largest |z|. Diagnostics
   (reported, not the design): ``--fpc single`` uses one tract finite
@@ -2435,9 +2438,49 @@ def d4_report(out, d4: dict) -> None:
             out(line(lab, on & (bins == i)))
 
 
+def d5_report(out, d5: dict, n_samples: int) -> None:
+    """D5 (plan §7.10, version 46): at the true ``U`` and C1-avg-noT's ``Σ``,
+    ``b = K e`` for each further sample's errors, over the conditional
+    variance, averaged over the samples and cells: ``e`` the sample's own
+    errors (real), the same with a random sign per row (flipped), Gaussian
+    with ``v̄`` (rows independent) and Gaussian with the averaged within-tract
+    replicate covariance (rows never observed keep the real error in every
+    kind); ``a²`` and the real ``2ab`` as in D4. Real near the covariance
+    kind and above the independent: the replicates carry the structure;
+    real above both: they miss it."""
+    real, flip, indep, cov, ab, a, var, group, expct, yz = (
+        np.concatenate(d5[k]) for k in ("real", "flip", "indep", "cov", "ab", "a", "var",
+                                        "group", "expected", "yzero"))
+    yz = yz.astype(bool)
+    ok = var > 1e-12
+    bins = np.digitize(expct, C_BINS[1:-1])
+    out(f"  D5: b = K e over the {n_samples} further samples, over the conditional variance "
+        "(at the true U, C1-avg-noT's Σ)")
+
+    def line(label, on):
+        on = on & ok
+        n = int(on.sum())
+        if n == 0:
+            return f"    {label:>7}: no cells"
+        w = 1.0 / var[on]
+        vals = [float(np.mean(x[on] ** 2 * w)) for x in (real, flip, indep, cov)]
+        return (f"    {label:>7}: n {n:7d}  a² {float(np.mean(a[on] ** 2 * w)):6.3f}  b²: real "
+                f"{vals[0]:6.3f}  flipped {vals[1]:6.3f}  indep {vals[2]:6.3f}  cov "
+                f"{vals[3]:6.3f}  real 2ab {float(np.mean(ab[on] * w)):+7.3f}")
+
+    for g, name in enumerate(C_GROUPS):
+        on = group == g
+        out(f"  D5, {name}:")
+        out(line("all", on))
+        out(line("Ŷ = 0", on & yz))
+        out(line("Ŷ > 0", on & ~yz))
+        for i, lab in enumerate(C_LABELS):
+            out(line(lab, on & (bins == i)))
+
+
 def coverage(out, settings, args) -> None:
     """C0, C1, C1-avg, C1-avg-noT, C1-avg-cov-noT, C0-avg-noT, C1-flip-noT,
-    D1–D4 (plan §7.10, versions 37–44); ``--c-arms`` the arms fitted
+    D1–D5 (plan §7.10, versions 37–46); ``--c-arms`` the arms fitted
     (``none``: the diagnostics alone)."""
     from pmedm_vb.latent.frame_model import frame_conditional_moments, frame_engine
     from pmedm_vb.latent.generative import controls, draw_sample, frame_units, weight
@@ -2507,6 +2550,8 @@ def coverage(out, settings, args) -> None:
         d2p = {k: [] for k in ("num", "diag", "cov")}
         d3 = {k: [] for k in ("e", "d", "v", "group", "expected", "yzero")}
         d4 = {k: [] for k in ("a", "b", "bf", "var", "group", "expected", "yzero")}
+        d5 = {k: [] for k in ("real", "flip", "indep", "cov", "ab", "a", "var", "group",
+                              "expected", "yzero")}
         for k in range(args.c_draws):
             t0 = time.perf_counter()
             rng = np.random.default_rng([args.seed, TAG_C, round(c * 1000), round(m * 1000), k])
@@ -2603,6 +2648,37 @@ def coverage(out, settings, args) -> None:
                              ("var", post["m0"]["var"]), ("group", group),
                              ("expected", expected), ("yzero", yzero)):
                 d4[key].append(np.asarray(val).ravel())
+            # D5: K e over the further samples' own errors (real, sign-flipped) and Gaussian
+            # errors with v̄ (rows independent) or with the averaged within-tract replicate
+            # covariance; rows never observed keep each sample's real error in every kind
+            m0 = post["m0"]["mean"]
+            factors = []
+            for t, r in enumerate(tract_rows):
+                live = ~low[r]
+                lam, Q = np.linalg.eigh((covs[t] / args.c_avg_samples)[np.ix_(live, live)])
+                factors.append((r[live], Q * np.sqrt(np.clip(lam, 0.0, None))))
+
+            def passed(err, e_noT=e_noT, m0=m0, rows=rows, U=pop.U):
+                e_d = e_noT.with_data(rows + err)
+                return frame_conditional_moments(
+                    e_d, e_d.evaluate(theta0, U, gradient=False), cells)["mean"] - m0
+
+            for Y_s in Ys:
+                es = Y_s - rows
+                indep = es.copy()
+                indep[~low] = np.sqrt(v_avg[~low]) * rng.standard_normal(int((~low).sum()))
+                gcov = es.copy()
+                for r_live, Lf in factors:
+                    gcov[r_live] = Lf @ rng.standard_normal(Lf.shape[1])
+                flip = rng.choice([-1.0, 1.0], es.size) * es
+                b_real = passed(es)
+                d5["real"].append(b_real.ravel())
+                d5["ab"].append((2.0 * (m0 - truth_x) * b_real).ravel())
+                for key, err in (("flip", flip), ("indep", indep), ("cov", gcov)):
+                    d5[key].append(passed(err).ravel())
+                for key, val in (("a", m0 - truth_x), ("var", post["m0"]["var"]),
+                                 ("group", group), ("expected", expected), ("yzero", yzero)):
+                    d5[key].append(np.asarray(val).ravel())
             for key, val in d2_entries(Y1 - rows, v_avg, covs, args.c_avg_samples, d2_groups,
                                        tract_rows).items():
                 d2[key].append(val)
@@ -2648,6 +2724,7 @@ def coverage(out, settings, args) -> None:
         d2_puma_report(out, d2p, tmp)
         d3_report(out, d3)
         d4_report(out, d4)
+        d5_report(out, d5, args.c_avg_samples)
         for arm in arms:
             uz = np.concatenate(sc[arm]["uz"])
             out(f"  {arm}, U (block groups with housing units): z mean {uz.mean():.3f}, sd "
