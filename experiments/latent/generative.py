@@ -198,7 +198,9 @@ vacancy rate the PUMA's published vacant over total.
   mean) and D2 across the PUMA (errors summed over every block group or
   tract); ``--c-arms none`` runs the diagnostics alone. Version 44: D4, the
   posterior-mean error at the true ``U`` split into the part from the true
-  counts and the part from C1's errors (real and sign-flipped).
+  counts and the part from C1's errors (real and sign-flipped). Version 45:
+  C follows ``--fpc``, ``--full-response``, ``--weighting`` and ``--sort``
+  (diagnostics, as for G5/G6), in every sample it draws.
   G5's bias and G6 split the functionals' cells by whether the truth has GQ
   persons in them, and G5 lists the cells with the largest |z|. Diagnostics
   (reported, not the design): ``--fpc single`` uses one tract finite
@@ -2481,6 +2483,15 @@ def coverage(out, settings, args) -> None:
     area_rows = tmp.Y.size
     d2_groups = d2_sums(tmp)
     arms = [a for a in args.c_arms if a != "none"]
+    # the design, or the G5/G6 diagnostics (--fpc, --full-response, --weighting, --sort)
+    design = {"sort_block_group": args.sort == "bg",
+              **({"capi_rate": 1.0, "capi_completion": 1.0, "gq_response": 1.0}
+                 if args.full_response else {})}
+    weighting = {"fpc": args.fpc, "steps": args.weighting}
+    out(f"  sample and weighting: fpc {args.fpc}, full response {args.full_response}, "
+        f"weighting {args.weighting}, sort {args.sort}"
+        + ("" if (args.fpc, args.full_response, args.weighting, args.sort)
+           == ("two", False, "full", "bg") else " (a diagnostic, not the design)"))
     from pmedm_vb.latent.calibration import SDR_FACTOR
     for c, m in settings:
         tag = f"c{c:g}-t{m:g}"
@@ -2502,16 +2513,16 @@ def coverage(out, settings, args) -> None:
             pop = truth(c, m, k + 1)
             units = frame_units(pop)
             ctl = controls(pop, units, frame, bands, inst)
-            smp = draw_sample(units, frame.bg_tract, rng)
-            W = weight(units, smp, frame, ctl, bands, inst)
+            smp = draw_sample(units, frame.bg_tract, rng, **design)
+            W = weight(units, smp, frame, ctl, bands, inst, **weighting)
             Y1, v_raw, kz = c_rows(units, smp, W, frame, T0, persons, tmp)
             v, floored = c_publish(Y1, v_raw, kz)
             notes["floored"] += floored
             # C1-avg and D1: further independent samples of the same population
             Ys, vs, covs = [], [], None
             for _ in range(args.c_avg_samples):
-                smp_s = draw_sample(units, frame.bg_tract, rng)
-                W_s = weight(units, smp_s, frame, ctl, bands, inst)
+                smp_s = draw_sample(units, frame.bg_tract, rng, **design)
+                W_s = weight(units, smp_s, frame, ctl, bands, inst, **weighting)
                 Y_s, v_s, _, L_s = c_rows(units, smp_s, W_s, frame, T0, persons, tmp,
                                           deviations=True)
                 Ys.append(Y_s)
@@ -2694,15 +2705,15 @@ def main() -> None:
                         help="G2's random combinations of the functionals")
     parser.add_argument("--batches", type=int, default=50, help="G2's batches of the draws")
     parser.add_argument("--fpc", choices=("two", "single", "off"), default="two",
-                        help="G5/G6: the tract finite population correction: two (the design), "
+                        help="G5/G6/C: the tract finite population correction: two (the design), "
                         "single or off (diagnostics)")
     parser.add_argument("--full-response", action="store_true",
-                        help="G5/G6 diagnostic: every selected unit interviewed, no CAPI subsample")
+                        help="G5/G6/C diagnostic: every selected unit interviewed, no CAPI subsample")
     parser.add_argument("--weighting", choices=("full", "no-rake", "base"), default="full",
-                        help="G5/G6: L5's steps: full (the design), no-rake (step 5 left out) or "
+                        help="G5/G6/C: L5's steps: full (the design), no-rake (step 5 left out) or "
                         "base (steps 3-5 left out) (diagnostics)")
     parser.add_argument("--sort", choices=("bg", "tract"), default="bg",
-                        help="G5/G6: the frames' sort: bg (tract, block group, random; the "
+                        help="G5/G6/C: the frames' sort: bg (tract, block group, random; the "
                         "design) or tract (tract, random; a diagnostic)")
     parser.set_defaults(draws=1000, replicates=10)
     args = parser.parse_args()
@@ -2719,7 +2730,7 @@ def main() -> None:
     (args.out / str(args.puma)).mkdir(parents=True, exist_ok=True)
     setup(args)
     out(f"PLAN_generative.md §6: settings {args.settings}, checks {args.checks}, "
-        f"replicates {args.replicates}, draws {args.draws}, seed {args.seed}; G5/G6: fpc "
+        f"replicates {args.replicates}, draws {args.draws}, seed {args.seed}; G5/G6/C: fpc "
         f"{args.fpc}, full response {args.full_response}, weighting {args.weighting}, "
         f"sort {args.sort}")
     for name in args.checks:
