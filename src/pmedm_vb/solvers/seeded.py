@@ -30,6 +30,9 @@ Hessian ``K = I + J'PJ`` at one point. ``K`` is a block per tract plus a low-ran
 part for what crosses tracts: PUMA rows, sum-to-zero groups over tracts, the
 replicate directions of ``Sigma`` and ``sum(H) = N``. The integrator alternates
 exact rotations, which solve the whitened normal, with kicks from what is left.
+The scales stay out of it: they bend the density so much that they alone would
+cut the step size by more than half. They are drawn from their conditional given
+``lambda`` after each trajectory.
 """
 
 from __future__ import annotations
@@ -117,7 +120,8 @@ class SmoothModel:
         return self.model.N * np.exp(log_softmax(x.eta))
 
     def potential(self, x: Point) -> tuple[float, Point]:
-        """Minus the log density, up to a constant, and its gradient."""
+        """Minus the log density given the scales, up to a constant, and its gradient
+        (``log_s`` is passed through)."""
         logits = self.m.log_q - self.tilt(x)
         p = np.exp(logits - logsumexp(logits, axis=1, keepdims=True))
         H, root_p = self.sizes(x), np.sqrt(p)
@@ -134,21 +138,18 @@ class SmoothModel:
         s = np.exp(x.log_s)
         value = (0.5 * (e @ Pe) + 0.5 * np.square(x.eps).sum() - np.log(H).sum()
                  + 0.5 * np.square(x.z_T).sum() + 0.5 * np.square(x.z_B).sum()
-                 + 0.5 * GAUGE * x.eta.mean() ** 2
-                 + 2.0 * SHAPE * x.log_s.sum() + RATE * np.sum(s**-2.0))
+                 + 0.5 * GAUGE * x.eta.mean() ** 2)
         # Through log p, then through the logits, then to the multipliers.
         by_log_p = (G * (mean + root_H * (0.5 * noise - p * c)) - root_H * G_bar * 0.5 * noise)
         by_logit = by_log_p - p * by_log_p.sum(axis=1, keepdims=True)
         by_lam = -(by_logit @ self.basis) @ self.C
         g_T, g_B = self.m.by_tract(by_lam[:, :self.c_t]), by_lam[:, self.c_t:]
-        lam_T, lam_B = s[0] * x.z_T, s[1] * x.z_B
         by_log_H = (G * (mean + 0.5 * spread)).sum(axis=1) - 1.0
         gradient = Point(
             z_T=x.z_T + s[0] * g_T, z_B=x.z_B + s[1] * g_B,
             eta=by_log_H - H / self.model.N * by_log_H.sum() + GAUGE * x.eta.mean() / x.eta.size,
             eps=x.eps + root_H * root_p * (G - G_bar),
-            log_s=np.array([(g_T * lam_T).sum(), (g_B * lam_B).sum()])
-            + 2.0 * SHAPE - 2.0 * RATE * s**-2.0,
+            log_s=x.log_s,
         )
         return float(value), gradient
 
@@ -214,7 +215,6 @@ class SmoothModel:
         self.root_p = np.sqrt(p)
         self.G = np.empty((self.n_zones, self.rank, self.rank))
         self.inverse, columns, mean_y = [], [], np.zeros(k.y.size)
-        slopes = np.zeros((k.y.size, 2))                             # dy / d log_s
         J_all = []
         for t, zones in enumerate(self.m.zones):
             size = self.c_t + zones.size * per_zone
@@ -236,8 +236,6 @@ class SmoothModel:
                 at = self.c_t + i * per_zone
                 J[:, at:at + per_zone] = part[:, self.c_t:]
                 mean_y[self.all_rows[t]] += part[:, self.c_t + self.c_b]
-                slopes[self.all_rows[t], 1] += part[:, self.c_t:self.c_t + self.c_b] @ x.z_B[z]
-            slopes[self.all_rows[t], 0] += J[:, :self.c_t] @ x.z_T[t]
             prior = np.ones(size)
             prior[[self.c_t + i * per_zone + self.c_b for i in range(zones.size)]] = 1e-6
             own_at = np.isin(self.all_rows[t], self.own_rows[t])
@@ -257,8 +255,6 @@ class SmoothModel:
         shared = sp.csr_matrix((weight[self.shared_rows],
                                 (self.shared_rows, np.arange(self.shared_rows.size))),
                                shape=(k.y.size, self.shared_rows.size))
-        P_slopes = np.stack([self.precision_times(v) for v in slopes.T], axis=1)
-        cross_blocks = []
         for t, zones in enumerate(self.m.zones):
             JT, r = J_all[t].T, self.all_rows[t]
             h, gauge = np.zeros((JT.shape[0], 1)), np.zeros((JT.shape[0], 1))
@@ -267,7 +263,6 @@ class SmoothModel:
             V = np.hstack([(shared[r].T @ JT.T).T, (self.group_rows[r][:, self.crossing].T @ JT.T).T,
                            JT @ k.U[r], h, JT @ P_mean[r, None], gauge])
             columns.append(self.inverse[t] @ V)
-            cross_blocks.append(JT @ P_slopes[r] - h @ (mean_y @ P_slopes)[None])
         n_plus, n_minus = self.shared_rows.size, self.crossing.size + k.U.shape[1]
         D = np.zeros((n_plus + n_minus + 3,) * 2)
         np.fill_diagonal(D, np.r_[np.ones(n_plus), -np.ones(n_minus), mean_y @ P_mean, 0.0, GAUGE])
@@ -282,23 +277,13 @@ class SmoothModel:
         values = np.maximum(values, 1e-6)
         self.Q = Q.astype(np.float32)
         self.F = ((vectors * (values**-0.5 - 1.0)) @ vectors.T).astype(np.float32)
+        self.F_inverse = (vectors * (values**0.5 - 1.0)) @ vectors.T
         self.ends = np.cumsum([block.shape[0] for block in self.inverse])[:-1]
         self.size = Q.shape[0]
 
-        # The scales: their own curvature once everything else has adjusted.
-        cross = np.concatenate(cross_blocks)
-        root = np.stack([self.whiten_T(v) for v in cross.T], axis=1)
-        self.follow = np.stack([self.whiten(v) for v in root.T], axis=1)
-        curvature = slopes.T @ P_slopes - root.T @ root + 2.0 * SHAPE * np.eye(2)
-        curvature += np.diag(4.0 * RATE * s**-2.0)
-        low, turn = np.linalg.eigh(curvature)
-        self.scale_root = turn * np.maximum(low, 1.0) ** -0.5
-
-        # Centre on the Newton step from x, the scales held.
-        alpha = np.einsum("zji,zj->zi", self.G, (self.root_p * x.eps) @ self.basis)
+        # Centre on the Newton step from x.
         _, gradient = self.potential(x)
-        self.centre, self.centre_s = self.pack(x, alpha), x.log_s.copy()
-        self.centre -= self.whiten(self.pull(gradient)[0])
+        self.centre = self.pack(x, self.seen(x.eps)) - self.whiten(self.pull(gradient)[0])
 
     def whiten(self, v: np.ndarray) -> np.ndarray:
         """``A v`` with ``A A' = K^{-1}``."""
@@ -312,57 +297,61 @@ class SmoothModel:
                             zip(self.inverse, np.split(v.astype(np.float32), self.ends))])
         return (v + self.Q @ (self.F @ (self.Q.T @ v))).astype(float)
 
-    def push(self, xi_x, xi_s):
-        """Whitened to original coordinates, without the centre."""
-        d_s = self.scale_root @ xi_s
-        return self.whiten(xi_x) - self.follow @ d_s, d_s
+    def unwhiten(self, v: np.ndarray) -> np.ndarray:
+        """The inverse of :meth:`whiten`."""
+        v = np.concatenate([solve_triangular(L.T, part) for L, part in
+                            zip(self.inverse, np.split(v, self.ends))])
+        return v + self.Q @ (self.F_inverse @ (self.Q.T @ v))
 
-    def point(self, xi) -> Point:
-        """``xi`` is ``(whitened block, whitened scales, e)``; ``e`` holds the part of
-        ``eps`` that leaves the constraints alone, and spare normals."""
-        xi_x, xi_s, e = xi
-        v, d_s = self.push(xi_x, xi_s)
-        z_T, z_B, eta, alpha = self.unpack(self.centre + v)
-        extra = alpha - np.einsum("zji,zj->zi", self.G, (self.root_p * e) @ self.basis)
-        eps = e + self.root_p * (np.einsum("zij,zj->zi", self.G, extra) @ self.basis.T)
-        return Point(z_T, z_B, eta, eps, self.centre_s + d_s)
+    def seen(self, eps: np.ndarray) -> np.ndarray:
+        """``alpha``: the coefficients of the part of ``eps`` that moves the constraints."""
+        return np.einsum("zji,zj->zi", self.G, (self.root_p * eps) @ self.basis)
+
+    def spread(self, alpha: np.ndarray) -> np.ndarray:
+        """That part of ``eps``, from its coefficients."""
+        return self.root_p * (np.einsum("zij,zj->zi", self.G, alpha) @ self.basis.T)
+
+    def point(self, xi, log_s: np.ndarray) -> Point:
+        """``xi`` is ``(whitened block, e)``; ``e`` holds the part of ``eps`` that
+        leaves the constraints alone, and spare normals in place of the rest."""
+        z_T, z_B, eta, alpha = self.unpack(self.centre + self.whiten(xi[0]))
+        return Point(z_T, z_B, eta, xi[1] + self.spread(alpha - self.seen(xi[1])), log_s)
+
+    def coordinates(self, x: Point, rng) -> list[np.ndarray]:
+        """``xi`` of ``x``, with fresh spare normals."""
+        alpha, spare = self.seen(x.eps), rng.standard_normal(x.eps.shape)
+        return [self.unwhiten(self.pack(x, alpha) - self.centre),
+                x.eps + self.spread(self.seen(spare) - alpha)]
 
     def pull(self, gradient: Point):
         """The gradient in whitened coordinates."""
-        inner = np.einsum("zji,zj->zi", self.G, (self.root_p * gradient.eps) @ self.basis)
-        flat = self.pack(gradient, inner)
-        g_e = gradient.eps - self.root_p * (np.einsum("zij,zj->zi", self.G, inner) @ self.basis.T)
-        return self.whiten_T(flat), self.scale_root.T @ (gradient.log_s - self.follow.T @ flat), g_e
+        inner = self.seen(gradient.eps)
+        return self.whiten_T(self.pack(gradient, inner)), gradient.eps - self.spread(inner)
 
-    def coordinates(self, x: Point, rng) -> list[np.ndarray]:
-        """``xi`` of ``x``; ``x`` must be where the whitening was set."""
-        _, gradient = self.potential(x)
-        xi_x, xi_s = self.pull(gradient)[0], np.zeros(2)
-        spare = rng.standard_normal(x.eps.shape)
-
-        def seen(v):  # the component that moves the constraints
-            inner = np.einsum("zji,zj->zi", self.G, (self.root_p * v) @ self.basis)
-            return self.root_p * (np.einsum("zij,zj->zi", self.G, inner) @ self.basis.T)
-
-        return [xi_x, xi_s, x.eps - seen(x.eps) + seen(spare)]
-
-    def density(self, xi):
-        """The potential at ``xi``, and its gradient less that of a standard normal."""
-        x = self.point(xi)
+    def density(self, xi, log_s: np.ndarray):
+        """The potential at ``xi``, its gradient less that of a standard normal, and
+        the point."""
+        x = self.point(xi, log_s)
         value, gradient = self.potential(x)
-        # The spare normals in e are not in x.eps.
-        inner = np.einsum("zji,zj->zi", self.G, (self.root_p * xi[2]) @ self.basis)
-        value += 0.5 * np.square(inner).sum()
-        g_x, g_s, g_e = self.pull(gradient)
-        g_e = g_e + self.root_p * (np.einsum("zij,zj->zi", self.G, inner) @ self.basis.T)
-        return value, [g_x - xi[0], g_s - xi[1], g_e - xi[2]], x
+        spare = self.seen(xi[1])                    # the spare normals are not in x.eps
+        g_x, g_e = self.pull(gradient)
+        return (value + 0.5 * np.square(spare).sum(),
+                [g_x - xi[0], g_e + self.spread(spare) - xi[1]], x)
+
+    def draw_scales(self, x: Point, rng) -> Point:
+        """New scales given ``lambda``, which stays where it is."""
+        s = np.exp(x.log_s)
+        lam = [s[0] * x.z_T, s[1] * x.z_B]
+        s = np.array([np.sqrt((RATE + 0.5 * np.square(v).sum()) / rng.gamma(SHAPE + 0.5 * v.size))
+                      for v in lam])
+        return Point(lam[0] / s[0], lam[1] / s[1], x.eta, x.eps, np.log(s))
 
     def hmc(self, xi, current, step: float, rng):
         """One trajectory; ``current`` is :meth:`density` at ``xi``."""
         steps = int(np.clip(round(TRAJECTORY / step), 1, MAX_STEPS))
         h = step * rng.uniform(0.85, 1.15)
         v = [rng.standard_normal(a.shape) for a in xi]
-        value, rest, _ = current
+        value, rest, x = current
         start = value + 0.5 * sum(np.square(a).sum() for a in v)
         new = xi
         for _ in range(steps):
@@ -370,7 +359,7 @@ class SmoothModel:
             new, v = ([np.cos(h) * a + np.sin(h) * b for a, b in zip(new, v)],
                       [np.cos(h) * b - np.sin(h) * a for a, b in zip(new, v)])
             with np.errstate(all="ignore"):  # a runaway trajectory is rejected below
-                proposal = self.density(new)
+                proposal = self.density(new, x.log_s)
             rest = proposal[1]
             v = [a - 0.5 * h * r for a, r in zip(v, rest)]
         end = proposal[0] + 0.5 * sum(np.square(a).sum() for a in v)
@@ -408,8 +397,8 @@ def start_point(smooth: SmoothModel, start: np.ndarray, iterations: int, rng) ->
     # Whole households are not normal noise; redraw what the constraints cannot see.
     smooth.set_whitening(x)
     xi = smooth.coordinates(x, rng)
-    xi[2] = rng.standard_normal(x.eps.shape)
-    return smooth.point(xi)
+    xi[1] = rng.standard_normal(x.eps.shape)
+    return smooth.point(xi, x.log_s)
 
 
 def sample_seeded(smooth: SmoothModel, start: np.ndarray, *, exact: int = 60, warmup: int, iterations: int, thin: int, seed: int,
@@ -432,8 +421,6 @@ def sample_seeded(smooth: SmoothModel, start: np.ndarray, *, exact: int = 60, wa
     shape = (smooth.n_zones, smooth.n_units)
     tick = time.perf_counter()
     smooth.set_whitening(x := start_point(smooth, start, exact, rng))
-    xi = smooth.coordinates(x, rng)
-    current = smooth.density(xi)
     step, late = 0.05, []
     rewhiten = {warmup // 8, warmup // 4, warmup // 2}
     kept, quadratic, occupied, scales = [], [], [], []
@@ -442,11 +429,10 @@ def sample_seeded(smooth: SmoothModel, start: np.ndarray, *, exact: int = 60, wa
         if i == warmup:
             spent[0], tick = time.perf_counter() - tick, time.perf_counter()
         if i < warmup and i in rewhiten:
-            x = current[2]
             smooth.set_whitening(x)
-            xi = smooth.coordinates(x, rng)
-            current = smooth.density(xi)
-        xi, current, rate = smooth.hmc(xi, current, step, rng)
+        xi = smooth.coordinates(x, rng)
+        _, current, rate = smooth.hmc(xi, smooth.density(xi, x.log_s), step, rng)
+        x = smooth.draw_scales(current[2], rng)
         if i < warmup:
             gain = min(0.5, 3.0 / (i + 1) ** 0.7)
             step = float(np.clip(step * np.exp(gain * (rate - TARGET)), 1e-3, TRAJECTORY))
@@ -456,7 +442,6 @@ def sample_seeded(smooth: SmoothModel, start: np.ndarray, *, exact: int = 60, wa
                 step = float(np.exp(np.mean(late)))
             continue
         rates[2] += rate
-        x = current[2]
         scales.append(np.exp(x.log_s))
         if (i - warmup + 1) % thin == 0:
             begin = time.perf_counter()
