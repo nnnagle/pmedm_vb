@@ -17,7 +17,10 @@ With ``--model latent`` the chains are those of
 :func:`~pmedm_vb.solvers.latent.sample_latent`, ``latent_c<chain>.npz``:
 ``--sweeps`` counts iterations after ``--warmup``, each of ``--inner`` household
 sweeps, and the odd chains also start with smaller scales. There is no
-concentration to set.
+concentration to set. ``--model seeded`` is the same model in two steps
+(:func:`~pmedm_vb.solvers.seeded.sample_seeded`): ``--sweeps`` counts trajectories
+of the multipliers and one population is drawn for every ``--thin`` of them, by
+``--settle`` household sweeps.
 
 **report** drops the first half of each chain and writes ``<out>/report.csv``,
 one row per scale or model:
@@ -47,11 +50,13 @@ import scipy.sparse as sp
 
 from pmedm_vb.assemble.allcells import is_subtotal, table_leaves
 from pmedm_vb.assemble.heldout import HeldOut
+from pmedm_vb.assemble.hierarchy import Hierarchy
 from pmedm_vb.assemble.inputs import PMEDMInputs
 from pmedm_vb.compare import import_arviz
 from pmedm_vb.progress import logger, record_run
 from pmedm_vb.solvers.integer import IntegerModel, default_concentration, sample_integer
 from pmedm_vb.solvers.latent import Multipliers, sample_latent
+from pmedm_vb.solvers.seeded import SmoothModel, category_rows, sample_seeded
 
 Z90 = 1.6448536269514722
 
@@ -63,9 +68,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--inputs", type=Path, required=True, help="one PUMA's assembled inputs")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--map", type=Path, help="run: the PUMA's saved MAP fit")
-    parser.add_argument("--model", choices=["dm", "latent"], default="dm",
-                        help="run: Dirichlet-multinomial base, or multinomial with latent lambda")
-    parser.add_argument("--warmup", type=int, default=300, help="latent: iterations discarded")
+    parser.add_argument("--model", choices=["dm", "latent", "seeded"], default="dm",
+                        help="run: Dirichlet-multinomial base, or multinomial with latent lambda, "
+                             "sampled exactly or in two steps")
+    parser.add_argument("--warmup", type=int, default=300, help="latent, seeded: iterations discarded")
+    parser.add_argument("--settle", type=int, default=20,
+                        help="seeded: household sweeps per population")
     parser.add_argument("--inner", type=int, default=1, help="latent: household sweeps per iteration")
     parser.add_argument("--scale", type=float, nargs="+", default=[1.0],
                         help="run: concentrations, as multiples of the default (about n)")
@@ -89,7 +97,7 @@ def parse_args() -> argparse.Namespace:
 
 
 def run_chain(args: argparse.Namespace, scale: float | None, chain: int, path: Path) -> str:
-    """Worker: one chain, saved to ``path``; ``scale`` is None for the latent model."""
+    """Worker: one chain, saved to ``path``; ``scale`` is None for the latent models."""
     inputs = PMEDMInputs.load(args.inputs)
     with np.load(args.map) as fit:
         weights, alpha = fit["W"], float(fit["alpha"])
@@ -105,8 +113,17 @@ def run_chain(args: argparse.Namespace, scale: float | None, chain: int, path: P
     start = "map" if chain % 2 == 0 else "base"
     start_weights = weights if start == "map" else model.q
     common = dict(thin=args.thin, seed=1000 * args.seed + chain, within=args.within)
-    if scale is None:
-        first = 0.5 if start == "map" else 0.1
+    first = 0.5 if start == "map" else 0.1
+    if args.model == "seeded":
+        rows = category_rows(inputs, Hierarchy.build(
+            inputs, hierarchy, alpha=alpha, taper=None if taper == "none" else taper,
+            variance_floor=None if floor == "none" else floor))
+        smooth = SmoothModel(model, Multipliers.build(inputs, (first, first)), rows)
+        result = sample_seeded(smooth, start_weights, warmup=args.warmup, iterations=args.sweeps,
+                               sweeps=args.settle, **common)
+        extra = dict(scale=np.nan, concentration=np.nan, scales=result.scales, step=result.step)
+        kinds = ("between block groups", "within", "HMC")
+    elif scale is None:
         result = sample_latent(model, Multipliers.build(inputs, (first, first)), start_weights,
                                warmup=args.warmup, iterations=args.sweeps, sweeps=args.inner,
                                **common)
@@ -119,18 +136,19 @@ def run_chain(args: argparse.Namespace, scale: float | None, chain: int, path: P
         kinds = ("PUMA-wide", "within block group", "relabelling")
     np.savez_compressed(
         path, draws=result.draws, quadratic=result.quadratic, occupied=result.occupied,
-        accepted=result.accepted, seconds=result.seconds, start=start, thin=args.thin,
+        accepted=result.accepted, seconds=np.sum(result.seconds), stages=result.seconds, start=start, thin=args.thin,
         n_free=model.n_free, map_quadratic=model.quadratic(model.errors(weights.ravel())), **extra,
     )
     rates = ", ".join(f"{rate:.2f} {kind}" for rate, kind in zip(result.accepted, kinds))
-    return f"{path.name}: start={start}, {result.seconds / 60:.1f} min, accepted {rates}"
+    return f"{path.name}: start={start}, {np.sum(result.seconds) / 60:.1f} min, accepted {rates}"
 
 
 def run(args: argparse.Namespace) -> None:
     args.out.mkdir(parents=True, exist_ok=True)
     record_run(args.out, args)
     cores = args.cores or int(os.environ.get("SLURM_CPUS_PER_TASK") or os.cpu_count() or 1)
-    models = [(None, "latent")] if args.model == "latent" else [(a, f"s{a:g}") for a in args.scale]
+    models = ([(a, f"s{a:g}") for a in args.scale] if args.model == "dm"
+              else [(None, args.model)])
     jobs = [(scale, chain, args.out / f"{name}_c{chain}.npz")
             for scale, name in models for chain in range(args.chains)]
     todo = [job for job in jobs if not job[2].exists()]
@@ -212,10 +230,10 @@ def report(args: argparse.Namespace) -> None:
                 quadratic.append(q[len(q) // 2:] / float(saved["n_free"]))
                 seconds += float(saved["seconds"])
                 row = {"model": name, "concentration": float(saved["concentration"]),
-                       "chains": len(paths), "sweeps": q.size,
+                       "chains": len(paths), "sweeps": q.size, "populations": len(paths) * (len(draws) - len(draws) // 2),
                        "map_quadratic": float(saved["map_quadratic"]) / float(saved["n_free"])}
                 if "scales" in saved:
-                    scales.append(saved["scales"][q.size // 2:])
+                    scales.append(saved["scales"][len(saved["scales"]) // 2:])
             chains.append(table)
             dh.append(literal)
             dh_paper.append(redrawn)
