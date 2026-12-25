@@ -40,6 +40,8 @@ dependencies:
   - pandas
   - pyarrow
   - requests
+  # Compiles the integer sampler's inner loop (solvers/integer.py).
+  - numba
   - pytest
   # R-hat, ESS and E-BFMI for the MCMC report. Pinned below 1.0, whose
   # refactor changes the API.

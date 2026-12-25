@@ -14,6 +14,7 @@ dependencies = [
     "pandas",
     "pyarrow",
     "requests",
+    "numba",
 ]
 
 # torch is deliberately NOT a hard dependency. On ISAAC it comes from conda
