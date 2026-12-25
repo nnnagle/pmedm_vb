@@ -227,7 +227,7 @@ class LatentChain:
 
 
 def sample_latent(model: IntegerModel, multipliers: Multipliers, start: np.ndarray, *,
-                  warmup: int, iterations: int, thin: int, seed: int, sweeps: int = 5,
+                  warmup: int, iterations: int, thin: int, seed: int, sweeps: int = 1,
                   within: float = 0.8) -> LatentChain:
     """Run one chain.
 
@@ -238,7 +238,9 @@ def sample_latent(model: IntegerModel, multipliers: Multipliers, start: np.ndarr
     start:
         Weights the starting population is drawn from.
     sweeps:
-        Household sweeps (``N`` proposals each) per iteration.
+        Household sweeps (``N`` proposals each) per iteration. One is enough: given
+        ``lambda`` the households settle within a few, and what is slow is the
+        alternation, which more sweeps do not speed up.
     within:
         Share of proposals that stay in the household's block group.
     """

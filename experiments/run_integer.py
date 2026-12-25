@@ -66,7 +66,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--model", choices=["dm", "latent"], default="dm",
                         help="run: Dirichlet-multinomial base, or multinomial with latent lambda")
     parser.add_argument("--warmup", type=int, default=300, help="latent: iterations discarded")
-    parser.add_argument("--inner", type=int, default=5, help="latent: household sweeps per iteration")
+    parser.add_argument("--inner", type=int, default=1, help="latent: household sweeps per iteration")
     parser.add_argument("--scale", type=float, nargs="+", default=[1.0],
                         help="run: concentrations, as multiples of the default (about n)")
     parser.add_argument("--chains", type=int, default=4)
