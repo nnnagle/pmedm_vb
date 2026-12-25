@@ -109,8 +109,6 @@ class IntegerModel:
     indices: np.ndarray
     data: np.ndarray       # ... and its loadings on them
     cell_u: np.ndarray     # (cells, rank) U'x for each cell
-    near_ptr: np.ndarray   # each record's most similar records, in CSR layout
-    near: np.ndarray
 
     @classmethod
     def build(cls, inputs: PMEDMInputs, *, alpha: float, hierarchy: str,
@@ -148,7 +146,6 @@ class IntegerModel:
             U = solve_triangular(L, QB.T, lower=True).T
 
         X = cell_rows(inputs, h)
-        near_ptr, near = neighbours(X, inv_d, inputs.n_zones, inputs.n_units)
         N = int(round(inputs.N))
         return cls(
             n_zones=inputs.n_zones, n_units=inputs.n_units, N=N,
@@ -158,7 +155,6 @@ class IntegerModel:
             inv_d=inv_d, group=group, inv_t=1.0 / t, U=U,
             indptr=X.indptr.astype(np.int64), indices=X.indices.astype(np.int64),
             data=X.data.astype(float), cell_u=np.asarray(X @ U),
-            near_ptr=near_ptr, near=near,
         )
 
     @property
@@ -166,11 +162,21 @@ class IntegerModel:
         """Rank of ``P``: the rows less one free direction per group."""
         return self.y.size - self.inv_t.size
 
+    @property
+    def X(self) -> sp.csr_matrix:
+        """``(cells, rows)`` loadings."""
+        return sp.csr_matrix((self.data, self.indices, self.indptr),
+                             shape=(self.q.size, self.y.size))
+
+    @property
+    def rows(self) -> tuple:
+        """What the compiled loops need to price a change in ``e'Pe``."""
+        return (self.indptr, self.indices, self.data, self.inv_d, self.group, self.inv_t,
+                self.U, self.cell_u)
+
     def errors(self, w: np.ndarray) -> np.ndarray:
         """``e = X'w - Y`` for a ``(cells,)`` population."""
-        X = sp.csr_matrix((self.data, self.indices, self.indptr),
-                          shape=(w.size, self.y.size))
-        return X.T @ w - self.y
+        return self.X.T @ w - self.y
 
     def quadratic(self, e: np.ndarray) -> float:
         """``e'Pe``."""
@@ -212,15 +218,15 @@ def cell_rows(inputs: PMEDMInputs, h) -> sp.csr_matrix:
     return out
 
 
-def neighbours(X: sp.csr_matrix, inv_d: np.ndarray, n_zones: int, n_units: int,
-               size: int = 10) -> tuple[np.ndarray, np.ndarray]:
+def neighbours(model: IntegerModel, size: int = 10) -> tuple[np.ndarray, np.ndarray]:
     """``(indptr, indices)`` of a symmetric graph joining each record to the
     ``size`` records nearest it, by the squared difference in what they add to
     the constraints, each over its ``d``, averaged over block groups. Symmetric,
     so that a relabelling can always be undone."""
+    n_units, X = model.n_units, model.X
     distance = np.zeros((n_units, n_units))
-    root = sp.diags(np.sqrt(inv_d))
-    for z in range(n_zones):
+    root = sp.diags(np.sqrt(model.inv_d))
+    for z in range(model.n_zones):
         rows = X[z * n_units:(z + 1) * n_units] @ root
         inner = (rows @ rows.T).toarray()
         norm = np.diag(inner)
@@ -270,17 +276,27 @@ def sample_integer(model: IntegerModel, start: np.ndarray, *, sweeps: int, thin:
     if not 0.0 <= within < 1.0 or not 0.0 <= relabel < 1.0:
         raise ValueError(f"within and relabel must be in [0, 1), got {within}, {relabel}")
     rng = np.random.default_rng(seed)
-    p = np.clip(np.asarray(start, dtype=float).ravel(), 0.0, None)
-    cells = np.repeat(np.arange(p.size), rng.multinomial(model.N, p / p.sum()))
+    cells = starting_population(model, start, rng)
+    near_ptr, near = (neighbours(model) if relabel > 0.0
+                      else (np.zeros(1, np.int64), np.zeros(1, np.int64)))
     tick = time.perf_counter()
     draws, quadratic, occupied, accepted = _run(
         cells, model.n_zones, model.n_units, model.concentration,
-        model.q, np.cumsum(model.q), model.y, model.inv_d, model.group, model.inv_t, model.U,
-        model.indptr, model.indices, model.data, model.cell_u,
-        model.near_ptr, model.near, sweeps, thin, within, relabel, int(rng.integers(2**31)),
+        model.q, np.cumsum(model.q), model.y, model.rows, near_ptr, near, sweeps, thin, within, relabel, int(rng.integers(2**31)),
     )
     return IntegerChain(draws=draws, quadratic=quadratic, occupied=occupied,
                         accepted=accepted, seconds=time.perf_counter() - tick)
+
+
+def starting_population(model: IntegerModel, start: np.ndarray, rng) -> np.ndarray:
+    """``(N,)`` cell numbers: one multinomial draw of ``N`` households from ``start``."""
+    p = np.clip(np.asarray(start, dtype=float).ravel(), 0.0, None)
+    return np.repeat(np.arange(p.size), rng.multinomial(model.N, p / p.sum()))
+
+
+# -- compiled loops ----------------------------------------------------------
+# ``rows`` is IntegerModel.rows. ``state`` is (e, s, u): the errors, their group
+# sums and U'e. ``scratch`` holds one proposal's changes, zeroed after each.
 
 
 @nb.njit(cache=True)
@@ -303,10 +319,104 @@ def _low_rank_change(u, new, old, copies):
 
 
 @nb.njit(cache=True)
-def _run(cells, n_zones, n_units, concentration, q, cum_q, y, inv_d, group, inv_t, U,
-         indptr, indices, data, cell_u, near_ptr, near, sweeps, thin, within, relabel, seed):
+def _state(count, y, rows):
+    indptr, indices, data, inv_d, group, inv_t, U, _ = rows
+    e = -y.copy()
+    for c in range(count.size):
+        if count[c]:
+            for i in range(indptr[c], indptr[c + 1]):
+                e[indices[i]] += count[c] * data[i]
+    u = np.zeros(U.shape[1])
+    for r in range(e.size):
+        for k in range(u.size):
+            u[k] += U[r, k] * e[r]
+    return e, _group_sums(e, inv_d, group, inv_t.size), u
+
+
+@nb.njit(cache=True)
+def _quadratic(state, rows):
+    _, _, _, inv_d, _, inv_t, _, _ = rows
+    e, s, u = state
+    value = 0.0
+    for r in range(e.size):
+        value += e[r] * e[r] * inv_d[r]
+    for g in range(inv_t.size):
+        value -= s[g] * s[g] * inv_t[g]
+    for k in range(u.size):
+        value -= u[k] * u[k]
+    return value
+
+
+@nb.njit(cache=True)
+def _scratch(n_rows, n_groups):
+    return (np.zeros(n_rows), np.empty(n_rows, np.int64), np.zeros(n_rows, np.bool_),
+            np.zeros(n_groups), np.empty(n_groups, np.int64), np.zeros(n_groups, np.bool_))
+
+
+@nb.njit(cache=True)
+def _price(old, new, copies, state, rows, scratch):
+    """The change in ``e'Pe`` when ``copies`` households move from cell ``old`` to
+    ``new``, and how many rows and groups it touches (left in ``scratch``)."""
+    indptr, indices, data, inv_d, group, inv_t, _, cell_u = rows
+    e, s, u = state
+    change, touched, seen, change_s, touched_g, seen_g = scratch
+    n_touched = 0
+    for c, sign in ((old, -float(copies)), (new, float(copies))):
+        for i in range(indptr[c], indptr[c + 1]):
+            r = indices[i]
+            if not seen[r]:
+                seen[r] = True
+                touched[n_touched] = r
+                n_touched += 1
+            change[r] += sign * data[i]
+    delta = 0.0
+    n_groups = 0
+    for i in range(n_touched):
+        r = touched[i]
+        x = change[r]
+        if x == 0.0:
+            continue
+        delta += x * (2.0 * e[r] + x) * inv_d[r]
+        g = group[r]
+        if g >= 0:
+            if not seen_g[g]:
+                seen_g[g] = True
+                touched_g[n_groups] = g
+                n_groups += 1
+            change_s[g] += x * inv_d[r]
+    for i in range(n_groups):
+        g = touched_g[i]
+        delta -= change_s[g] * (2.0 * s[g] + change_s[g]) * inv_t[g]
+    return delta - _low_rank_change(u, cell_u[new], cell_u[old], copies), n_touched, n_groups
+
+
+@nb.njit(cache=True)
+def _settle(accept, old, new, copies, n_touched, n_groups, state, rows, scratch):
+    """Add the priced change to ``state`` if accepted; clear ``scratch`` either way."""
+    cell_u = rows[7]
+    e, s, u = state
+    change, touched, seen, change_s, touched_g, seen_g = scratch
+    if accept:
+        for k in range(u.size):
+            u[k] += copies * (cell_u[new, k] - cell_u[old, k])
+    for i in range(n_touched):
+        r = touched[i]
+        if accept:
+            e[r] += change[r]
+        change[r] = 0.0
+        seen[r] = False
+    for i in range(n_groups):
+        g = touched_g[i]
+        if accept:
+            s[g] += change_s[g]
+        change_s[g] = 0.0
+        seen_g[g] = False
+
+
+@nb.njit(cache=True)
+def _run(cells, n_zones, n_units, concentration, q, cum_q, y, rows, near_ptr, near, sweeps, thin, within, relabel, seed):
     np.random.seed(seed)
-    N, rows = cells.size, y.size
+    N = cells.size
     count = np.zeros(n_zones * n_units, np.int64)
     # Households of each block group: members[z, :size[z]], and each one's place there.
     members = np.empty((n_zones, N), np.int32)
@@ -327,14 +437,7 @@ def _run(cells, n_zones, n_units, concentration, q, cum_q, y, inv_d, group, inv_
         before[z + 1] = cum_q[(z + 1) * n_units - 1]
     total_q = before[n_zones]
 
-    # Scratch: the change in e on the rows a proposal touches, and in s_g.
-    change = np.zeros(rows)
-    touched = np.empty(rows, np.int64)
-    seen = np.zeros(rows, np.bool_)
-    change_s = np.zeros(inv_t.size)
-    touched_g = np.empty(inv_t.size, np.int64)
-    seen_g = np.zeros(inv_t.size, np.bool_)
-
+    scratch = _scratch(y.size, rows[5].size)
     kept = sweeps // thin
     draws = np.empty((kept, N), np.int32)
     quadratic, occupied = np.empty(sweeps), np.empty(sweeps, np.int64)
@@ -342,17 +445,7 @@ def _run(cells, n_zones, n_units, concentration, q, cum_q, y, inv_d, group, inv_
 
     for sweep in range(sweeps):
         # Recomputed each sweep, so rounding cannot build up.
-        e = -y.copy()
-        for c in range(count.size):
-            if count[c]:
-                for i in range(indptr[c], indptr[c + 1]):
-                    e[indices[i]] += count[c] * data[i]
-        s = _group_sums(e, inv_d, group, inv_t.size)
-        u = np.zeros(U.shape[1])
-        for r in range(rows):
-            for k in range(u.size):
-                u[k] += U[r, k] * e[r]
-
+        state = _state(count, y, rows)
         for _ in range(N):
             j = np.random.randint(N)
             old = cells[j]
@@ -403,43 +496,11 @@ def _run(cells, n_zones, n_units, concentration, q, cum_q, y, inv_d, group, inv_
                     accepted[kind] += 1
                     continue
 
-            n_touched = 0
-            for c, sign in ((old, -float(copies)), (new, float(copies))):
-                for i in range(indptr[c], indptr[c + 1]):
-                    r = indices[i]
-                    if not seen[r]:
-                        seen[r] = True
-                        touched[n_touched] = r
-                        n_touched += 1
-                    change[r] += sign * data[i]
-            delta = 0.0
-            n_groups = 0
-            for i in range(n_touched):
-                r = touched[i]
-                x = change[r]
-                if x == 0.0:
-                    continue
-                delta += x * (2.0 * e[r] + x) * inv_d[r]
-                g = group[r]
-                if g >= 0:
-                    if not seen_g[g]:
-                        seen_g[g] = True
-                        touched_g[n_groups] = g
-                        n_groups += 1
-                    change_s[g] += x * inv_d[r]
-            for i in range(n_groups):
-                g = touched_g[i]
-                delta -= change_s[g] * (2.0 * s[g] + change_s[g]) * inv_t[g]
-            delta -= _low_rank_change(u, cell_u[new], cell_u[old], copies)
-
-            if np.log(np.random.random()) < log_base - 0.5 * delta:
+            delta, n_touched, n_groups = _price(old, new, copies, state, rows, scratch)
+            accept = np.log(np.random.random()) < log_base - 0.5 * delta
+            _settle(accept, old, new, copies, n_touched, n_groups, state, rows, scratch)
+            if accept:
                 accepted[kind] += 1
-                for i in range(n_touched):
-                    e[touched[i]] += change[touched[i]]
-                for i in range(n_groups):
-                    s[touched_g[i]] += change_s[touched_g[i]]
-                for k in range(u.size):
-                    u[k] += copies * (cell_u[new, k] - cell_u[old, k])
                 if copies > 1:  # the other copies stay in this block group
                     for i in range(size[z]):
                         if cells[members[z, i]] == old:
@@ -458,21 +519,8 @@ def _run(cells, n_zones, n_units, concentration, q, cum_q, y, inv_d, group, inv_
                     members[z_new, size[z_new]] = j
                     place[j] = size[z_new]
                     size[z_new] += 1
-            for i in range(n_touched):
-                change[touched[i]] = 0.0
-                seen[touched[i]] = False
-            for i in range(n_groups):
-                change_s[touched_g[i]] = 0.0
-                seen_g[touched_g[i]] = False
 
-        value = 0.0
-        for r in range(rows):
-            value += e[r] * e[r] * inv_d[r]
-        for g in range(inv_t.size):
-            value -= s[g] * s[g] * inv_t[g]
-        for k in range(u.size):
-            value -= u[k] * u[k]
-        quadratic[sweep] = value
+        quadratic[sweep] = _quadratic(state, rows)
         occupied[sweep] = occupied_now
         if (sweep + 1) % thin == 0:
             draws[(sweep + 1) // thin - 1] = np.sort(cells)

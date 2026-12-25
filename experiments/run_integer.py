@@ -13,8 +13,14 @@ processes. Even-numbered chains start from the MAP's weights and odd ones from
 the base weights, so that agreement between them says something. Each chain is
 written to ``<out>/s<scale>_c<chain>.npz``; one that exists is not run again.
 
+With ``--model latent`` the chains are those of
+:func:`~pmedm_vb.solvers.latent.sample_latent`, ``latent_c<chain>.npz``:
+``--sweeps`` counts iterations after ``--warmup``, each of ``--inner`` household
+sweeps, and the odd chains also start with smaller scales. There is no
+concentration to set.
+
 **report** drops the first half of each chain and writes ``<out>/report.csv``,
-one row per scale:
+one row per scale or model:
 
 - *mixing*: R-hat and effective sample size of the leaf cells' counts, fitted
   and held out, at both levels;
@@ -45,6 +51,7 @@ from pmedm_vb.assemble.inputs import PMEDMInputs
 from pmedm_vb.compare import import_arviz
 from pmedm_vb.progress import logger, record_run
 from pmedm_vb.solvers.integer import IntegerModel, default_concentration, sample_integer
+from pmedm_vb.solvers.latent import Multipliers, sample_latent
 
 Z90 = 1.6448536269514722
 
@@ -56,6 +63,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--inputs", type=Path, required=True, help="one PUMA's assembled inputs")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--map", type=Path, help="run: the PUMA's saved MAP fit")
+    parser.add_argument("--model", choices=["dm", "latent"], default="dm",
+                        help="run: Dirichlet-multinomial base, or multinomial with latent lambda")
+    parser.add_argument("--warmup", type=int, default=300, help="latent: iterations discarded")
+    parser.add_argument("--inner", type=int, default=5, help="latent: household sweeps per iteration")
     parser.add_argument("--scale", type=float, nargs="+", default=[1.0],
                         help="run: concentrations, as multiples of the default (about n)")
     parser.add_argument("--chains", type=int, default=4)
@@ -77,11 +88,10 @@ def parse_args() -> argparse.Namespace:
 # -- run ---------------------------------------------------------------------
 
 
-def run_chain(inputs_path: Path, map_path: Path, scale: float, chain: int, path: Path,
-              sweeps: int, thin: int, within: float, relabel: float, seed: int) -> str:
-    """Worker: one chain, saved to ``path``."""
-    inputs = PMEDMInputs.load(inputs_path)
-    with np.load(map_path) as fit:
+def run_chain(args: argparse.Namespace, scale: float | None, chain: int, path: Path) -> str:
+    """Worker: one chain, saved to ``path``; ``scale`` is None for the latent model."""
+    inputs = PMEDMInputs.load(args.inputs)
+    with np.load(args.map) as fit:
         weights, alpha = fit["W"], float(fit["alpha"])
         hierarchy, taper = str(fit["hierarchy"]), str(fit["taper"])
         floor = str(fit["variance_floor"])
@@ -90,35 +100,44 @@ def run_chain(inputs_path: Path, map_path: Path, scale: float, chain: int, path:
     model = IntegerModel.build(
         inputs, alpha=alpha, hierarchy=hierarchy, taper=None if taper == "none" else taper,
         variance_floor=None if floor == "none" else floor,
-        concentration=scale * default_concentration(inputs.n, inputs.N),
+        concentration=(scale or 1.0) * default_concentration(inputs.n, inputs.N),
     )
     start = "map" if chain % 2 == 0 else "base"
-    result = sample_integer(model, weights if start == "map" else model.q, sweeps=sweeps,
-                            thin=thin, seed=1000 * seed + chain, within=within, relabel=relabel)
+    start_weights = weights if start == "map" else model.q
+    common = dict(thin=args.thin, seed=1000 * args.seed + chain, within=args.within)
+    if scale is None:
+        first = 0.5 if start == "map" else 0.1
+        result = sample_latent(model, Multipliers.build(inputs, (first, first)), start_weights,
+                               warmup=args.warmup, iterations=args.sweeps, sweeps=args.inner,
+                               **common)
+        extra = dict(scale=np.nan, concentration=np.nan, scales=result.scales, step=result.step)
+        kinds = ("between block groups", "within", "HMC", "tract scale", "block group scale")
+    else:
+        result = sample_integer(model, start_weights, sweeps=args.sweeps, relabel=args.relabel,
+                                **common)
+        extra = dict(scale=scale, concentration=model.concentration)
+        kinds = ("PUMA-wide", "within block group", "relabelling")
     np.savez_compressed(
         path, draws=result.draws, quadratic=result.quadratic, occupied=result.occupied,
-        accepted=result.accepted, seconds=result.seconds, start=start, scale=scale, thin=thin,
-        concentration=model.concentration, n_free=model.n_free,
-        map_quadratic=model.quadratic(model.errors(weights.ravel())),
+        accepted=result.accepted, seconds=result.seconds, start=start, thin=args.thin,
+        n_free=model.n_free, map_quadratic=model.quadratic(model.errors(weights.ravel())), **extra,
     )
-    return (f"{path.name}: start={start}, {result.seconds / sweeps:.2f}s/sweep, accepted "
-            f"{result.accepted[0]:.2f} PUMA-wide, {result.accepted[1]:.2f} within block group, "
-            f"{result.accepted[2]:.2f} relabelling")
+    rates = ", ".join(f"{rate:.2f} {kind}" for rate, kind in zip(result.accepted, kinds))
+    return f"{path.name}: start={start}, {result.seconds / 60:.1f} min, accepted {rates}"
 
 
 def run(args: argparse.Namespace) -> None:
     args.out.mkdir(parents=True, exist_ok=True)
     record_run(args.out, args)
     cores = args.cores or int(os.environ.get("SLURM_CPUS_PER_TASK") or os.cpu_count() or 1)
-    jobs = [(scale, chain, args.out / f"s{scale:g}_c{chain}.npz")
-            for scale in args.scale for chain in range(args.chains)]
+    models = [(None, "latent")] if args.model == "latent" else [(a, f"s{a:g}") for a in args.scale]
+    jobs = [(scale, chain, args.out / f"{name}_c{chain}.npz")
+            for scale, name in models for chain in range(args.chains)]
     todo = [job for job in jobs if not job[2].exists()]
     logger.info("integer sampler: %d chains to run, %d already in %s",
                 len(todo), len(jobs) - len(todo), args.out)
     with ProcessPoolExecutor(max_workers=cores) as pool:
-        futures = [pool.submit(run_chain, args.inputs, args.map, scale, chain, path, args.sweeps,
-                               args.thin, args.within, args.relabel, args.seed)
-                   for scale, chain, path in todo]
+        futures = [pool.submit(run_chain, args, scale, chain, path) for scale, chain, path in todo]
         for future in as_completed(futures):
             logger.info("%s", future.result())
 
@@ -179,13 +198,12 @@ def report(args: argparse.Namespace) -> None:
     az = import_arviz()
     inputs, heldout = PMEDMInputs.load(args.inputs), HeldOut.load(args.inputs)
     sets = cell_sets(inputs, heldout)
-    by_scale: dict[float, list[Path]] = {}
-    for path in sorted(args.out.glob("s*_c*.npz")):
-        with np.load(path) as saved:
-            by_scale.setdefault(float(saved["scale"]), []).append(path)
+    by_model: dict[str, list[Path]] = {}
+    for path in sorted(args.out.glob("*_c*.npz")):
+        by_model.setdefault(path.stem.rsplit("_c", 1)[0], []).append(path)
     rows = []
-    for scale, paths in sorted(by_scale.items()):
-        chains, quadratic, dh, dh_paper, seconds = [], [], [], [], 0.0
+    for name, paths in sorted(by_model.items()):
+        chains, scales, quadratic, dh, dh_paper, seconds = [], [], [], [], [], 0.0
         for path in paths:
             with np.load(path) as saved:
                 draws = saved["draws"]
@@ -193,13 +211,21 @@ def report(args: argparse.Namespace) -> None:
                 q = saved["quadratic"]
                 quadratic.append(q[len(q) // 2:] / float(saved["n_free"]))
                 seconds += float(saved["seconds"])
-                row = {"scale": scale, "concentration": float(saved["concentration"]),
+                row = {"model": name, "concentration": float(saved["concentration"]),
                        "chains": len(paths), "sweeps": q.size,
                        "map_quadratic": float(saved["map_quadratic"]) / float(saved["n_free"])}
+                if "scales" in saved:
+                    scales.append(saved["scales"][q.size // 2:])
             chains.append(table)
             dh.append(literal)
             dh_paper.append(redrawn)
         row["quadratic"] = float(np.median(np.concatenate(quadratic)))
+        if scales:
+            x = np.stack(scales)
+            rhat = az.rhat(az.convert_to_dataset(x))["x"].to_numpy()
+            for k, level in enumerate(("tract", "block_group")):
+                row[f"lambda_sd.{level}"] = np.median(x[..., k])
+                row[f"lambda_sd.{level}.rhat"] = rhat[k]
         for name, s in sets.items():
             x = np.stack([c[name] for c in chains]).astype(float)   # (chains, draws, cells)
             moving = x.std(axis=(0, 1)) > 0
@@ -228,7 +254,7 @@ def report(args: argparse.Namespace) -> None:
         raise SystemExit(f"no chains in {args.out}; run the run step first")
     frame = pd.DataFrame(rows)
     frame.to_csv(args.out / "report.csv", index=False)
-    print(frame.set_index("scale").T.to_string(float_format=lambda x: f"{x:.3g}"))
+    print(frame.set_index("model").T.to_string(float_format=lambda x: f"{x:.3g}"))
 
 
 if __name__ == "__main__":
