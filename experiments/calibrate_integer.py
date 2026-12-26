@@ -16,7 +16,10 @@ tables, fits them and scores the posterior against the truth itself::
   after :data:`IPF_SWEEPS` sweeps;
 - ``unseen``: as ``ipf``, but the truth uses a random half of the survey records
   and the fit has only the other half, so no record of the truth is available to
-  it. The multiplier prior sd is rescaled to leave ``tau`` in people unchanged.
+  it. The multiplier prior sd is rescaled to leave ``tau`` in people unchanged;
+- ``unseenmodel``: the same split as ``unseen``, but the truth is the last
+  population of a latent chain fitted to the real tables with the truth's half
+  (``--warmup`` iterations), which repeats records less than the IPF draw.
 
 **Published tables**: the truth's totals on the fitted constraint rows plus
 ``N(0, Sigma)`` at the run's ``alpha``, without the model-error term ``tau^2``,
@@ -56,7 +59,7 @@ from run_integer import Z90, cell_sets, tabulate  # noqa: E402
 
 #: A truth has to be plausible, not a converged fit.
 IPF_SWEEPS = 60
-KINDS = ("model", "ipf", "unseen")
+KINDS = ("model", "ipf", "unseen", "unseenmodel")
 SIZES = [-1, 0, 9, 49, np.inf]
 SIZE_NAMES = ["0", "1-9", "10-49", "50+"]
 
@@ -85,6 +88,10 @@ def parse_args() -> argparse.Namespace:
     return args
 
 
+def n_cores(args) -> int:
+    return args.cores or int(os.environ.get("SLURM_CPUS_PER_TASK") or os.cpu_count() or 1)
+
+
 # -- truths ------------------------------------------------------------------
 
 
@@ -102,6 +109,25 @@ def problem(inputs: PMEDMInputs, args, full_n: int) -> tuple[Hierarchy, IntegerM
             IntegerModel.build(inputs, alpha=args.alpha, hierarchy=level))
 
 
+def latent_truth(args, pool: np.ndarray, seed: int) -> np.ndarray:
+    """Worker: one latent population of the real tables from these records."""
+    inputs = PMEDMInputs.load(args.inputs)
+    full_n = inputs.n
+    inputs = with_units(inputs, pool)
+    model = problem(inputs, args, full_n)[1]
+    result = sample_latent(model, Multipliers.build(inputs, (0.5, 0.5)), model.q,
+                           warmup=args.warmup, iterations=args.thin, thin=args.thin, seed=seed)
+    logger.info("latent truth: lambda sds %s", result.scales[-1].round(2))
+    return np.bincount(result.draws[-1], minlength=inputs.q.size).reshape(inputs.q.shape)
+
+
+def halves(args, i: int, n: int, rng=None) -> tuple[np.ndarray, np.ndarray]:
+    """Split ``i`` of the records: the truth's half and the fit's."""
+    rng = rng or np.random.default_rng([args.seed, KINDS.index("unseen"), i])
+    order = rng.permutation(n)
+    return np.sort(order[::2]), np.sort(order[1::2])
+
+
 def make_truths(inputs: PMEDMInputs, args) -> None:
     """Write ``truth_<kind><i>.npz``: the truth ``T`` over all records, the records
     the fit may use, and the simulated tables ``y``."""
@@ -109,6 +135,14 @@ def make_truths(inputs: PMEDMInputs, args) -> None:
     sigma = h.sigma(inputs, args.alpha, None, None)
     N, shape = model.N, inputs.q.shape
     fits = {}
+    latent = {}
+    if "unseenmodel" in args.kinds:
+        todo = [i for i in range(args.truths)
+                if not (args.out / f"truth_unseenmodel{i}.npz").exists()]
+        with ProcessPoolExecutor(max_workers=n_cores(args)) as workers:
+            jobs = {i: workers.submit(latent_truth, args, halves(args, i, shape[1])[0],
+                                      1000 * args.seed + 500 + i) for i in todo}
+            latent = {i: job.result() for i, job in jobs.items()}
     for kind in args.kinds:
         for i in range(args.truths):
             path = args.out / f"truth_{kind}{i}.npz"
@@ -121,10 +155,13 @@ def make_truths(inputs: PMEDMInputs, args) -> None:
                 source = sorted(args.draws.glob("latent_c*.npz"))[i]
                 with np.load(source) as saved:
                     T = np.bincount(saved["draws"][-1], minlength=inputs.q.size).reshape(shape)
+            elif kind == "unseenmodel":
+                pool, fitted = halves(args, i, shape[1])
+                T = np.zeros(shape, dtype=np.int64)
+                T[:, pool] = latent[i]
             else:
                 if kind == "unseen":
-                    order = rng.permutation(shape[1])
-                    pool, fitted = np.sort(order[::2]), np.sort(order[1::2])
+                    pool, fitted = halves(args, i, shape[1], rng)
                 key = pool.tobytes()
                 if key not in fits:
                     fits[key] = rake_ipf(with_units(inputs, pool), max_sweeps=IPF_SWEEPS).W
@@ -174,9 +211,8 @@ def run(args) -> None:
             for c in range(args.chains)]
     todo = [(name, c, args.out / f"fit_{name}_c{c}.npz") for name, c in jobs]
     todo = [job for job in todo if not job[2].exists()]
-    cores = args.cores or int(os.environ.get("SLURM_CPUS_PER_TASK") or os.cpu_count() or 1)
     logger.info("calibration: %d chains to run", len(todo))
-    with ProcessPoolExecutor(max_workers=cores) as pool:
+    with ProcessPoolExecutor(max_workers=n_cores(args)) as pool:
         for future in as_completed([pool.submit(fit_chain, args, *job) for job in todo]):
             logger.info("%s", future.result())
 
