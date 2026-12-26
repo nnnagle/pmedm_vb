@@ -146,18 +146,11 @@ class DualPosterior:
 
     def whitening(self, states: np.ndarray) -> "Whitening":
         """From the curvature of ``n f`` averaged over ``(rows, k)`` states."""
-        return Whitening(self, states)
+        return Whitening(Curvature(self, states))
 
 
-class Whitening:
-    """``W`` with ``W A W' = I`` (nearly: see :data:`NEGLIGIBLE`), for the averaged
-    curvature ``A``.
-
-    ``A = A0 + low rank``, ``A0`` block diagonal by :attr:`DualPosterior.blocks`.
-    With ``A0 = L L'``, ``L^{-1} A L^{-T}`` is the identity outside a known space of
-    small dimension, where its eigenvectors ``V`` and eigenvalues give
-    ``W = (I + V diag(shrink) V') L^{-1}``.
-    """
+class Curvature:
+    """``A``: the second derivative of ``n f``, averaged over ``(rows, k)`` states."""
 
     def __init__(self, post: DualPosterior, states: np.ndarray) -> None:
         self.post = post
@@ -170,41 +163,9 @@ class Whitening:
             means.append(post.rows_T @ ((p @ post.basis) @ post.C).ravel())
         self.means = post.remove_null(np.column_stack(means)) * np.sqrt(post.n / k)
         self.low = post.remove_null(post.b) * np.sqrt(post.n * post.c)
-        self._curvature_blocks(average)
+        self._blocks(average)
 
-        # A0: each block's own rows, with the groups inside it projected out.
-        wide = post.blocks[post.n_tracts]
-        self.inverse = []
-        for t, own in enumerate(post.blocks):
-            if t < post.n_tracts:
-                A = self.tracts[t][: own.size, : own.size].copy()
-            elif t == post.n_tracts:
-                A = self.wide.copy()
-            else:
-                A = np.zeros((own.size, own.size))
-            A[np.diag_indices(own.size)] += self.diagonal[own]
-            inside = post.null_in[own]
-            inside = inside[:, np.flatnonzero(np.asarray(abs(inside).sum(axis=0)).ravel())].toarray()
-            for _ in range(2):  # both sides, A being symmetric
-                A = (A - inside @ (inside.T @ A)).T
-            A += inside @ inside.T
-            L = cholesky(A, lower=True)
-            self.inverse.append(solve_triangular(L, np.eye(own.size), lower=True).astype(np.float32))
-
-        # The space in which A differs from A0.
-        cross = post.null_cross.toarray()
-        shared = np.zeros((post.size, wide.size))
-        shared[wide, np.arange(wide.size)] = 1.0
-        ends = np.hstack([cross, shared])
-        ends = np.hstack([ends, self._inside_curvature(ends), self.low, self.means])
-        Q = qr(self._solve(ends), mode="economic")[0]
-        core = Q.T @ self._solve(self.curvature(self._solve_T(Q)))
-        value, vector = eigh(0.5 * (core + core.T))
-        far = np.abs(value - 1.0) > NEGLIGIBLE
-        self.V = (Q @ vector[:, far]).astype(np.float32)
-        self.shrink = (1.0 / np.sqrt(value[far]) - 1.0).astype(np.float32)[:, None]
-
-    def _curvature_blocks(self, average: np.ndarray) -> None:
+    def _blocks(self, average: np.ndarray) -> None:
         """``n X' diag(p) X`` as one block per tract, over its own rows and then the
         shared ones; the shared rows' block; and ``n c d``."""
         post = self.post
@@ -225,7 +186,7 @@ class Whitening:
             self.wide += total[post.blocks[t].size:, post.blocks[t].size:]
             self.tracts.append(total)
 
-    def _sparse_part(self, x: np.ndarray) -> np.ndarray:
+    def sparse_part(self, x: np.ndarray) -> np.ndarray:
         """``n (X' diag(p) X + c d)`` times ``x``."""
         post, wide = self.post, self.post.blocks[self.post.n_tracts]
         out = self.diagonal[:, None] * x
@@ -235,18 +196,64 @@ class Whitening:
             out[wide] += product[own.size:]
         return out
 
-    def _inside_curvature(self, x: np.ndarray) -> np.ndarray:
+    def inside(self, x: np.ndarray) -> np.ndarray:
         """The sparse part with only the groups inside blocks projected out."""
         null, null_T = self.post.null_in, self.post.null_in.T.tocsr()
         mean = null @ (null_T @ x)
-        out = self._sparse_part(x - mean)
+        out = self.sparse_part(x - mean)
         return out - null @ (null_T @ out) + mean
 
-    def curvature(self, x: np.ndarray) -> np.ndarray:
+    def __matmul__(self, x: np.ndarray) -> np.ndarray:
         """``A x``."""
         z = self.post.remove_null(x)
-        return (self.post.remove_null(self._sparse_part(z)) + (x - z)
+        return (self.post.remove_null(self.sparse_part(z)) + (x - z)
                 + self.low @ (self.low.T @ x) - self.means @ (self.means.T @ x))
+
+
+class Whitening:
+    """``W`` with ``W A W' = I`` (nearly: see :data:`NEGLIGIBLE`), for a
+    :class:`Curvature` ``A``.
+
+    ``A = A0 + low rank``, ``A0`` block diagonal by :attr:`DualPosterior.blocks`.
+    With ``A0 = L L'``, ``L^{-1} A L^{-T}`` is the identity outside a known space of
+    small dimension, where its eigenvectors ``V`` and eigenvalues give
+    ``W = (I + V diag(shrink) V') L^{-1}``.
+    """
+
+    def __init__(self, A: Curvature) -> None:
+        self.post = post = A.post
+
+        # A0: each block's own rows, with the groups inside it projected out.
+        wide = post.blocks[post.n_tracts]
+        self.inverse = []
+        for t, own in enumerate(post.blocks):
+            if t < post.n_tracts:
+                block = A.tracts[t][: own.size, : own.size].copy()
+            elif t == post.n_tracts:
+                block = A.wide.copy()
+            else:
+                block = np.zeros((own.size, own.size))
+            block[np.diag_indices(own.size)] += A.diagonal[own]
+            inside = post.null_in[own]
+            inside = inside[:, np.flatnonzero(np.asarray(abs(inside).sum(axis=0)).ravel())].toarray()
+            for _ in range(2):  # both sides, the block being symmetric
+                block = (block - inside @ (inside.T @ block)).T
+            block += inside @ inside.T
+            L = cholesky(block, lower=True)
+            self.inverse.append(solve_triangular(L, np.eye(own.size), lower=True).astype(np.float32))
+
+        # The space in which A differs from A0.
+        cross = post.null_cross.toarray()
+        shared = np.zeros((post.size, wide.size))
+        shared[wide, np.arange(wide.size)] = 1.0
+        ends = np.hstack([cross, shared])
+        ends = np.hstack([ends, A.inside(ends), A.low, A.means])
+        Q = qr(self._solve(ends), mode="economic")[0]
+        core = Q.T @ self._solve(A @ self._solve_T(Q))
+        value, vector = eigh(0.5 * (core + core.T))
+        far = np.abs(value - 1.0) > NEGLIGIBLE
+        self.V = (Q @ vector[:, far]).astype(np.float32)
+        self.shrink = (1.0 / np.sqrt(value[far]) - 1.0).astype(np.float32)[:, None]
 
     def _solve(self, x: np.ndarray) -> np.ndarray:
         """``L^{-1} x``."""
@@ -283,13 +290,39 @@ class DualChains:
     seconds: float
 
 
+def _conjugate_gradient(A: Curvature, W: Whitening, target: np.ndarray, *, iterations: int = 60,
+                        tol: float = 1e-3) -> np.ndarray | None:
+    """Solve ``A x = target`` for one column with ``W'W`` as the preconditioner, or
+    return ``None`` if that takes more than ``iterations``."""
+    x, r = np.zeros_like(target), target
+    z = W.state(W.gradient(r))
+    direction, size = z, float((r * z).sum())
+    first = size
+    for _ in range(iterations):
+        product = A @ direction
+        length = size / float((direction * product).sum())
+        x, r = x + length * direction, r - length * product
+        z = W.state(W.gradient(r))
+        size, last = float((r * z).sum()), size
+        if size <= tol**2 * first:
+            return x
+        direction = z + (size / last) * direction
+    return None
+
+
 def find_mode(post: DualPosterior, *, iterations: int = 60, tol: float = 1e-6) -> np.ndarray:
     """Damped Newton from ``xi = 0``, where the weights are the base weights."""
     x = np.zeros((post.size, 1))
     value, gradient = post.potential(x, exact=True)
+    W = None
     for _ in range(iterations):
-        W = post.whitening(x)
-        step = -W.state(W.gradient(gradient))
+        A = Curvature(post, x)
+        step = None if W is None else _conjugate_gradient(A, W, -gradient)
+        if step is None:  # the last whitening is out of date
+            W = Whitening(A)
+            step = _conjugate_gradient(A, W, -gradient)
+        if step is None:
+            step = -W.state(W.gradient(gradient))
         decrement = -0.5 * float((gradient * step).sum())
         if decrement < tol:
             return x[:, 0]
