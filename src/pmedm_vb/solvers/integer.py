@@ -113,9 +113,15 @@ class IntegerModel:
     @classmethod
     def build(cls, inputs: PMEDMInputs, *, alpha: float, hierarchy: str,
               taper: str | None = None, variance_floor=None,
-              concentration: float | None = None) -> "IntegerModel":
+              concentration: float | None = None, count_error: float = 0.0,
+              targets: np.ndarray | None = None) -> "IntegerModel":
         """``alpha``, ``hierarchy``, ``taper`` and ``variance_floor`` as in
-        :func:`~pmedm_vb.solvers.map_dual.solve_map`."""
+        :func:`~pmedm_vb.solvers.map_dual.solve_map`.
+
+        ``count_error`` adds model error that grows with the cell: variance
+        ``count_error**2`` times the row's target, on top of the hierarchy's
+        constant ``tau^2``. ``targets`` replaces the published values.
+        """
         h = Hierarchy.build(inputs, hierarchy, alpha=alpha, taper=taper,
                             variance_floor=variance_floor)
         if hierarchy.startswith("nullspace") or getattr(h, "cap", None) or h.tweedie is not None:
@@ -124,7 +130,8 @@ class IntegerModel:
         if sigma.is_tapered:
             raise ValueError("the integer sampler needs the untapered Sigma (taper=None)")
 
-        inv_d = 1.0 / sigma.d
+        y = (h.targets_ext if targets is None else np.asarray(targets)).astype(float)
+        inv_d = 1.0 / (sigma.d + count_error**2 * np.maximum(y, 0.0))
         group = np.full(h.size, -1)
         group[: h.group.size] = h.group
         grouped = np.flatnonzero(group >= 0)
@@ -151,7 +158,7 @@ class IntegerModel:
             n_zones=inputs.n_zones, n_units=inputs.n_units, N=N,
             concentration=(default_concentration(inputs.n, inputs.N)
                            if concentration is None else float(concentration)),
-            q=inputs.q.ravel() / inputs.q.sum(), y=h.targets_ext.astype(float),
+            q=inputs.q.ravel() / inputs.q.sum(), y=y,
             inv_d=inv_d, group=group, inv_t=1.0 / t, U=U,
             indptr=X.indptr.astype(np.int64), indices=X.indices.astype(np.int64),
             data=X.data.astype(float), cell_u=np.asarray(X @ U),

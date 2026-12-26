@@ -15,19 +15,23 @@ tables, fits them and scores the posterior against the truth itself::
 - ``ipf``: a multinomial draw of ``N`` units from the PUMA's IPF fit, stopped
   after :data:`IPF_SWEEPS` sweeps;
 - ``unseen``: as ``ipf``, but the truth uses a random half of the survey records
-  and the fit has only the other half, so no record of the truth is available to
+  and the fit has only the other half (``--split`` sets both shares), so no record of the truth is available to
   it. The multiplier prior sd is rescaled to leave ``tau`` in people unchanged;
 - ``unseenmodel``: the same split as ``unseen``, but the truth is the last
-  population of a latent chain fitted to the real tables with the truth's half
+  population of a latent chain fitted to the real tables with the truth's records
   (``--warmup`` iterations), which repeats records less than the IPF draw.
 
 **Published tables**: the truth's totals on the fitted constraint rows plus
 ``N(0, Sigma)`` at the run's ``alpha``, without the model-error term ``tau^2``,
 which only the fit adds. The rows, roll-up included, are the real PUMA's.
 
+``--count-error c`` adds variance ``c^2`` times the published value to every
+row's error in the fit, never in the truth. Fits with different ``c`` need
+their own ``--out``; copy the ``truth_*.npz`` files to give them the same truths.
+
 **report** scores leaf cells, by kind, set and true count: the share of truths
-inside the central 90% interval, with and without ``tau^2`` added to the
-posterior variance; the mean and sd of ``(posterior mean - truth) / posterior
+inside the central 90% interval, with and without the model error
+(``tau^2 + c^2`` times the posterior mean) added to the posterior variance; the mean and sd of ``(posterior mean - truth) / posterior
 sd`` (0 and 1 if calibrated); the interval's median width; and the posterior
 mean's root mean square error over the published standard error's.
 """
@@ -80,9 +84,14 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--alpha", type=float, default=0.01)
     parser.add_argument("--rollup", default="puma-rpruned", help="hierarchy level, without a prior")
     parser.add_argument("--prior-sd", type=float, default=3.0)
+    parser.add_argument("--count-error", type=float, default=0.0, help="c")
+    parser.add_argument("--split", type=float, nargs=2, default=(0.5, 0.5),
+                        metavar=("TRUTH", "FIT"), help="shares of the records, unseen kinds")
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--cores", type=int, default=None)
     args = parser.parse_args()
+    if min(args.split) <= 0.0 or sum(args.split) > 1.0:
+        parser.error("--split needs two positive shares that sum to at most 1")
     if args.step == "run" and "model" in args.kinds and args.draws is None:
         parser.error("truths of kind 'model' need --draws")
     return args
@@ -103,10 +112,10 @@ def with_units(inputs: PMEDMInputs, units: np.ndarray) -> PMEDMInputs:
         units=inputs.units.iloc[units].reset_index(drop=True))
 
 
-def problem(inputs: PMEDMInputs, args, full_n: int) -> tuple[Hierarchy, IntegerModel]:
+def problem(inputs: PMEDMInputs, args, full_n: int, **options) -> tuple[Hierarchy, IntegerModel]:
     level = f"{args.rollup}+prior{args.prior_sd * full_n / inputs.n:.12g}"
     return (Hierarchy.build(inputs, level, alpha=args.alpha),
-            IntegerModel.build(inputs, alpha=args.alpha, hierarchy=level))
+            IntegerModel.build(inputs, alpha=args.alpha, hierarchy=level, **options))
 
 
 def latent_truth(args, pool: np.ndarray, seed: int) -> np.ndarray:
@@ -121,11 +130,12 @@ def latent_truth(args, pool: np.ndarray, seed: int) -> np.ndarray:
     return np.bincount(result.draws[-1], minlength=inputs.q.size).reshape(inputs.q.shape)
 
 
-def halves(args, i: int, n: int, rng=None) -> tuple[np.ndarray, np.ndarray]:
-    """Split ``i`` of the records: the truth's half and the fit's."""
+def split_records(args, i: int, n: int, rng=None) -> tuple[np.ndarray, np.ndarray]:
+    """Split ``i`` of the records: the truth's and the fit's."""
     rng = rng or np.random.default_rng([args.seed, KINDS.index("unseen"), i])
     order = rng.permutation(n)
-    return np.sort(order[::2]), np.sort(order[1::2])
+    first, second = (int(round(share * n)) for share in args.split)
+    return np.sort(order[:first]), np.sort(order[first:first + second])
 
 
 def make_truths(inputs: PMEDMInputs, args) -> None:
@@ -140,7 +150,7 @@ def make_truths(inputs: PMEDMInputs, args) -> None:
         todo = [i for i in range(args.truths)
                 if not (args.out / f"truth_unseenmodel{i}.npz").exists()]
         with ProcessPoolExecutor(max_workers=n_cores(args)) as workers:
-            jobs = {i: workers.submit(latent_truth, args, halves(args, i, shape[1])[0],
+            jobs = {i: workers.submit(latent_truth, args, split_records(args, i, shape[1])[0],
                                       1000 * args.seed + 500 + i) for i in todo}
             latent = {i: job.result() for i, job in jobs.items()}
     for kind in args.kinds:
@@ -156,12 +166,12 @@ def make_truths(inputs: PMEDMInputs, args) -> None:
                 with np.load(source) as saved:
                     T = np.bincount(saved["draws"][-1], minlength=inputs.q.size).reshape(shape)
             elif kind == "unseenmodel":
-                pool, fitted = halves(args, i, shape[1])
+                pool, fitted = split_records(args, i, shape[1])
                 T = np.zeros(shape, dtype=np.int64)
                 T[:, pool] = latent[i]
             else:
                 if kind == "unseen":
-                    pool, fitted = halves(args, i, shape[1], rng)
+                    pool, fitted = split_records(args, i, shape[1], rng)
                 key = pool.tobytes()
                 if key not in fits:
                     fits[key] = rake_ipf(with_units(inputs, pool), max_sweeps=IPF_SWEEPS).W
@@ -190,13 +200,13 @@ def fit_chain(args, name: str, chain: int, path: Path) -> str:
     inputs = with_units(inputs, units)
     heldout = dataclasses.replace(
         heldout, X={level: sp.csr_matrix(X)[units] for level, X in heldout.X.items()})
-    model = dataclasses.replace(problem(inputs, args, full_n)[1], y=y)
+    model = problem(inputs, args, full_n, targets=y, count_error=args.count_error)[1]
     first = (0.5, 0.2)[chain % 2]
     result = sample_latent(model, Multipliers.build(inputs, (first, first)), model.q,
                            warmup=args.warmup, iterations=args.iterations, thin=args.thin,
                            seed=1000 * args.seed + chain)
     counts, distinct, _ = tabulate(result.draws, inputs, cell_sets(inputs, heldout))
-    np.savez_compressed(path, scales=result.scales, seconds=result.seconds, distinct=distinct,
+    np.savez_compressed(path, count_error=args.count_error, scales=result.scales, seconds=result.seconds, distinct=distinct,
                         quadratic=result.quadratic / model.n_free,
                         **{f"counts_{key}": value for key, value in counts.items()})
     return (f"{path.name}: {result.seconds / 60:.1f} min, lambda sds "
@@ -237,7 +247,8 @@ def report(args) -> None:
         true_counts, true_distinct, _ = tabulate(members[None], inputs, sets)
         chains = [dict(np.load(path)) for path in paths]
         scales = np.stack([c["scales"] for c in chains])
-        row = {"truth": name, "chains": len(paths),
+        c = float(chains[0].get("count_error", 0.0))
+        row = {"truth": name, "chains": len(paths), "count_error": c,
                "minutes": sum(float(c["seconds"]) for c in chains) / 60,
                "quadratic": np.median([c["quadratic"] for c in chains]),
                "sd_tract": np.median(scales[..., 0]), "sd_bg": np.median(scales[..., 1]),
@@ -254,7 +265,7 @@ def report(args) -> None:
             cells.append(pd.DataFrame({
                 "kind": kind, "truth": name, "set": key, "true": t, "mean": flat.mean(axis=0),
                 "sd": flat.std(axis=0), "low": low, "high": high, "se": s["se"].ravel(),
-                "tau": tau}))
+                "error_sd": np.sqrt(tau**2 + c**2 * flat.mean(axis=0))}))
         mixing.append(row)
     if not cells:
         raise SystemExit(f"no fits in {args.out}; run the run step first")
@@ -265,14 +276,14 @@ def report(args) -> None:
     f = pd.concat(cells, ignore_index=True)
     f["error"] = f["mean"] - f["true"]
     f["covers"] = (f["low"] <= f["true"]) & (f["true"] <= f["high"])
-    f["covers_tau"] = f["error"].abs() <= Z90 * np.hypot(f["sd"], f["tau"])
+    f["covers_error"] = f["error"].abs() <= Z90 * np.hypot(f["sd"], f["error_sd"])
     f["z"] = np.where(f["sd"] > 0, f["error"] / f["sd"].where(f["sd"] > 0), np.nan)
     f["size"] = pd.cut(f["true"], SIZES, labels=SIZE_NAMES)
     f["width"] = f["high"] - f["low"]
 
     def score(g):
         return pd.Series({
-            "cells": len(g), "covers": g["covers"].mean(), "covers_tau": g["covers_tau"].mean(),
+            "cells": len(g), "covers": g["covers"].mean(), "covers_error": g["covers_error"].mean(),
             "bias_z": g["z"].mean(), "sd_z": g["z"].std(), "width": g["width"].median(),
             "rmse_over_se": np.sqrt(np.square(g["error"]).mean() / np.square(g["se"]).mean())})
 
