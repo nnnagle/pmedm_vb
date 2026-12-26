@@ -148,7 +148,8 @@ def build_targets(
     # area's counties; the restriction below then decides membership, rather
     # than the county filter deciding it by accident.
     source = area if geoids is None else replace(area, counties=())
-    frame = fetch_replicates(source, [t.table for t in tables], geography=geography)
+    frame = fetch_replicates(source, [t.table for t in tables], geography=geography,
+                             geoids=geoids)
 
     if geoids is not None:
         wanted = set(geoids)

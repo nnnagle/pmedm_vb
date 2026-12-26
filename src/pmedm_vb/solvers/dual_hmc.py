@@ -39,8 +39,9 @@ from pmedm_vb.solvers.seeded import category_rows
 #: Trajectory length in whitened units, the acceptance rate warmup aims at, and
 #: the most leapfrog steps in one trajectory.
 TRAJECTORY, TARGET, MAX_STEPS = np.pi / 2, 0.8, 100
-#: Spread of the starting points around the mode, in whitened units.
-START_SPREAD = 0.6
+#: Spread of the starting points around the mode, in whitened units. Much wider
+#: ones can give one household most of the population, and HMC leaves them slowly.
+START_SPREAD = 0.2
 #: Low-rank directions whose curvature is within this share of 1 are left alone.
 NEGLIGIBLE = 0.02
 

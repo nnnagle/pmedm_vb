@@ -39,6 +39,7 @@ from __future__ import annotations
 import io
 import re
 import zipfile
+from collections.abc import Sequence
 from pathlib import Path
 
 import numpy as np
@@ -274,8 +275,9 @@ def download_replicates(
     )
 
 
-def _read_replicate_file(path: Path) -> pd.DataFrame:
-    """Parse one replicate zip into tidy rows, one per geography and cell.
+def _read_replicate_file(path: Path, geoids: Sequence[str] | None = None) -> pd.DataFrame:
+    """Parse one replicate zip into tidy rows, one per geography and cell; only
+    those of ``geoids`` if given.
 
     The published columns are ``TBLID, GEOID, NAME, ORDER, TITLE, ESTIMATE,
     MOE, CME, SE, Var_Rep1..Var_Rep80``. The first two rows of each file are
@@ -296,12 +298,18 @@ def _read_replicate_file(path: Path) -> pd.DataFrame:
             text = decode(handle.read(), source=f"{path}::{members[0]}")
     raw = pd.read_csv(io.StringIO(text), dtype=str, keep_default_na=False)
 
-    raw = raw[raw["GEOID"].str.len() > 0].copy()
+    del text
+    raw = raw[raw["GEOID"].str.len() > 0]
+    # Published as a Census GEO_ID: a summary-level prefix, "US", then the code.
+    code = raw["GEOID"].str.split("US").str[-1]
+    if geoids is not None:
+        wanted = code.isin(set(geoids))
+        raw, code = raw[wanted], code[wanted]
+    raw = raw.copy()
 
     frame = pd.DataFrame(index=raw.index)
     frame["tblid"] = raw["TBLID"]
-    # Published as a Census GEO_ID: a summary-level prefix, "US", then the code.
-    frame["geoid"] = raw["GEOID"].str.split("US").str[-1]
+    frame["geoid"] = code
     frame["order"] = pd.to_numeric(raw["ORDER"], errors="coerce").astype("Int64")
     frame["title"] = raw["TITLE"]
     for column, source in (("estimate", "ESTIMATE"), ("moe", "MOE"), ("se", "SE")):
@@ -322,6 +330,7 @@ def fetch_replicates(
     tables: list[str],
     *,
     geography: str,
+    geoids: Sequence[str] | None = None,
 ) -> pd.DataFrame:
     """Return estimates plus the 80 replicate estimates for ``tables``.
 
@@ -330,13 +339,15 @@ def fetch_replicates(
     pandas.DataFrame
         Indexed by ``(geoid, cell)``, with ``tblid``, ``order``, ``title``,
         ``estimate``, ``moe`` and ``se`` columns followed by ``rep_1``
-        through ``rep_80``. Restricted to ``area.counties`` when set.
+        through ``rep_80``. Restricted to ``area.counties`` when set, and to
+        ``geoids`` when given, table by table as they are read: the largest
+        states' files do not fit in memory together.
     """
     frames = []
     for table in tables:
         path = download_replicates(area, table, geography=geography)
         with stage(f"read {table} replicates ({geography})") as step:
-            frames.append(_read_replicate_file(path))
+            frames.append(_read_replicate_file(path, geoids))
             step.detail = f"{len(frames[-1]):,} rows"
     frame = pd.concat(frames, ignore_index=True)
 
