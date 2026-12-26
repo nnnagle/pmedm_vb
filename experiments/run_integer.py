@@ -22,7 +22,12 @@ concentration to set. ``--model seeded`` is the same model in two steps
 of the multipliers and one population is drawn for every ``--thin`` of them, by
 ``--settle`` household sweeps.
 
-**report** drops the first half of each chain and writes ``<out>/report.csv``,
+``--model dual`` draws populations from the paper's posterior over the multipliers
+(:mod:`~pmedm_vb.solvers.dual_hmc`). Its chains run side by side in one process,
+``--warmup`` and ``--sweeps`` count HMC trajectories (80 and 60 are reasonable), and
+``--settle`` household sweeps move each population towards the tables (default none).
+
+**report** drops the first half of each chain (none of a dual one) and writes ``<out>/report.csv``,
 one row per scale or model:
 
 - *mixing*: R-hat and effective sample size of the leaf cells' counts, fitted
@@ -40,7 +45,8 @@ It also writes ``<out>/intervals_<model>.csv``: every leaf cell's estimate and
 90% interval for the true count. The populations hold only the survey's own
 households, so their spread leaves out the error from households the survey
 missed; :func:`true_count_interval` adds it here, and the populations are left
-as they are.
+as they are. For the dual model the interval is the populations' own 5th to 95th
+percentile: their spread already covers that error in ``calibrate_integer.py``.
 """
 
 from __future__ import annotations
@@ -60,6 +66,7 @@ from pmedm_vb.assemble.hierarchy import Hierarchy
 from pmedm_vb.assemble.inputs import PMEDMInputs
 from pmedm_vb.compare import import_arviz
 from pmedm_vb.progress import logger, record_run
+from pmedm_vb.solvers.dual_hmc import DualPosterior, draw_populations, sample_dual
 from pmedm_vb.solvers.integer import IntegerModel, default_concentration, sample_integer
 from pmedm_vb.solvers.latent import Multipliers, sample_latent
 from pmedm_vb.solvers.seeded import SmoothModel, category_rows, sample_seeded
@@ -85,12 +92,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--inputs", type=Path, required=True, help="one PUMA's assembled inputs")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--map", type=Path, help="run: the PUMA's saved MAP fit")
-    parser.add_argument("--model", choices=["dm", "latent", "seeded"], default="dm",
+    parser.add_argument("--model", choices=["dm", "latent", "seeded", "dual"], default="dm",
                         help="run: Dirichlet-multinomial base, or multinomial with latent lambda, "
-                             "sampled exactly or in two steps")
-    parser.add_argument("--warmup", type=int, default=300, help="latent, seeded: iterations discarded")
-    parser.add_argument("--settle", type=int, default=20,
-                        help="seeded: household sweeps per population")
+                             "sampled exactly or in two steps; or the paper's posterior")
+    parser.add_argument("--warmup", type=int, default=300, help="latent, seeded, dual: iterations discarded")
+    parser.add_argument("--settle", type=int,
+                        help="household sweeps per population (default: seeded 20, dual 0)")
     parser.add_argument("--inner", type=int, default=1, help="latent: household sweeps per iteration")
     parser.add_argument("--scale", type=float, nargs="+", default=[1.0],
                         help="run: concentrations, as multiples of the default (about n)")
@@ -110,6 +117,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--cores", type=int, default=None,
                         help="processes (default: $SLURM_CPUS_PER_TASK, else all)")
     args = parser.parse_args()
+    if args.settle is None:
+        args.settle = 0 if args.model == "dual" else 20
     if args.step == "run" and args.map is None:
         parser.error("run needs --map")
     return args
@@ -118,18 +127,44 @@ def parse_args() -> argparse.Namespace:
 # -- run ---------------------------------------------------------------------
 
 
-def run_chain(args: argparse.Namespace, scale: float | None, chain: int, path: Path) -> str:
-    """Worker: one chain, saved to ``path``; ``scale`` is None for the latent models."""
-    inputs = PMEDMInputs.load(args.inputs)
+def load_problem(args: argparse.Namespace):
+    """The inputs, the MAP's weights, its hierarchy level and its error options."""
     with np.load(args.map) as fit:
         weights, alpha = fit["W"], float(fit["alpha"])
         hierarchy, taper = str(fit["hierarchy"]), str(fit["taper"])
         floor = str(fit["variance_floor"])
     if floor not in ("none", "zero"):
         floor = float(floor)
+    options = dict(alpha=alpha, taper=None if taper == "none" else taper,
+                   variance_floor=None if floor == "none" else floor)
+    return PMEDMInputs.load(args.inputs), weights, hierarchy, options
+
+
+def run_dual(args: argparse.Namespace) -> str:
+    """Every chain of the dual sampler, saved to ``dual_c<chain>.npz``."""
+    inputs, weights, hierarchy, options = load_problem(args)
+    model = IntegerModel.build(inputs, hierarchy=hierarchy, **options)
+    post = DualPosterior(inputs, Hierarchy.build(inputs, hierarchy, **options), **options)
+    result = sample_dual(post, chains=args.chains, warmup=args.warmup, iterations=args.sweeps,
+                         seed=1000 * args.seed)
+    for c in range(args.chains):
+        draws, quadratic = draw_populations(post, model, result.xi[::args.thin, c],
+                                            sweeps=args.settle, within=args.within,
+                                            seed=1000 * args.seed + c)
+        np.savez_compressed(
+            args.out / f"dual_c{c}.npz", draws=draws, xi=result.xi[::args.thin, c],
+            quadratic=quadratic, accepted=result.accepted, seconds=result.seconds / args.chains,
+            thin=args.thin, settle=args.settle, n_free=model.n_free, scale=np.nan,
+            concentration=np.nan,
+            map_quadratic=model.quadratic(model.errors(weights.ravel())))
+    return f"dual: {args.chains} chains, {result.seconds / 60:.1f} min, accepted {result.accepted:.2f}"
+
+
+def run_chain(args: argparse.Namespace, scale: float | None, chain: int, path: Path) -> str:
+    """Worker: one chain, saved to ``path``; ``scale`` is None for the latent models."""
+    inputs, weights, hierarchy, options = load_problem(args)
     model = IntegerModel.build(
-        inputs, alpha=alpha, hierarchy=hierarchy, taper=None if taper == "none" else taper,
-        variance_floor=None if floor == "none" else floor,
+        inputs, hierarchy=hierarchy, **options,
         concentration=(scale or 1.0) * default_concentration(inputs.n, inputs.N),
     )
     start = "map" if chain % 2 == 0 else "base"
@@ -137,9 +172,7 @@ def run_chain(args: argparse.Namespace, scale: float | None, chain: int, path: P
     common = dict(thin=args.thin, seed=1000 * args.seed + chain, within=args.within)
     first = 0.5 if start == "map" else 0.1
     if args.model == "seeded":
-        rows = category_rows(inputs, Hierarchy.build(
-            inputs, hierarchy, alpha=alpha, taper=None if taper == "none" else taper,
-            variance_floor=None if floor == "none" else floor))
+        rows = category_rows(inputs, Hierarchy.build(inputs, hierarchy, **options))
         smooth = SmoothModel(model, Multipliers.build(inputs, (first, first)), rows)
         result = sample_seeded(smooth, start_weights, warmup=args.warmup, iterations=args.sweeps,
                                sweeps=args.settle, **common)
@@ -176,6 +209,10 @@ def run(args: argparse.Namespace) -> None:
     todo = [job for job in jobs if not job[2].exists()]
     logger.info("integer sampler: %d chains to run, %d already in %s",
                 len(todo), len(jobs) - len(todo), args.out)
+    if args.model == "dual":  # its chains run together
+        if todo:
+            logger.info("%s", run_dual(args))
+        return
     with ProcessPoolExecutor(max_workers=cores) as pool:
         futures = [pool.submit(run_chain, args, scale, chain, path) for scale, chain, path in todo]
         for future in as_completed(futures):
@@ -247,13 +284,14 @@ def report(args: argparse.Namespace) -> None:
         chains, scales, quadratic, dh, dh_paper, seconds = [], [], [], [], [], 0.0
         for path in paths:
             with np.load(path) as saved:
-                draws = saved["draws"]
-                table, literal, redrawn = tabulate(draws[len(draws) // 2:], inputs, sets)
-                q = saved["quadratic"]
-                quadratic.append(q[len(q) // 2:] / float(saved["n_free"]))
+                draws, q = saved["draws"], saved["quadratic"]
+                skip = 0.0 if name == "dual" else 0.5  # a dual chain has no warmup left
+                first = int(skip * len(draws))
+                table, literal, redrawn = tabulate(draws[first:], inputs, sets)
+                quadratic.append(q[int(skip * len(q)):] / float(saved["n_free"]))
                 seconds += float(saved["seconds"])
                 row = {"model": name, "concentration": float(saved["concentration"]),
-                       "chains": len(paths), "sweeps": q.size, "populations": len(paths) * (len(draws) - len(draws) // 2),
+                       "chains": len(paths), "sweeps": q.size, "populations": len(paths) * (len(draws) - first),
                        "map_quadratic": float(saved["map_quadratic"]) / float(saved["n_free"])}
                 if "scales" in saved:
                     scales.append(saved["scales"][len(saved["scales"]) // 2:])
@@ -283,6 +321,8 @@ def report(args: argparse.Namespace) -> None:
             true_low, true_high = true_count_interval(
                 mean, sd, tau=inputs.N / (inputs.n * args.prior_sd),
                 missing_var=args.missing_error[name.startswith("heldout")]**2 * inputs.N / inputs.n)
+            if row["model"] == "dual":
+                true_low, true_high = low, high
             intervals.append(pd.DataFrame({
                 "set": name.split("_")[0], "level": s["level"],
                 "area": np.repeat(areas, len(s["names"])), "cell": np.tile(s["names"], areas.size),
