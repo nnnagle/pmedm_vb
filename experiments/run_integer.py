@@ -35,6 +35,12 @@ one row per scale or model:
   block groups with more than 100 published households. ``dh`` counts the
   records in the population itself; ``dh_paper`` is the expected number under
   redrawing from its shares, the measure used for the fractional methods.
+
+It also writes ``<out>/intervals_<model>.csv``: every leaf cell's estimate and
+90% interval for the true count. The populations hold only the survey's own
+households, so their spread leaves out the error from households the survey
+missed; :func:`true_count_interval` adds it here, and the populations are left
+as they are.
 """
 
 from __future__ import annotations
@@ -59,6 +65,17 @@ from pmedm_vb.solvers.latent import Multipliers, sample_latent
 from pmedm_vb.solvers.seeded import SmoothModel, category_rows, sample_seeded
 
 Z90 = 1.6448536269514722
+#: Error of a true count from households missing from the survey, as an sd per
+#: ``sqrt(count * N / n)``: for tables the model was fitted to, and held-out ones.
+#: Set on split halves of PUMA 4701502's records (``calibrate_integer.py``).
+MISSING_ERROR = (0.255, 0.39)
+
+
+def true_count_interval(mean, sd, *, tau: float, missing_var: float):
+    """90% interval for true counts: the populations' ``sd``, the constant model
+    error ``tau`` and ``missing_var`` per unit of count, taken as independent."""
+    spread = Z90 * np.sqrt(np.square(sd) + tau**2 + missing_var * mean)
+    return np.maximum(mean - spread, 0.0), mean + spread
 
 
 def parse_args() -> argparse.Namespace:
@@ -84,6 +101,11 @@ def parse_args() -> argparse.Namespace:
                         help="share of single replacements kept inside the household's block group")
     parser.add_argument("--relabel", type=float, default=0.5,
                         help="share of proposals that relabel a whole clump of copies")
+    parser.add_argument("--prior-sd", type=float, default=3.0,
+                        help="report: the +prior<sd> of the fitted hierarchy, for the intervals")
+    parser.add_argument("--missing-error", type=float, nargs=2, default=MISSING_ERROR,
+                        metavar=("FITTED", "HELDOUT"),
+                        help="report: error from missing households, sd per sqrt(count * N / n)")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--cores", type=int, default=None,
                         help="processes (default: $SLURM_CPUS_PER_TASK, else all)")
@@ -180,7 +202,8 @@ def cell_sets(inputs: PMEDMInputs, heldout: HeldOut) -> dict[str, dict]:
     for name, (level, X, Y, v, names) in sets.items():
         leaf = [k for k, cell in enumerate(names) if not is_subtotal(cell)]
         out[name.replace(" ", "_")] = dict(level=level, X=sp.csc_matrix(X)[:, leaf],
-                                           Y=Y[:, leaf], se=np.sqrt(v[:, leaf]))
+                                           Y=Y[:, leaf], se=np.sqrt(v[:, leaf]),
+                                           names=[names[k] for k in leaf])
     return out
 
 
@@ -244,6 +267,7 @@ def report(args: argparse.Namespace) -> None:
             for k, level in enumerate(("tract", "block_group")):
                 row[f"lambda_sd.{level}"] = np.median(x[..., k])
                 row[f"lambda_sd.{level}.rhat"] = rhat[k]
+        intervals = []
         for name, s in sets.items():
             x = np.stack([c[name] for c in chains]).astype(float)   # (chains, draws, cells)
             moving = x.std(axis=(0, 1)) > 0
@@ -254,6 +278,16 @@ def report(args: argparse.Namespace) -> None:
             Y, se = s["Y"].ravel(), np.maximum(s["se"].ravel(), 1e-9)
             low, high = np.quantile(flat, [0.05, 0.95], axis=0)
             mean, sd = flat.mean(axis=0), flat.std(axis=0)
+            areas = (inputs.tracts["tract_geoid"] if s["level"] == "tract"
+                     else inputs.block_groups["block_group_geoid"]).to_numpy()
+            true_low, true_high = true_count_interval(
+                mean, sd, tau=inputs.N / (inputs.n * args.prior_sd),
+                missing_var=args.missing_error[name.startswith("heldout")]**2 * inputs.N / inputs.n)
+            intervals.append(pd.DataFrame({
+                "set": name.split("_")[0], "level": s["level"],
+                "area": np.repeat(areas, len(s["names"])), "cell": np.tile(s["names"], areas.size),
+                "published": Y, "published_se": s["se"].ravel(), "estimate": mean,
+                "population_sd": sd, "low90": true_low, "high90": true_high}))
             row |= {
                 f"{name}.rhat_p50": np.nanmedian(rhat), f"{name}.rhat_p99": np.nanquantile(rhat, .99),
                 f"{name}.ess_p50": np.nanmedian(ess), f"{name}.ess_p1": np.nanquantile(ess, .01),
@@ -266,6 +300,8 @@ def report(args: argparse.Namespace) -> None:
             row[f"{name}.median_bg"] = np.median(np.median(value, axis=1))
             row[f"{name}.least_bg"] = np.median(value.min(axis=1))
             row[f"{name}.worst"] = value.min()
+        pd.concat(intervals).to_csv(args.out / f"intervals_{row['model']}.csv", index=False,
+                                    float_format="%.6g")
         row["cpu_minutes"] = seconds / 60
         rows.append(row)
     if not rows:

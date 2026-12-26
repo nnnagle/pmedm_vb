@@ -30,9 +30,10 @@ row's error in the fit, never in the truth. Fits with different ``c`` need
 their own ``--out``; copy the ``truth_*.npz`` files to give them the same truths.
 
 **report** scores leaf cells, by kind, set and true count: the share of truths
-inside the central 90% interval, with and without the model error
-(``tau^2 + c^2`` times the posterior mean) added to the posterior variance; the mean and sd of ``(posterior mean - truth) / posterior
-sd`` (0 and 1 if calibrated); the interval's median width; and the posterior
+inside the central 90% interval, and inside the wider one of
+:func:`run_integer.true_count_interval` (with ``N / n_fit``, plus ``N / n_truth``
+when the truth is itself a sample, in place of ``N / n``); the mean and sd of
+``(posterior mean - truth) / posterior sd`` (0 and 1 if calibrated); the interval's median width; and the posterior
 mean's root mean square error over the published standard error's.
 """
 
@@ -59,7 +60,7 @@ from pmedm_vb.progress import logger, record_run  # noqa: E402
 from pmedm_vb.rake import rake_ipf  # noqa: E402
 from pmedm_vb.solvers.integer import IntegerModel  # noqa: E402
 from pmedm_vb.solvers.latent import Multipliers, sample_latent  # noqa: E402
-from run_integer import Z90, cell_sets, tabulate  # noqa: E402
+from run_integer import MISSING_ERROR, cell_sets, tabulate, true_count_interval  # noqa: E402
 
 #: A truth has to be plausible, not a converged fit.
 IPF_SWEEPS = 60
@@ -85,6 +86,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--rollup", default="puma-rpruned", help="hierarchy level, without a prior")
     parser.add_argument("--prior-sd", type=float, default=3.0)
     parser.add_argument("--count-error", type=float, default=0.0, help="c")
+    parser.add_argument("--missing-error", type=float, nargs=2, default=MISSING_ERROR,
+                        metavar=("FITTED", "HELDOUT"), help="report: as in run_integer.py")
     parser.add_argument("--split", type=float, nargs=2, default=(0.5, 0.5),
                         metavar=("TRUTH", "FIT"), help="shares of the records, unseen kinds")
     parser.add_argument("--seed", type=int, default=1)
@@ -241,8 +244,10 @@ def report(args) -> None:
         if not paths:
             continue
         with np.load(truth) as saved:
-            T, tau = saved["T"], float(saved["tau"])
+            T, tau, n_fit = saved["T"], float(saved["tau"]), saved["fitted"].size
         kind = name.rstrip("0123456789")
+        used = (T.sum(axis=0) > 0).sum()
+        weight = inputs.N * (1 / n_fit + (1 / used if kind.startswith("unseen") else 0.0))
         members = np.repeat(np.arange(T.size), T.ravel())
         true_counts, true_distinct, _ = tabulate(members[None], inputs, sets)
         chains = [dict(np.load(path)) for path in paths]
@@ -262,10 +267,14 @@ def report(args) -> None:
             row[f"ess_{key}"] = float(az.ess(data)["x"].quantile(0.5))
             flat, t = x.reshape(-1, x.shape[-1]), true_counts[key][0]
             low, high = np.quantile(flat, [0.05, 0.95], axis=0)
+            mean, sd = flat.mean(axis=0), flat.std(axis=0)
+            true_low, true_high = true_count_interval(
+                mean, sd, tau=tau,
+                missing_var=args.missing_error[key.startswith("heldout")]**2 * weight)
             cells.append(pd.DataFrame({
-                "kind": kind, "truth": name, "set": key, "true": t, "mean": flat.mean(axis=0),
-                "sd": flat.std(axis=0), "low": low, "high": high, "se": s["se"].ravel(),
-                "error_sd": np.sqrt(tau**2 + c**2 * flat.mean(axis=0))}))
+                "kind": kind, "truth": name, "set": key, "true": t, "mean": mean, "sd": sd,
+                "low": low, "high": high, "se": s["se"].ravel(),
+                "true_low": true_low, "true_high": true_high}))
         mixing.append(row)
     if not cells:
         raise SystemExit(f"no fits in {args.out}; run the run step first")
@@ -276,7 +285,7 @@ def report(args) -> None:
     f = pd.concat(cells, ignore_index=True)
     f["error"] = f["mean"] - f["true"]
     f["covers"] = (f["low"] <= f["true"]) & (f["true"] <= f["high"])
-    f["covers_error"] = f["error"].abs() <= Z90 * np.hypot(f["sd"], f["error_sd"])
+    f["covers_error"] = (f["true_low"] <= f["true"]) & (f["true"] <= f["true_high"])
     f["z"] = np.where(f["sd"] > 0, f["error"] / f["sd"].where(f["sd"] > 0), np.nan)
     f["size"] = pd.cut(f["true"], SIZES, labels=SIZE_NAMES)
     f["width"] = f["high"] - f["low"]
@@ -284,6 +293,7 @@ def report(args) -> None:
     def score(g):
         return pd.Series({
             "cells": len(g), "covers": g["covers"].mean(), "covers_error": g["covers_error"].mean(),
+            "width_error": (g["true_high"] - g["true_low"]).median(),
             "bias_z": g["z"].mean(), "sd_z": g["z"].std(), "width": g["width"].median(),
             "rmse_over_se": np.sqrt(np.square(g["error"]).mean() / np.square(g["se"]).mean())})
 
