@@ -19,6 +19,12 @@ then averaged over the chains' own states at the end of each warmup round. The
 curvature is block diagonal by tract apart from a low-rank part: the rows every
 tract shares, sum-to-zero groups that cross tracts, the low-rank part of
 ``Sigma`` and the mean's outer product. :class:`Whitening` stores it that way.
+
+**Known sizes.** With :class:`~pmedm_vb.assemble.addresses.Sizes`, ``p(xi)`` is
+normalised within each block group's housing units and within the PUMA's group
+quarters residents, each scaled to its known share of ``N``. ``n f`` is then the
+objective for a survey with those strata, and ``xi`` moves only the make-up of a
+block group, not how many addresses it has.
 """
 
 from __future__ import annotations
@@ -50,11 +56,12 @@ class DualPosterior:
     """``n f(xi)``, its gradient and its curvature.
 
     ``hierarchy`` is a :class:`~pmedm_vb.assemble.hierarchy.Hierarchy` other than
-    ``"none"``; ``targets`` replaces its published values.
+    ``"none"``; ``targets`` replaces its published values. ``sizes`` fixes each
+    block group's housing units.
     """
 
     def __init__(self, inputs: PMEDMInputs, hierarchy, *, alpha: float, taper: str | None = None,
-                 variance_floor=None, targets: np.ndarray | None = None) -> None:
+                 variance_floor=None, targets: np.ndarray | None = None, sizes=None) -> None:
         h = hierarchy
         if h.is_trivial or getattr(h, "cap", None) or h.tweedie is not None:
             raise ValueError("the dual sampler needs a hierarchy, without a cap or Tweedie rows")
@@ -81,6 +88,8 @@ class DualPosterior:
         self.rows_T = self.rows.T.tocsr()
         self._basis32 = self.basis.T.astype(np.float32)
         self._log_q32 = self.log_q.astype(np.float32)
+        self.sizes = sizes
+        self.strata = [] if sizes is None else self._strata(sizes)
 
         # The part of xi no weight depends on: each sum-to-zero group's mean.
         group = np.full(h.size, -1)
@@ -91,6 +100,38 @@ class DualPosterior:
                                    (grouped, group[grouped])), shape=(h.size, members.size))
         self.null_T = self.null.T.tocsr()
         self._classify_rows(inputs.zone_tracts())
+
+    def _strata(self, sizes) -> list[tuple]:
+        """The housing units, a stratum per block group, then the group quarters
+        residents, one stratum: columns, axes a stratum spans, shares of ``N``, and
+        the columns' base log weights and loadings in both precisions."""
+        total = sizes.mean.sum() + sizes.group_quarters
+        parts = []
+        for columns, axes, share in (
+                (np.flatnonzero(sizes.housing), (2,), sizes.mean / total),
+                (np.flatnonzero(~sizes.housing), (1, 2), np.array([sizes.group_quarters / total]))):
+            if columns.size and share.sum() > 0:
+                parts.append((columns, axes, share, {
+                    exact: (log_q[:, columns], np.ascontiguousarray(basis_T[:, columns]))
+                    for exact, log_q, basis_T in ((True, self.log_q, self.basis.T),
+                                                  (False, self._log_q32, self._basis32))}))
+        if abs(sum(part[2].sum() for part in parts) - 1.0) > 1e-9:
+            raise ValueError("there are group quarters residents but no record of one")
+        return parts
+
+    def _stratified(self, tilt: np.ndarray, exact: bool) -> tuple[np.ndarray, np.ndarray]:
+        """The log normaliser, ``(chains,)``, and the zones' means in the basis."""
+        log_total, mean = 0.0, 0.0
+        for _, axes, share, loadings in self.strata:
+            log_q, basis_T = loadings[exact]
+            logits = log_q - np.matmul(tilt.astype(basis_T.dtype), basis_T)
+            top = logits.max(axis=axes, keepdims=True)
+            p = np.exp(logits - top)
+            total = p.sum(axis=axes, keepdims=True, dtype=float)
+            log_total = log_total + ((top + np.log(total))[:, :, 0] @ share)
+            mean = mean + (np.matmul(p, basis_T.T).astype(float)
+                           * (share[None, :, None] / total))
+        return log_total, mean
 
     def _classify_rows(self, zone_tract: np.ndarray) -> None:
         """Give each row the one tract that uses it. ``blocks`` are the tracts' rows,
@@ -125,8 +166,16 @@ class DualPosterior:
         """``p(xi)``, ``(zones, units)`` and summing to 1, for one ``(rows,)`` state."""
         z = self.remove_null(np.asarray(xi, dtype=float)[:, None])
         logits = self.log_q - self._tilt(z)[0] @ self.basis.T
-        p = np.exp(logits - logits.max())
-        return p / p.sum()
+        if self.sizes is None:
+            p = np.exp(logits - logits.max())
+            return p / p.sum()
+        out = np.zeros_like(logits)
+        for columns, axes, share, _ in self.strata:
+            axes = tuple(a - 1 for a in axes)
+            own = logits[:, columns]
+            p = np.exp(own - own.max(axis=axes, keepdims=True))
+            out[:, columns] = p * (share[:, None] / p.sum(axis=axes, keepdims=True))
+        return out
 
     def potential(self, xi: np.ndarray, exact: bool = False) -> tuple[np.ndarray, np.ndarray]:
         """``n f`` and its gradient at ``(rows, chains)`` states. The weights are in
@@ -134,14 +183,18 @@ class DualPosterior:
         basis_T, log_q = ((self.basis.T, self.log_q) if exact else (self._basis32, self._log_q32))
         z = self.remove_null(xi)
         nu = xi - z
-        logits = log_q - np.matmul(self._tilt(z).astype(basis_T.dtype), basis_T)
-        top = logits.max(axis=(1, 2), keepdims=True)
-        p = np.exp(logits - top)
-        total = p.sum(axis=(1, 2), dtype=float)
-        mean = np.matmul(p, basis_T.T).astype(float) / total[:, None, None]
+        if self.sizes is not None:
+            log_total, mean = self._stratified(self._tilt(z), exact)
+        else:
+            logits = log_q - np.matmul(self._tilt(z).astype(basis_T.dtype), basis_T)
+            top = logits.max(axis=(1, 2), keepdims=True)
+            p = np.exp(logits - top)
+            total = p.sum(axis=(1, 2), dtype=float)
+            mean = np.matmul(p, basis_T.T).astype(float) / total[:, None, None]
+            log_total = top[:, 0, 0] + np.log(total)
         u = self.rows_T @ (mean @ self.C).reshape(z.shape[1], -1).T
         sigma_z = self.d[:, None] * z + self.b @ (self.b.T @ z)
-        f = self.y @ z + top[:, 0, 0] + np.log(total) + 0.5 * self.c * (z * sigma_z).sum(axis=0)
+        f = self.y @ z + log_total + 0.5 * self.c * (z * sigma_z).sum(axis=0)
         gradient = self.n * (self.y[:, None] + self.c * sigma_z - u)
         return self.n * f + 0.5 * np.square(nu).sum(axis=0), self.remove_null(gradient) + nu
 
@@ -161,14 +214,22 @@ class Curvature:
         for state in states.T:
             p = post.weights(state)
             average += p / k
-            means.append(post.rows_T @ ((p @ post.basis) @ post.C).ravel())
-        self.means = post.remove_null(np.column_stack(means)) * np.sqrt(post.n / k)
+            if post.sizes is None:
+                means.append(post.rows_T @ ((p @ post.basis) @ post.C).ravel())
+            else:   # the block groups' own means are inside the blocks
+                for columns, axes, share, _ in post.strata:
+                    if len(axes) == 2:
+                        own = (p[:, columns] @ post.basis[columns]) @ post.C
+                        means.append(post.rows_T @ own.ravel() / np.sqrt(share[0]))
+        means = np.column_stack(means) if means else np.zeros((post.size, 0))
+        self.means = post.remove_null(means) * np.sqrt(post.n / k)
         self.low = post.remove_null(post.b) * np.sqrt(post.n * post.c)
         self._blocks(average)
 
     def _blocks(self, average: np.ndarray) -> None:
-        """``n X' diag(p) X`` as one block per tract, over its own rows and then the
-        shared ones; the shared rows' block; and ``n c d``."""
+        """``n X' diag(p) X``, less the outer products of the means of any block
+        group strata, as one block per tract, over its own rows and then the shared
+        ones; the shared rows' block; and ``n c d``."""
         post = self.post
         wide = post.blocks[post.n_tracts]
         self.diagonal = post.n * post.c * post.d
@@ -183,6 +244,10 @@ class Curvature:
                 hit = np.flatnonzero(np.diff(rows.indptr))
                 R = (rows[:, hit].T @ post.C.T).T          # (rank, rows hit)
                 weighted = post.basis.T @ (post.basis * (post.n * average[zone])[:, None])
+                if post.sizes is not None and post.strata[0][2][zone] > 0:
+                    housing, _, share, _ = post.strata[0]
+                    own = average[zone, housing] @ post.basis[housing]
+                    weighted -= post.n / share[zone] * np.outer(own, own)
                 total[np.ix_(hit, hit)] += R.T @ (weighted @ R)
             self.wide += total[post.blocks[t].size:, post.blocks[t].size:]
             self.tracts.append(total)
@@ -402,18 +467,44 @@ def sample_dual(post: DualPosterior, *, chains: int = 8, warmup: int = 80, itera
     return DualChains(xi=np.array(kept), mode=mode, accepted=rate, step=step, seconds=seconds)
 
 
+def _sized_population(post: DualPosterior, p: np.ndarray, N: int, rng) -> np.ndarray:
+    """``(N,)`` cell numbers: the group quarters residents and each block group's
+    housing units, a multinomial draw apiece."""
+    sizes, count = post.sizes, np.zeros(p.shape, dtype=np.int64)
+    residents = int(round(sizes.group_quarters))
+    housing = np.maximum(rng.normal(sizes.mean, sizes.sd), 0.0)
+    housing *= (N - residents) / housing.sum()
+    whole = np.floor(housing).astype(int)
+    left = N - residents - whole.sum()
+    whole[np.argsort(whole - housing)[:left]] += 1
+    columns = post.strata[0][0]
+    for zone in np.flatnonzero(whole):
+        own = p[zone, columns]
+        count[zone, columns] = rng.multinomial(whole[zone], own / own.sum())
+    if residents:
+        columns = post.strata[1][0]
+        own = p[:, columns]
+        count[:, columns] = rng.multinomial(residents, (own / own.sum()).ravel()).reshape(own.shape)
+    return np.repeat(np.arange(p.size), count.ravel())
+
+
 def draw_populations(post: DualPosterior, model: IntegerModel, xi: np.ndarray, *, sweeps: int = 0,
                      within: float = 0.8, seed: int = 0) -> tuple[np.ndarray, np.ndarray]:
     """One population for each ``(draws, rows)`` state: ``(draws, N)`` sorted cell
     numbers, and each population's ``e'Pe``.
 
-    ``model`` supplies ``N``, ``P`` and the tables ``sweeps`` moves towards.
+    ``model`` supplies ``N``, ``P`` and the tables ``sweeps`` moves towards. With
+    known sizes each population first draws its block groups' housing units, from
+    their mean and error, and there are no sweeps, which would change them.
     """
+    if sweeps and post.sizes is not None:
+        raise ValueError("household sweeps do not keep the block groups' sizes")
     rng = np.random.default_rng(seed)
     draws, quadratic = [], []
     for state in xi:
         p = post.weights(state)
-        cells = starting_population(model, p, rng)
+        cells = (starting_population(model, p, rng) if post.sizes is None
+                 else _sized_population(post, p, model.N, rng))
         if sweeps:
             cumulative = np.cumsum(p, axis=1)
             cumulative /= cumulative[:, -1:]

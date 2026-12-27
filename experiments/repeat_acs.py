@@ -32,6 +32,19 @@ without replicate spread gets the modelled variance ``w k``, as published ones d
 The **survey records** are a simple random part of the sample, as many as the
 PUMA's real PUMS records.
 
+**A more realistic sample** (``--survey followup``) needs the ``vacant`` step first,
+which gives the truth vacant units at the PUMA's published rates. Addresses are
+sampled, occupied ones answer with chance ``RESPONSE``, and one in ``FOLLOWUP`` of
+the rest, vacant units among them, is followed up at that many times the weight.
+Weights also vary at random until they are as unequal as the PUMA's own PUMS
+weights, and the interval is set so that published variances match the PUMA's.
+Housing unit weights are controlled to the PUMA's housing units, replicate by
+replicate. The survey records are a simple random part of the interviews.
+
+``fit --addresses`` also gives the fit an address list, the true housing units with
+independent errors of ``--address-error``, and fixes the block groups' sizes from it
+(:mod:`pmedm_vb.assemble.addresses`).
+
 **design** draws ``--repeats`` samples without fitting any, and compares the
 estimates' actual errors with their replicate variances.
 
@@ -56,6 +69,7 @@ import scipy.sparse as sp
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from calibrate_integer import SIZE_NAMES, SIZES, problem  # noqa: E402
+from pmedm_vb.assemble.addresses import Addresses  # noqa: E402
 from pmedm_vb.assemble.heldout import HeldOut  # noqa: E402
 from pmedm_vb.assemble.inputs import PMEDMInputs  # noqa: E402
 from pmedm_vb.compare import import_arviz  # noqa: E402
@@ -68,13 +82,17 @@ from run_integer import cell_sets, tabulate  # noqa: E402
 LEVELS = ("tract", "block group")
 #: Row pairs before the replicate assignment repeats.
 ROW_PAIRS = 780
+#: The follow-up survey: chance that a sampled household answers by itself, and
+#: one in how many of the other addresses is visited (the ACS visits a third in
+#: tracts where more than half answer).
+RESPONSE, FOLLOWUP = 0.6, 3
 Z90 = 1.6448536269514722
 
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("step", choices=("truth", "design", "fit", "report"))
+    parser.add_argument("step", choices=("truth", "vacant", "design", "fit", "report"))
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--name", help="study area name, as run_map.py")
     parser.add_argument("--state", help="state FIPS code")
@@ -85,6 +103,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--match", choices=("fitted", "all"), default="fitted",
                         help="the real tables the truth is fitted to")
     parser.add_argument("--interval", type=int, default=12)
+    parser.add_argument("--survey", choices=("plain", "followup"), default="plain",
+                        help="fit, report: the kind of sample")
+    parser.add_argument("--addresses", action="store_true",
+                        help="fit, report: with known address counts")
+    parser.add_argument("--address-error", type=float, default=0.08,
+                        help="relative error of the address list")
     parser.add_argument("--samples", type=int, default=1)
     parser.add_argument("--repeats", type=int, default=200, help="samples of the design step")
     parser.add_argument("--alpha", type=float, default=0.01)
@@ -95,6 +119,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--iterations", type=int, default=60)
     parser.add_argument("--seed", type=int, default=1)
     args = parser.parse_args()
+    if args.addresses and args.survey != "followup":
+        parser.error("--addresses needs --survey followup")
+    if args.step == "vacant" and not args.state:
+        parser.error("the vacant step needs --state")
     if args.step == "truth" and not (args.state and args.puma and args.inputs):
         parser.error("the truth step needs --state, --puma and --inputs")
     return args
@@ -248,6 +276,26 @@ def make_truth(args) -> None:
     logger.info("truth: %s", summary)
 
 
+def make_vacant(args) -> None:
+    """Write ``vacant.npy``: the truth's vacant units in each block group, drawn at a
+    rate halfway between the block group's published one and the PUMA's."""
+    from pmedm_vb.config import StudyArea
+    from pmedm_vb.data.variance import fetch_replicates
+
+    truth = Truth(args.out)
+    geoids = truth.inputs.block_groups["block_group_geoid"].astype(str).tolist()
+    area = StudyArea(name=args.name or "area", state=args.state, year=args.year)
+    table = fetch_replicates(area, ["B25002"], geography="block group", geoids=geoids)
+    total, vacant = (table["estimate"].xs(f"B25002_{cell}", level="cell").reindex(geoids)
+                     .to_numpy(float) for cell in ("001", "003"))
+    overall = vacant.sum() / total.sum()
+    rate = 0.5 * overall + 0.5 * np.divide(vacant, total, out=np.full(total.size, overall),
+                                           where=total > 0)
+    occupied = np.bincount(truth.zone[~truth.resident], minlength=len(geoids))
+    rng = np.random.default_rng([args.seed, 3])
+    np.save(args.out / "vacant.npy", rng.poisson(occupied * rate / (1 - rate)))
+
+
 # -- the survey --------------------------------------------------------------
 
 
@@ -291,6 +339,9 @@ class Truth:
         self.zone_tract = self.inputs.zone_tracts()
         self.areas = {"tract": len(self.inputs.tracts), "block group": self.inputs.n_zones}
         self.factors = replicate_factors()
+        self.resident = self.units["is_group_quarters"].to_numpy(bool)[self.record]
+        path = out / "vacant.npy"
+        self.vacant = np.load(path) if path.exists() else None
         ones = np.ones(self.zone.size)
         self.tables = {key: self._cells(key, self.zone, self.record) @ ones for key in self.X}
         self.people = np.asarray(sum(self.X["fitted", "tract"][:, k] for k in self._people()).todense())[:, 0]
@@ -332,6 +383,101 @@ class Truth:
             v[key] = np.where(s > 1e-9, s, np.tile(zero, s.size // zero.size))
         return taken, y, L, v
 
+    def interview(self, interval: float, noise: float, rng) -> dict:
+        """One follow-up survey: its interviews' block group, record (-1 vacant),
+        weight and replicate weight deviations."""
+        vacant = np.repeat(np.arange(self.vacant.size), self.vacant)
+        zone = np.concatenate([self.zone, vacant])
+        record = np.concatenate([self.record, np.full(vacant.size, -1)])
+        resident = np.concatenate([self.resident, np.zeros(vacant.size, bool)])
+        order = np.lexsort((rng.random(zone.size), zone))
+        taken = np.arange(rng.random() * interval, zone.size, interval).astype(int)
+        zone, record, resident = (x[order[taken]] for x in (zone, record, resident))
+        answers = resident | ((record >= 0) & (rng.random(zone.size) < RESPONSE))
+        weight = np.where(answers, interval, 0.0)
+        rest = np.flatnonzero(~answers)
+        weight[rest[rng.integers(FOLLOWUP)::FOLLOWUP]] = interval * FOLLOWUP
+        spread = np.sqrt(np.log1p(noise**2))
+        weight *= np.exp(rng.normal(-0.5 * spread**2, spread, zone.size))
+        replicates = weight[:, None] * (1 + np.sqrt(1 - 1 / interval)
+                                        * self.factors[np.arange(zone.size) % ROW_PAIRS])
+        # Every replicate is controlled to the PUMA's housing units, as the ACS is.
+        total = (~self.resident).sum() + self.vacant.sum()
+        weight[~resident] *= total / weight[~resident].sum()
+        replicates[~resident] *= total / replicates[~resident].sum(axis=0)
+        kept = weight > 0
+        return {"zone": zone[kept], "record": record[kept], "resident": resident[kept],
+                "weight": weight[kept], "deviation": (replicates - weight[:, None])[kept]}
+
+    def tabulate(self, s: dict) -> tuple[dict, dict, dict]:
+        """Per table set the estimates, their replicate deviations and variances."""
+        real = s["record"] >= 0
+        zone, record, weight = s["zone"][real], s["record"][real], s["weight"][real]
+        average = weight.mean()
+        y, L, v = {}, {}, {}
+        for key in self.X:
+            level = key[1]
+            C = self._cells(key, zone, record)
+            y[key], L[key] = C @ weight, C @ s["deviation"][real]
+            variance = SDR_FACTOR * np.square(L[key]).sum(axis=1)
+            area = self.zone_tract[zone] if level == "tract" else zone
+            people = np.bincount(area, weights=weight * self.people[record],
+                                 minlength=self.areas[level])
+            zero = average * np.array([k_value(p) for p in people], dtype=float)
+            v[key] = np.where(variance > 1e-9, variance, np.tile(zero, variance.size // zero.size))
+        return y, L, v
+
+    def tune(self) -> tuple[float, float]:
+        """The follow-up survey's interval and weight noise that give the PUMA's
+        published variances and the inequality of its PUMS weights."""
+        def inequality(w):
+            return w.size * np.square(w).sum() / w.sum() ** 2
+
+        own = self.inputs.units
+        target = inequality(own["weight"].to_numpy(float)[~own["is_group_quarters"]])
+        split = self.inputs.Y_T.size
+        real = {"tract": (self.inputs.Y_T.ravel(order="F"), self.inputs.sigma_v[:split]),
+                "block group": (self.inputs.Y_B.ravel(order="F"), self.inputs.sigma_v[split:])}
+        rng = np.random.default_rng(0)
+        interval, noise = 10.0, 0.0
+        for _ in range(4):
+            surveys = [self.interview(interval, noise, rng) for _ in range(4)]
+            now = np.mean([inequality(s["weight"][(s["record"] >= 0) & ~s["resident"]])
+                           for s in surveys])
+            noise = np.sqrt(max((1 + noise**2) * target / now - 1, 0.0))
+            surveys = [self.interview(interval, noise, rng) for _ in range(4)]
+            gaps = []
+            for s in surveys:
+                y, _, v = self.tabulate(s)
+                for level, (Y, V) in real.items():
+                    a, b, u = y["fitted", level], Y, v["fitted", level]
+                    gaps.append(np.log(np.median(V[b >= 50] / b[b >= 50])
+                                       / np.median(u[a >= 50] / a[a >= 50])))
+            interval = 1 + (interval - 1) * np.exp(np.mean(gaps))
+        return float(interval), float(noise)
+
+    def followup_problem(self, interval: float, noise: float, error: float, rng):
+        """One follow-up survey as a PUMA's inputs, held-out tables and addresses."""
+        s = self.interview(interval, noise, rng)
+        y, L, v = self.tabulate(s)
+        vacant = s["record"] < 0
+        size = min(vacant.size, int(round(self.inputs.n * vacant.size / (~vacant).sum())))
+        picked = np.sort(rng.choice(vacant.size, size, replace=False))
+        # The records' weights add up to the published housing units and residents.
+        weight, kind = s["weight"][picked].copy(), np.where(vacant, 2, s["resident"])
+        for k in range(3):
+            weight[kind[picked] == k] *= (s["weight"][kind == k].sum()
+                                          / max(weight[kind[picked] == k].sum(), 1e-9))
+        units, w = s["record"][picked[~vacant[picked]]], weight[~vacant[picked]]
+        housing = ~s["resident"]
+        published = np.bincount(s["zone"][housing], s["weight"][housing], self.areas["block group"])
+        deviations = np.zeros((published.size, N_REPLICATES))
+        np.add.at(deviations, s["zone"][housing], s["deviation"][housing])
+        true = np.bincount(self.zone[~self.resident], minlength=published.size) + self.vacant
+        addresses = Addresses(true * np.exp(rng.normal(0, error, true.size)), published, deviations,
+                              int(vacant[picked].sum()), float(weight[vacant[picked]].sum()))
+        return *self._problem(units, w, y, L, v), addresses
+
     def shape(self, key, x: np.ndarray) -> np.ndarray:
         return x.reshape(self.areas[key[1]], -1, order="F")
 
@@ -341,13 +487,18 @@ class Truth:
         n = min(self.inputs.n, taken.size)
         units = np.sort(self.record[rng.choice(taken, n, replace=False)])
         N = float(interval * taken.size)
+        return self._problem(units, np.full(n, N / n), y, L, v)
+
+    def _problem(self, units, weight, y, L, v) -> tuple[PMEDMInputs, HeldOut]:
+        """The inputs and held-out tables of these records and estimates."""
+        n, N = units.size, float(weight.sum())
         frame = self.units.iloc[units].reset_index(drop=True)
-        frame["weight"] = N / n
+        frame["weight"] = weight
         fitted = [("fitted", level) for level in LEVELS]
         X = {key: sp.csr_matrix(x[units]) for key, x in self.X.items()}
         inputs = dataclasses.replace(
             self.inputs, X_T=X[fitted[0]], X_B=X[fitted[1]],
-            q=np.full((self.inputs.n_zones, n), 1 / (n * self.inputs.n_zones)), n=n, N=N,
+            q=np.tile(weight / (N * self.inputs.n_zones), (self.inputs.n_zones, 1)), n=n, N=N,
             Y_T=self.shape(fitted[0], y[fitted[0]]), Y_B=self.shape(fitted[1], y[fitted[1]]),
             sigma_v=np.concatenate([v[key] for key in fitted]),
             sigma_l=np.vstack([L[key] for key in fitted]), units=frame)
@@ -419,18 +570,44 @@ def design(args) -> None:
 # -- fits --------------------------------------------------------------------
 
 
+def names(args) -> tuple[str, str]:
+    """The stem of a sample's folder and its fit's file."""
+    return ("sample" if args.survey == "plain" else "followup",
+            "fit_addresses.npz" if args.addresses else "fit.npz")
+
+
 def fit(args) -> None:
-    truth = None
+    truth, (stem, file) = None, names(args)
     for i in range(1, args.samples + 1):
-        folder = args.out / f"sample{i}"
-        if (folder / "fit.npz").exists():
+        folder = args.out / f"{stem}{i}"
+        if (folder / file).exists():
             continue
         truth = truth or Truth(args.out)
-        inputs, heldout = truth.problem(args.interval, np.random.default_rng([args.seed, 2, i]))
+        if args.survey == "followup":
+            path = args.out / "followup.json"
+            if not path.exists():
+                interval, noise = truth.tune()
+                path.write_text(json.dumps({"interval": interval, "noise": noise}) + "\n")
+            tuned = json.loads(path.read_text())
+            logger.info("follow-up survey: one address in %.1f, weight noise %.2f",
+                        tuned["interval"], tuned["noise"])
+            inputs, heldout, addresses = truth.followup_problem(
+                tuned["interval"], tuned["noise"], args.address_error,
+                np.random.default_rng([args.seed, 4, i]))
+            folder.mkdir(parents=True, exist_ok=True)
+            addresses.save(folder)
+        else:
+            inputs, heldout = truth.problem(args.interval, np.random.default_rng([args.seed, 2, i]))
         inputs.save(folder)
         heldout.save(folder)
+        sizes, published = None, problem(inputs, args, inputs.n)[1]
+        if args.addresses:
+            inputs, sizes = addresses.apply(inputs, args.address_error)
+            empty = {level: sp.csr_matrix((1, X.shape[1])) for level, X in heldout.X.items()}
+            heldout = dataclasses.replace(heldout, X={
+                level: sp.vstack([X, empty[level]], format="csr") for level, X in heldout.X.items()})
         h, model = problem(inputs, args, inputs.n)
-        post = DualPosterior(inputs, h, alpha=args.alpha)
+        post = DualPosterior(inputs, h, alpha=args.alpha, sizes=sizes)
         result = sample_dual(post, chains=args.chains, warmup=args.warmup,
                              iterations=args.iterations, seed=1000 * args.seed + i)
         sets = cell_sets(inputs, heldout)
@@ -441,9 +618,14 @@ def fit(args) -> None:
             table, literal, _ = tabulate(draws, inputs, sets)
             for name, value in table.items():
                 counts[name].append(value.astype(np.int32))
-            quadratic.append(e / model.n_free)
+            if sizes is not None:   # score the published tables, not the adjusted ones
+                shape = (inputs.n_zones, inputs.n_units)
+                e = [published.quadratic(published.errors(
+                    np.bincount(d, minlength=inputs.q.size).reshape(shape)[:, :-1]
+                    .ravel().astype(float))) for d in draws]
+            quadratic.append(np.asarray(e) / published.n_free)
             distinct.append(literal)
-        np.savez_compressed(folder / "fit.npz", quadratic=quadratic, distinct=distinct,
+        np.savez_compressed(folder / file, quadratic=quadratic, distinct=distinct,
                             seconds=result.seconds, accepted=result.accepted,
                             **{f"counts_{name}": np.stack(x) for name, x in counts.items()})
         logger.info("sample %d: %.1f min, accepted %.2f", i, result.seconds / 60, result.accepted)
@@ -454,8 +636,10 @@ def report(args) -> None:
     truth = Truth(args.out)
     true = truth_leaves(truth)
     cells, mixing = [], []
-    for path in sorted(args.out.glob("sample*/fit.npz")):
-        i = int(path.parent.name.removeprefix("sample"))
+    stem, file = names(args)
+    tag = "" if (stem, file) == ("sample", "fit.npz") else f"_{stem}{'_addresses' * args.addresses}"
+    for path in sorted(args.out.glob(f"{stem}*/{file}")):
+        i = int(path.parent.name.removeprefix(stem))
         sets = cell_sets(PMEDMInputs.load(path.parent), HeldOut.load(path.parent))
         with np.load(path) as saved:
             row = {"sample": i, "minutes": float(saved["seconds"]) / 60,
@@ -477,7 +661,7 @@ def report(args) -> None:
     if not cells:
         raise SystemExit(f"no fits in {args.out}; run the fit step first")
     mixing = pd.DataFrame(mixing).set_index("sample")
-    mixing.to_csv(args.out / "mixing.csv")
+    mixing.to_csv(args.out / f"mixing{tag}.csv")
     print(mixing.T.to_string(float_format=lambda x: f"{x:.3g}"))
     f = pd.concat(cells, ignore_index=True)
     f["covers"] = (f["low"] <= f["true"]) & (f["true"] <= f["high"])
@@ -495,8 +679,8 @@ def report(args) -> None:
 
     by_sample = f[f["true"] > 0].groupby(["set", "sample"])[list(f.columns)].apply(score)
     by_size = f.groupby(["set", "size"], observed=True)[list(f.columns)].apply(score)
-    by_sample.to_csv(args.out / "by_sample.csv")
-    by_size.to_csv(args.out / "by_size.csv")
+    by_sample.to_csv(args.out / f"by_sample{tag}.csv")
+    by_size.to_csv(args.out / f"by_size{tag}.csv")
     for title, table in (("cells with a true count above 0", by_sample), ("by true count", by_size)):
         print(f"\n{title}\n{table.to_string(float_format=lambda x: f'{x:.2f}')}")
 
@@ -506,4 +690,4 @@ if __name__ == "__main__":
     if arguments.step in ("truth", "fit"):
         arguments.out.mkdir(parents=True, exist_ok=True)
         record_run(arguments.out, arguments)
-    {"truth": make_truth, "design": design, "fit": fit, "report": report}[arguments.step](arguments)
+    {"truth": make_truth, "vacant": make_vacant, "design": design, "fit": fit, "report": report}[arguments.step](arguments)

@@ -27,6 +27,13 @@ of the multipliers and one population is drawn for every ``--thin`` of them, by
 ``--warmup`` and ``--sweeps`` count HMC trajectories (80 and 60 are reasonable), and
 ``--settle`` household sweeps move each population towards the tables (default none).
 
+With ``--address-error`` each block group is a known number of addresses, occupied
+or vacant (:mod:`pmedm_vb.assemble.addresses`). The **addresses** step first
+downloads the address counts and writes ``addresses.npz`` beside the inputs::
+
+    python experiments/run_integer.py addresses --inputs INPUTS --name NAME --out OUT
+    python experiments/run_integer.py run --model dual --address-error 0.08 ...
+
 **report** drops the first half of each chain (none of a dual one) and writes ``<out>/report.csv``,
 one row per scale or model:
 
@@ -61,9 +68,11 @@ import pandas as pd
 import scipy.sparse as sp
 
 from pmedm_vb.assemble.allcells import is_subtotal, table_leaves
+from pmedm_vb.assemble.addresses import Addresses, apply_addresses, build_addresses
 from pmedm_vb.assemble.heldout import HeldOut
 from pmedm_vb.assemble.hierarchy import Hierarchy
 from pmedm_vb.assemble.inputs import PMEDMInputs
+from pmedm_vb.config import StudyArea
 from pmedm_vb.compare import import_arviz
 from pmedm_vb.progress import logger, record_run
 from pmedm_vb.solvers.dual_hmc import DualPosterior, draw_populations, sample_dual
@@ -88,13 +97,17 @@ def true_count_interval(mean, sd, *, tau: float, missing_var: float):
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("step", choices=["run", "report"])
+    parser.add_argument("step", choices=["addresses", "run", "report"])
     parser.add_argument("--inputs", type=Path, required=True, help="one PUMA's assembled inputs")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--map", type=Path, help="run: the PUMA's saved MAP fit")
     parser.add_argument("--model", choices=["dm", "latent", "seeded", "dual"], default="dm",
                         help="run: Dirichlet-multinomial base, or multinomial with latent lambda, "
                              "sampled exactly or in two steps; or the paper's posterior")
+    parser.add_argument("--address-error", type=float,
+                        help="run, dual: fix the block groups' addresses, with this relative error")
+    parser.add_argument("--name", help="addresses: study area name, as run_map.py")
+    parser.add_argument("--year", type=int, default=2024, help="addresses: last year of the 5-year file")
     parser.add_argument("--warmup", type=int, default=300, help="latent, seeded, dual: iterations discarded")
     parser.add_argument("--settle", type=int,
                         help="household sweeps per population (default: seeded 20, dual 0)")
@@ -121,6 +134,10 @@ def parse_args() -> argparse.Namespace:
         args.settle = 0 if args.model == "dual" else 20
     if args.step == "run" and args.map is None:
         parser.error("run needs --map")
+    if args.step == "addresses" and not args.name:
+        parser.error("addresses needs --name")
+    if args.address_error is not None and (args.model != "dual" or args.settle):
+        parser.error("--address-error is for the dual model without household sweeps")
     return args
 
 
@@ -140,11 +157,22 @@ def load_problem(args: argparse.Namespace):
     return PMEDMInputs.load(args.inputs), weights, hierarchy, options
 
 
+def write_addresses(args: argparse.Namespace) -> None:
+    inputs = PMEDMInputs.load(args.inputs)
+    area = StudyArea(name=args.name, state=inputs.puma[:2], year=args.year)
+    build_addresses(area, inputs).save(args.inputs)
+
+
 def run_dual(args: argparse.Namespace) -> str:
     """Every chain of the dual sampler, saved to ``dual_c<chain>.npz``."""
     inputs, weights, hierarchy, options = load_problem(args)
+    sizes = None
+    if args.address_error is not None:
+        inputs, sizes = Addresses.load(args.inputs).apply(inputs, args.address_error)
+        weights = np.hstack([weights, np.zeros((len(weights), 1))])
     model = IntegerModel.build(inputs, hierarchy=hierarchy, **options)
-    post = DualPosterior(inputs, Hierarchy.build(inputs, hierarchy, **options), **options)
+    post = DualPosterior(inputs, Hierarchy.build(inputs, hierarchy, **options), sizes=sizes,
+                         **options)
     result = sample_dual(post, chains=args.chains, warmup=args.warmup, iterations=args.sweeps,
                          seed=1000 * args.seed)
     for c in range(args.chains):
@@ -156,6 +184,7 @@ def run_dual(args: argparse.Namespace) -> str:
             quadratic=quadratic, accepted=result.accepted, seconds=result.seconds / args.chains,
             thin=args.thin, settle=args.settle, n_free=model.n_free, scale=np.nan,
             concentration=np.nan,
+            address_error=np.nan if sizes is None else args.address_error,
             map_quadratic=model.quadratic(model.errors(weights.ravel())))
     return f"dual: {args.chains} chains, {result.seconds / 60:.1f} min, accepted {result.accepted:.2f}"
 
@@ -252,6 +281,8 @@ def tabulate(draws: np.ndarray, inputs: PMEDMInputs, sets: dict[str, dict]
     published = inputs.Y_B[:, table_leaves(inputs.bg_constraints, "B25003")].sum(axis=1)
     zones = np.flatnonzero(published > 100)
     households = ~inputs.units["is_group_quarters"].to_numpy(bool)
+    if "is_vacant" in inputs.units:
+        households &= ~inputs.units["is_vacant"].to_numpy(bool)
     counts = {name: [] for name in sets}
     literal, redrawn = [], []
     for cells in draws:
@@ -275,13 +306,20 @@ def tabulate(draws: np.ndarray, inputs: PMEDMInputs, sets: dict[str, dict]
 def report(args: argparse.Namespace) -> None:
     az = import_arviz()
     inputs, heldout = PMEDMInputs.load(args.inputs), HeldOut.load(args.inputs)
-    sets = cell_sets(inputs, heldout)
+    plain = inputs, cell_sets(inputs, heldout)
     by_model: dict[str, list[Path]] = {}
     for path in sorted(args.out.glob("*_c*.npz")):
         by_model.setdefault(path.stem.rsplit("_c", 1)[0], []).append(path)
     rows = []
     for name, paths in sorted(by_model.items()):
         chains, scales, quadratic, dh, dh_paper, seconds = [], [], [], [], [], 0.0
+        inputs, sets = plain
+        with np.load(paths[0]) as saved:
+            error = float(saved["address_error"]) if "address_error" in saved else np.nan
+        if np.isfinite(error):  # the draws have a vacant record; score the published tables
+            inputs, wider, _ = apply_addresses(plain[0], heldout, args.inputs, error)
+            sets = {name: s | {k: plain[1][name][k] for k in ("Y", "se")}
+                    for name, s in cell_sets(inputs, wider).items()}
         for path in paths:
             with np.load(path) as saved:
                 draws, q = saved["draws"], saved["quadratic"]
@@ -353,4 +391,4 @@ def report(args: argparse.Namespace) -> None:
 
 if __name__ == "__main__":
     arguments = parse_args()
-    run(arguments) if arguments.step == "run" else report(arguments)
+    {"addresses": write_addresses, "run": run, "report": report}[arguments.step](arguments)
