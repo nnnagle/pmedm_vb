@@ -18,6 +18,18 @@ is fitted to the held-out tables as well, so that they too look like the PUMA's
 real ones; every published line is then its own row with its published variance
 (``alpha = 1``, no roll-up). The fits to the samples never see those tables.
 
+With ``--source donors`` the truth comes from no model. Each block group gets a donor,
+one of the ``DONORS`` other PUMAs of the state whose households are most like its
+published tables (the distance is the sum over its tables of the absolute
+differences in shares). As many households as it has published, and as many group
+quarters residents as the PUMA's own truth (``--sizes``) puts there, are drawn whole
+from the donor's records by their weights. Neighbourhoods sort by more than their
+PUMA: a block group's mix of household types (tenure by income third by its members'
+main race or ethnicity) is a Dirichlet draw around the donor's. One concentration for
+the PUMA makes block groups differ, in those three tables, as much as the published
+ones do beyond their sampling error. The PUMA's own records are never used, and no
+household is chosen to meet a table.
+
 **A sample** sorts the population by tract and block group, at random within a
 block group, and takes every ``--interval``-th unit from a random start. Weights
 are the interval: no nonresponse and no raking. The 80 successive difference
@@ -89,6 +101,8 @@ from pmedm_vb.solvers.dual_hmc import (DualPosterior, draw_populations, find_mod
 from run_integer import cell_sets, tabulate  # noqa: E402
 
 LEVELS = ("tract", "block group")
+#: Donor PUMAs a block group chooses from at random, the closest ones.
+DONORS = 3
 #: Row pairs before the replicate assignment repeats.
 ROW_PAIRS = 780
 #: The follow-up survey: chance that a sampled household answers by itself, and
@@ -112,6 +126,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--pool", type=int, default=40000, help="state records open to the truth")
     parser.add_argument("--match", choices=("fitted", "all"), default="fitted",
                         help="the real tables the truth is fitted to")
+    parser.add_argument("--source", choices=("model", "donors"), default="model",
+                        help="truth: a fit to the real tables, or households of similar PUMAs")
+    parser.add_argument("--sizes", type=Path,
+                        help="truth from donors: the model truth that gives group quarters' sizes")
     parser.add_argument("--interval", type=int, default=12)
     parser.add_argument("--survey", choices=("plain", "followup"), default="plain",
                         help="fit, report: the kind of sample")
@@ -139,6 +157,8 @@ def parse_args() -> argparse.Namespace:
         parser.error("the vacant step needs --state")
     if args.step == "truth" and not (args.state and args.puma and args.inputs):
         parser.error("the truth step needs --state, --puma and --inputs")
+    if args.step == "truth" and args.source == "donors" and not args.sizes:
+        parser.error("--source donors needs --sizes")
     return args
 
 
@@ -239,9 +259,121 @@ def draw_pool(p: np.ndarray, size: int, rng) -> tuple[np.ndarray, np.ndarray]:
     return pool[keep], share[keep] / share[keep].sum()
 
 
+def household_types(X: sp.csr_matrix, inputs: PMEDMInputs) -> np.ndarray:
+    """Each record's type: tenure by income third by its members' main race or ethnicity."""
+    from pmedm_vb.assemble.allcells import table_leaves
+
+    def main(name):
+        x = np.asarray(X[:, table_leaves(inputs.bg_constraints, name)].todense(), dtype=float)
+        return np.where(x.sum(axis=1) > 0, x.argmax(axis=1), 0), x.sum(axis=0)
+
+    tenure, income, race = main("B25003"), main("B19001"), main("B03002")
+    third = np.minimum(3 * (np.cumsum(income[1]) - income[1] / 2) / income[1].sum(), 2).astype(int)
+    # The three most common groups, and everyone else.
+    rank = np.minimum(np.argsort(np.argsort(-race[1])), 3)
+    return tenure[0] * 12 + third[income[0]] * 4 + rank[race[0]]
+
+
+def make_donor_truth(args) -> None:
+    """A truth of whole households from similar PUMAs, in :func:`make_truth`'s files."""
+    from pmedm_vb.assemble.allcells import is_subtotal, table_leaves
+    from pmedm_vb.config import StudyArea
+    from pmedm_vb.data.pums import load_pums
+
+    clock = time.perf_counter()
+    rng = np.random.default_rng([args.seed, 5])
+    inputs, heldout = PMEDMInputs.load(args.inputs), HeldOut.load(args.inputs)
+    frame, X = state_records(args, inputs, heldout)
+    housing = load_pums(StudyArea(name=args.name or args.puma, state=args.state, year=args.year),
+                        ["SERIALNO"], record_type="housing", replicate_weights=False).reset_index()
+    puma = frame["SERIALNO"].map(housing.drop_duplicates("SERIALNO").set_index("SERIALNO")["puma_geoid"])
+    if puma.isna().any():
+        raise ValueError("some records have no PUMA")
+    weight, resident = frame["weight"].to_numpy(float), frame["is_group_quarters"].to_numpy(bool)
+    names, home = np.unique(puma.to_numpy(str), return_inverse=True)
+    others = np.flatnonzero(names != inputs.puma)
+
+    # Shares of each table's leaf cells, per block group and per donor.
+    leaf = [k for k, cell in enumerate(inputs.bg_constraints) if not is_subtotal(cell)]
+    table = np.array([inputs.bg_constraints[k].split("_")[0].split(".")[0] for k in leaf])
+    by_puma = sp.csr_matrix((weight, (home, np.arange(weight.size))), shape=(names.size, weight.size))
+    donor = np.asarray((by_puma @ X["fitted", "block group"][:, leaf]).todense(), dtype=float)
+    distance = np.zeros((inputs.n_zones, others.size))
+    for name in np.unique(table):
+        own, theirs = inputs.Y_B[:, leaf][:, table == name], donor[others][:, table == name]
+        own = own / np.maximum(own.sum(axis=1, keepdims=True), 1e-9)
+        theirs = theirs / np.maximum(theirs.sum(axis=1, keepdims=True), 1e-9)
+        distance += np.abs(own[:, None] - theirs[None]).sum(axis=2)
+    nearest = np.argsort(distance, axis=1)[:, :DONORS]
+    chosen = others[nearest[np.arange(inputs.n_zones), rng.integers(DONORS, size=inputs.n_zones)]]
+
+    kinds, spread = household_types(X["fitted", "block group"], inputs), []
+    split = inputs.Y_T.size
+    v = inputs.sigma_v[split:].reshape(inputs.Y_B.shape, order="F")[:, leaf]
+    own_type = sp.csr_matrix((weight * ~resident, (home * kinds.max() + home + kinds,
+                                                   np.arange(weight.size))),
+                             shape=(names.size * (kinds.max() + 1), weight.size))
+    for name in ("B03002", "B19001", "B25003"):
+        cells = table == name
+        y = inputs.Y_B[:, leaf][:, cells]
+        big = y.sum(axis=1) > 100
+        total = y[big].sum(axis=1, keepdims=True)
+        share = y[big] / total
+        noise = (v[big][:, cells] / total**2 * (1 - share)).sum(axis=1).mean()
+        real = np.square(share - y.sum(axis=0) / y.sum()).sum(axis=1).mean() - noise
+        theirs = donor[chosen[big]][:, cells]
+        theirs = theirs / theirs.sum(axis=1, keepdims=True)
+        between = np.square(theirs - theirs.mean(axis=0)).sum(axis=1).mean()
+        # The variance added when each block group is all of one type.
+        by_type = np.asarray((own_type @ X["fitted", "block group"][:, leaf][:, cells]).todense(), float)
+        by_type = by_type.reshape(names.size, -1, cells.sum())[chosen[big]]
+        size = by_type.sum(axis=2, keepdims=True)
+        within = np.where(size > 0, by_type / np.maximum(size, 1e-9), 0.0) - theirs[:, None]
+        most = (size[..., 0] / size.sum(axis=1) * np.square(within).sum(axis=2)).sum(axis=1).mean()
+        spread.append((real - between) / most)
+    sorting = float(np.clip(np.mean(spread), 0.0, 0.8))   # 1 / (1 + concentration)
+
+    households = np.rint(inputs.Y_B[:, table_leaves(inputs.bg_constraints, "B25003")]
+                         .sum(axis=1)).astype(int)
+    with np.load(args.sizes / "truth.npz") as saved:
+        inside = pd.read_parquet(args.sizes / "truth_units.parquet")["is_group_quarters"].to_numpy(bool)
+        residents = np.bincount(saved["zone"][inside[saved["record"]]], minlength=inputs.n_zones)
+    zone, record = [], []
+    for b in range(inputs.n_zones):
+        for kind, count in ((False, households[b]), (True, residents[b])):
+            open_to = np.flatnonzero((home == chosen[b]) & (resident == kind))
+            if count and not open_to.size:   # a donor without group quarters
+                open_to = np.flatnonzero((home != np.searchsorted(names, inputs.puma))
+                                         & (resident == kind))
+            if count:
+                p = weight[open_to]
+                if not kind and sorting > 0:
+                    mix = np.bincount(kinds[open_to], p) / p.sum()
+                    mixed = rng.dirichlet(np.maximum(mix, 1e-12) * (1 / sorting - 1))
+                    p = p * np.where(mix > 0, mixed / np.maximum(mix, 1e-12), 0)[kinds[open_to]]
+                record.append(rng.choice(open_to, count, p=p / p.sum()))
+                zone.append(np.full(count, b))
+    zone, record = np.concatenate(zone), np.concatenate(record)
+    used, record = np.unique(record, return_inverse=True)
+    args.out.mkdir(parents=True, exist_ok=True)
+    frame.iloc[used].reset_index(drop=True).to_parquet(args.out / "truth_units.parquet")
+    for (part, level), x in X.items():
+        sp.save_npz(args.out / f"truth_X_{part}_{level.replace(' ', '_')}.npz", x[used])
+    np.savez_compressed(args.out / "truth.npz", zone=zone, record=record)
+    summary = {"inputs": str(args.inputs.resolve()), "source": "donors", "N": int(zone.size),
+               "sorting": sorting, "sorting_by_table": [float(x) for x in spread],
+               "donors": [str(names[k]) for k in chosen], "records_in_truth": int(used.size),
+               "seconds": time.perf_counter() - clock}
+    (args.out / "truth.json").write_text(json.dumps(summary, indent=1) + "\n")
+    logger.info("donor truth: %d units, %d records, %d donors, %.0f s", zone.size, used.size,
+                np.unique(chosen).size, summary["seconds"])
+
+
 def make_truth(args) -> None:
     """Write ``truth.npz`` (units by block group and record, the records' loadings
     beside it) and ``truth.json``."""
+    if args.source == "donors":
+        return make_donor_truth(args)
     clock = time.perf_counter()
     rng = np.random.default_rng([args.seed, 0])
     inputs, heldout = PMEDMInputs.load(args.inputs), HeldOut.load(args.inputs)
