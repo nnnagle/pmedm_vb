@@ -25,6 +25,13 @@ normalised within each block group's housing units and within the PUMA's group
 quarters residents, each scaled to its known share of ``N``. ``n f`` is then the
 objective for a survey with those strata, and ``xi`` moves only the make-up of a
 block group, not how many addresses it has.
+
+**Sample correlations.** 80 replicates give a ``Sigma`` of rank 80, which ``alpha``
+shrinks towards its diagonal. With ``first_stage`` weights it is shrunk instead
+towards the published variances with the correlations that a simple random sample of
+households has: those of ``X' diag(p) X - u u'`` at these weights ``p``
+(:class:`SampleCorrelations`). Households appear in many cells at once, and this is
+the part of the survey error's correlation that comes from it.
 """
 
 from __future__ import annotations
@@ -57,11 +64,13 @@ class DualPosterior:
 
     ``hierarchy`` is a :class:`~pmedm_vb.assemble.hierarchy.Hierarchy` other than
     ``"none"``; ``targets`` replaces its published values. ``sizes`` fixes each
-    block group's housing units.
+    block group's housing units. ``first_stage``, ``(zones, units)`` weights, sets
+    the correlations ``Sigma`` is shrunk towards; ``None`` is a diagonal.
     """
 
     def __init__(self, inputs: PMEDMInputs, hierarchy, *, alpha: float, taper: str | None = None,
-                 variance_floor=None, targets: np.ndarray | None = None, sizes=None) -> None:
+                 variance_floor=None, targets: np.ndarray | None = None, sizes=None,
+                 first_stage: np.ndarray | None = None) -> None:
         h = hierarchy
         if h.is_trivial or getattr(h, "cap", None) or h.tweedie is not None:
             raise ValueError("the dual sampler needs a hierarchy, without a cap or Tweedie rows")
@@ -100,6 +109,12 @@ class DualPosterior:
                                    (grouped, group[grouped])), shape=(h.size, members.size))
         self.null_T = self.null.T.tocsr()
         self._classify_rows(inputs.zone_tracts())
+        self.sample = None
+        if first_stage is not None:
+            if first_stage.shape != inputs.q.shape:
+                raise ValueError(f"first_stage is {first_stage.shape}, expected {inputs.q.shape}")
+            self.sample = SampleCorrelations(self, first_stage / first_stage.sum(), sigma.v, alpha)
+            self.d = self.d - self.sample.variance
 
     def _strata(self, sizes) -> list[tuple]:
         """The housing units, a stratum per block group, then the group quarters
@@ -194,6 +209,8 @@ class DualPosterior:
             log_total = top[:, 0, 0] + np.log(total)
         u = self.rows_T @ (mean @ self.C).reshape(z.shape[1], -1).T
         sigma_z = self.d[:, None] * z + self.b @ (self.b.T @ z)
+        if self.sample is not None:
+            sigma_z += self.sample @ z
         f = self.y @ z + log_total + 0.5 * self.c * (z * sigma_z).sum(axis=0)
         gradient = self.n * (self.y[:, None] + self.c * sigma_z - u)
         return self.n * f + 0.5 * np.square(nu).sum(axis=0), self.remove_null(gradient) + nu
@@ -201,6 +218,67 @@ class DualPosterior:
     def whitening(self, states: np.ndarray) -> "Whitening":
         """From the curvature of ``n f`` averaged over ``(rows, k)`` states."""
         return Whitening(Curvature(self, states))
+
+
+def tract_blocks(post: DualPosterior, p: np.ndarray, sizes=None):
+    """Yield ``X' diag(p) X`` one tract at a time, over the tract's own rows and then
+    the shared ones, less the outer products of the means of any block group strata."""
+    wide = post.blocks[post.n_tracts]
+    categories = post.C.shape[1]
+    for t in range(post.n_tracts):
+        columns = np.concatenate([post.blocks[t], wide])
+        total = np.zeros((columns.size, columns.size))
+        for zone in np.flatnonzero(post.zone_tract == t):
+            rows = post.rows[zone * categories:(zone + 1) * categories][:, columns].tocsc()
+            hit = np.flatnonzero(np.diff(rows.indptr))
+            R = (rows[:, hit].T @ post.C.T).T          # (rank, rows hit)
+            weighted = post.basis.T @ (post.basis * p[zone][:, None])
+            if sizes is not None and post.strata[0][2][zone] > 0:
+                housing, _, share, _ = post.strata[0]
+                own = p[zone, housing] @ post.basis[housing]
+                weighted -= np.outer(own, own) / share[zone]
+            total[np.ix_(hit, hit)] += R.T @ (weighted @ R)
+        yield total
+
+
+class SampleCorrelations:
+    """``alpha D^(1/2) R D^(1/2)``: published variances ``D`` with the correlations
+    ``R`` of a simple random sample of households from weights ``p``.
+
+    Rows no household of ``p`` counts in are left out: they stay uncorrelated.
+    """
+
+    def __init__(self, post: DualPosterior, p: np.ndarray, v: np.ndarray, alpha: float) -> None:
+        self.own = post.blocks[: post.n_tracts]
+        self.shared = post.blocks[post.n_tracts]
+        blocks = list(tract_blocks(post, p))
+        mean = post.rows_T @ ((p @ post.basis) @ post.C).ravel()
+        shared = sum(b[own.size:, own.size:] for own, b in zip(self.own, blocks))
+        variance = np.zeros(post.size)
+        for own, b in zip(self.own, blocks):
+            variance[own] = np.diag(b)[: own.size]
+        variance[self.shared] = np.diag(shared)
+        # Rounding leaves tiny values where no weight is; those rows have no correlation.
+        seen = variance > 1e-12
+        variance = np.where(seen, variance - mean**2, 0.0)
+        seen &= variance > 0
+        scale = np.zeros(post.size)
+        scale[seen] = np.sqrt(alpha * v[seen] / variance[seen])
+        self.variance = np.where(seen, alpha * v, 0.0)
+        self.mean = scale * mean
+        #: Per tract, its own rows against its own and the shared ones.
+        self.blocks = [scale[own, None] * b[: own.size]
+                       * scale[np.concatenate([own, self.shared])]
+                       for own, b in zip(self.own, blocks)]
+        self.wide = scale[self.shared, None] * shared * scale[self.shared]
+
+    def __matmul__(self, x: np.ndarray) -> np.ndarray:
+        out = -np.outer(self.mean, self.mean @ x)
+        out[self.shared] += self.wide @ x[self.shared]
+        for own, block in zip(self.own, self.blocks):
+            out[own] += block @ np.vstack([x[own], x[self.shared]])
+            out[self.shared] += block[:, own.size:].T @ x[own]
+        return out
 
 
 class Curvature:
@@ -223,11 +301,14 @@ class Curvature:
                         means.append(post.rows_T @ own.ravel() / np.sqrt(share[0]))
         means = np.column_stack(means) if means else np.zeros((post.size, 0))
         self.means = post.remove_null(means) * np.sqrt(post.n / k)
+        if post.sample is not None:   # its mean's outer product is subtracted too
+            self.means = np.column_stack([
+                self.means, post.remove_null(post.sample.mean[:, None]) * np.sqrt(post.n * post.c)])
         self.low = post.remove_null(post.b) * np.sqrt(post.n * post.c)
         self._blocks(average)
 
     def _blocks(self, average: np.ndarray) -> None:
-        """``n X' diag(p) X``, less the outer products of the means of any block
+        """``n X' diag(p) X`` and the sample correlations' part of ``Sigma``, less the outer products of the means of any block
         group strata, as one block per tract, over its own rows and then the shared
         ones; the shared rows' block; and ``n c d``."""
         post = self.post
@@ -235,25 +316,19 @@ class Curvature:
         self.diagonal = post.n * post.c * post.d
         self.wide = np.zeros((wide.size, wide.size))
         self.tracts = []
-        categories = post.C.shape[1]
-        for t in range(post.n_tracts):
-            columns = np.concatenate([post.blocks[t], wide])
-            total = np.zeros((columns.size, columns.size))
-            for zone in np.flatnonzero(post.zone_tract == t):
-                rows = post.rows[zone * categories:(zone + 1) * categories][:, columns].tocsc()
-                hit = np.flatnonzero(np.diff(rows.indptr))
-                R = (rows[:, hit].T @ post.C.T).T          # (rank, rows hit)
-                weighted = post.basis.T @ (post.basis * (post.n * average[zone])[:, None])
-                if post.sizes is not None and post.strata[0][2][zone] > 0:
-                    housing, _, share, _ = post.strata[0]
-                    own = average[zone, housing] @ post.basis[housing]
-                    weighted -= post.n / share[zone] * np.outer(own, own)
-                total[np.ix_(hit, hit)] += R.T @ (weighted @ R)
+        for t, total in enumerate(tract_blocks(post, average, post.sizes)):
+            total *= post.n
+            if post.sample is not None:
+                k, block = post.blocks[t].size, post.n * post.c * post.sample.blocks[t]
+                total[:k] += block
+                total[k:, :k] += block[:, k:].T
+                if t == 0:
+                    total[k:, k:] += post.n * post.c * post.sample.wide
             self.wide += total[post.blocks[t].size:, post.blocks[t].size:]
             self.tracts.append(total)
 
     def sparse_part(self, x: np.ndarray) -> np.ndarray:
-        """``n (X' diag(p) X + c d)`` times ``x``."""
+        """The blocks and the diagonal times ``x``."""
         post, wide = self.post, self.post.blocks[self.post.n_tracts]
         out = self.diagonal[:, None] * x
         for own, A in zip(post.blocks, self.tracts):
