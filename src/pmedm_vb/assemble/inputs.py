@@ -29,7 +29,7 @@ the identity above requires.
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
@@ -295,6 +295,22 @@ class PMEDMInputs:
         tract_rows = np.tile(np.arange(n_tracts), self.Y_T.shape[1])
         bg_rows = np.tile(self.zone_tracts(), self.Y_B.shape[1])
         return np.concatenate([tract_rows, bg_rows])
+
+    def tempered(self, rate: float) -> "PMEDMInputs":
+        """The problem whose posterior weighs this one's loss by the learning ``rate``.
+
+        The posterior is ``exp(-n f)`` with ``n f = n (log Z - Y'xi / N) +
+        (n^2 / 2 N^2) xi' Sigma xi``, so ``n`` times ``rate`` and ``Sigma`` over
+        ``rate`` multiply all of it by ``rate``. A multiplier prior
+        (``+prior<sd>``) built from the result keeps its own spread. For
+        fitting only: published errors are read from the original inputs.
+        """
+        if not rate > 0:
+            raise ValueError(f"the learning rate must be positive, got {rate}")
+        if rate == 1:
+            return self
+        return replace(self, n=self.n * rate, sigma_v=self.sigma_v / rate,
+                       sigma_l=None if self.sigma_l is None else self.sigma_l / np.sqrt(rate))
 
     # -- consistency -----------------------------------------------------
 

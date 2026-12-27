@@ -45,6 +45,15 @@ replicate. The survey records are a simple random part of the interviews.
 independent errors of ``--address-error``, and fixes the block groups' sizes from it
 (:mod:`pmedm_vb.assemble.addresses`).
 
+``fit --rate`` weighs the loss by a learning rate (:meth:`PMEDMInputs.tempered`).
+
+**calibrate** chooses that rate. ``--out`` holds one folder per PUMA, each with fits
+at several rates. Coverage is averaged over the four table sets and then the PUMAs,
+over leaf cells the survey did not estimate as zero: a wider posterior does little
+for the others. The rate is where that average crosses 90%, linear in the rate's
+logarithm, using samples up to ``--samples``. Later samples, fitted at the chosen
+rate, test it.
+
 **design** draws ``--repeats`` samples without fitting any, and compares the
 estimates' actual errors with their replicate variances.
 
@@ -92,7 +101,8 @@ Z90 = 1.6448536269514722
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("step", choices=("truth", "vacant", "design", "fit", "report"))
+    parser.add_argument("step", choices=("truth", "vacant", "tune", "design", "fit", "report",
+                                         "calibrate"))
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--name", help="study area name, as run_map.py")
     parser.add_argument("--state", help="state FIPS code")
@@ -109,7 +119,11 @@ def parse_args() -> argparse.Namespace:
                         help="fit, report: with known address counts")
     parser.add_argument("--address-error", type=float, default=0.08,
                         help="relative error of the address list")
-    parser.add_argument("--samples", type=int, default=1)
+    parser.add_argument("--rate", type=float, default=1.0,
+                        help="fit, report: learning rate, the loss's weight in the posterior")
+    parser.add_argument("--first", type=int, default=1, help="fit: the first sample")
+    parser.add_argument("--samples", type=int, default=1,
+                        help="fit: the last sample; calibrate: the last one the rate is chosen on")
     parser.add_argument("--repeats", type=int, default=200, help="samples of the design step")
     parser.add_argument("--alpha", type=float, default=0.01)
     parser.add_argument("--rollup", default="puma-rpruned")
@@ -328,8 +342,9 @@ class Truth:
 
     def __init__(self, out: Path) -> None:
         self.about = json.loads((out / "truth.json").read_text())
-        self.inputs = PMEDMInputs.load(self.about["inputs"])
-        self.heldout = HeldOut.load(self.about["inputs"])
+        # A truth copied from another machine carries its PUMA's inputs along.
+        folder = out / "inputs" if (out / "inputs").is_dir() else self.about["inputs"]
+        self.inputs, self.heldout = PMEDMInputs.load(folder), HeldOut.load(folder)
         self.units = pd.read_parquet(out / "truth_units.parquet")
         with np.load(out / "truth.npz") as saved:
             self.zone, self.record = saved["zone"], saved["record"]
@@ -573,22 +588,31 @@ def design(args) -> None:
 def names(args) -> tuple[str, str]:
     """The stem of a sample's folder and its fit's file."""
     return ("sample" if args.survey == "plain" else "followup",
-            "fit_addresses.npz" if args.addresses else "fit.npz")
+            f"fit{'_addresses' * args.addresses}{rate_tag(args.rate)}.npz")
+
+
+def rate_tag(rate: float) -> str:
+    return "" if rate == 1 else f"_r{rate:g}"
+
+
+def survey_design(args, truth: "Truth | None" = None) -> dict:
+    """The follow-up survey's tuned interval and weight noise, from ``followup.json``."""
+    path = args.out / "followup.json"
+    if not path.exists():
+        interval, noise = (truth or Truth(args.out)).tune()
+        path.write_text(json.dumps({"interval": interval, "noise": noise}) + "\n")
+    return json.loads(path.read_text())
 
 
 def fit(args) -> None:
     truth, (stem, file) = None, names(args)
-    for i in range(1, args.samples + 1):
+    for i in range(args.first, args.samples + 1):
         folder = args.out / f"{stem}{i}"
         if (folder / file).exists():
             continue
         truth = truth or Truth(args.out)
         if args.survey == "followup":
-            path = args.out / "followup.json"
-            if not path.exists():
-                interval, noise = truth.tune()
-                path.write_text(json.dumps({"interval": interval, "noise": noise}) + "\n")
-            tuned = json.loads(path.read_text())
+            tuned = survey_design(args, truth)
             logger.info("follow-up survey: one address in %.1f, weight noise %.2f",
                         tuned["interval"], tuned["noise"])
             inputs, heldout, addresses = truth.followup_problem(
@@ -606,8 +630,10 @@ def fit(args) -> None:
             empty = {level: sp.csr_matrix((1, X.shape[1])) for level, X in heldout.X.items()}
             heldout = dataclasses.replace(heldout, X={
                 level: sp.vstack([X, empty[level]], format="csr") for level, X in heldout.X.items()})
-        h, model = problem(inputs, args, inputs.n)
-        post = DualPosterior(inputs, h, alpha=args.alpha, sizes=sizes)
+        model = problem(inputs, args, inputs.n)[1]
+        tempered = inputs.tempered(args.rate)
+        h = problem(tempered, args, tempered.n)[0]
+        post = DualPosterior(tempered, h, alpha=args.alpha, sizes=sizes)
         result = sample_dual(post, chains=args.chains, warmup=args.warmup,
                              iterations=args.iterations, seed=1000 * args.seed + i)
         sets = cell_sets(inputs, heldout)
@@ -637,7 +663,8 @@ def report(args) -> None:
     true = truth_leaves(truth)
     cells, mixing = [], []
     stem, file = names(args)
-    tag = "" if (stem, file) == ("sample", "fit.npz") else f"_{stem}{'_addresses' * args.addresses}"
+    tag = ("" if (stem, file) == ("sample", "fit.npz")
+           else f"_{stem}{'_addresses' * args.addresses}{rate_tag(args.rate)}")
     for path in sorted(args.out.glob(f"{stem}*/{file}")):
         i = int(path.parent.name.removeprefix(stem))
         sets = cell_sets(PMEDMInputs.load(path.parent), HeldOut.load(path.parent))
@@ -685,9 +712,73 @@ def report(args) -> None:
         print(f"\n{title}\n{table.to_string(float_format=lambda x: f'{x:.2f}')}")
 
 
+def calibrate(args) -> None:
+    """Choose the learning rate from the PUMAs' fits and test it on later samples."""
+    stem, base = names(argparse.Namespace(survey=args.survey, addresses=args.addresses, rate=1.0))
+    base = base.removesuffix(".npz")
+    rows = []
+    for home in sorted(p.parent for p in args.out.glob("*/truth.json")):
+        true = truth_leaves(Truth(home))
+        for folder in sorted(p for p in home.glob(f"{stem}*") if p.is_dir()):
+            i, sets = int(folder.name.removeprefix(stem)), None
+            for path in [folder / f"{base}.npz", *folder.glob(f"{base}_r*.npz")]:
+                if not path.exists():
+                    continue
+                sets = sets or cell_sets(PMEDMInputs.load(folder), HeldOut.load(folder))
+                rate = float(path.stem.removeprefix(base).removeprefix("_r") or 1)
+                with np.load(path) as saved:
+                    for name, s in sets.items():
+                        x = saved[f"counts_{name}"]
+                        low, high = np.quantile(x.reshape(-1, x.shape[-1]), [0.05, 0.95], axis=0)
+                        covers = (low <= true[name]) & (true[name] <= high)
+                        found = s["Y"].ravel() > 0
+                        missed = ~found & (true[name] > 0)
+                        rows.append({"puma": home.name, "sample": i, "rate": rate, "set": name,
+                                     "found": covers[found].mean(),
+                                     "missed": covers[missed].mean()})
+    if not rows:
+        raise SystemExit(f"no fits under {args.out}")
+    f = pd.DataFrame(rows)
+    chosen_on = f[f["sample"] <= args.samples]
+    # Only the samples fitted at every rate, so that rates are compared on the same surveys.
+    grid = chosen_on.pivot_table(index=["puma", "sample"], columns="rate", values="found")
+    full = grid.dropna().index
+    part = chosen_on.set_index(["puma", "sample"]).loc[full].reset_index()
+    if part.empty:
+        raise SystemExit("no sample is fitted at every rate")
+
+    def average(g, column):
+        return g.groupby(["puma", "set"])[column].mean().groupby("set").mean()
+
+    table = pd.DataFrame({(column, rate): average(g, column)
+                          for column in ("found", "missed") for rate, g in part.groupby("rate")})
+    cover = table["found"].mean().sort_index()
+    print(f"{len(full)} surveys of {part['puma'].nunique()} PUMAs; coverage of 90% intervals where "
+          f"the survey found someone, and where it missed someone, by learning rate\n"
+          f"{(100 * table).to_string(float_format=lambda x: f'{x:.1f}')}")
+    print(f"\nby PUMA, where the survey found someone\n"
+          f"{(100 * part.pivot_table(index='puma', columns='rate', values='found')).round(1).to_string()}")
+    rates, c = cover.index.to_numpy(), cover.to_numpy()
+    if not (c.min() <= 0.9 <= c.max() and len(c) > 1):
+        raise SystemExit(f"\naverage coverage runs from {c.min():.3f} to {c.max():.3f}: "
+                         "90% is outside the rates fitted")
+    order = np.argsort(c)
+    rate = round(float(np.exp(np.interp(0.9, c[order], np.log(rates[order])))), 2)
+    out = args.out / f"calibration_{stem}{'_addresses' * args.addresses}.json"
+    out.write_text(json.dumps({"rate": rate, "surveys": len(full), "coverage": {
+        f"{r:g}": round(float(v), 4) for r, v in cover.items()}}, indent=1) + "\n")
+    print(f"\nchosen learning rate {rate:g} (saved to {out})")
+    later = f[(f["sample"] > args.samples) & (f["rate"] == rate)]
+    if len(later):
+        test = pd.DataFrame({column: average(later, column) for column in ("found", "missed")})
+        print(f"\ntest at {rate:g}: {len(later) // len(test)} later surveys\n"
+              f"{(100 * test).round(1).to_string()}\naverage {100 * test['found'].mean():.1f}")
+
+
 if __name__ == "__main__":
     arguments = parse_args()
     if arguments.step in ("truth", "fit"):
         arguments.out.mkdir(parents=True, exist_ok=True)
         record_run(arguments.out, arguments)
-    {"truth": make_truth, "vacant": make_vacant, "design": design, "fit": fit, "report": report}[arguments.step](arguments)
+    {"truth": make_truth, "vacant": make_vacant, "tune": survey_design,
+     "design": design, "fit": fit, "report": report, "calibrate": calibrate}[arguments.step](arguments)

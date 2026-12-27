@@ -106,6 +106,8 @@ def parse_args() -> argparse.Namespace:
                              "sampled exactly or in two steps; or the paper's posterior")
     parser.add_argument("--address-error", type=float,
                         help="run, dual: fix the block groups' addresses, with this relative error")
+    parser.add_argument("--rate", type=float, default=1.0,
+                        help="run, dual: learning rate, the loss's weight in the posterior")
     parser.add_argument("--name", help="addresses: study area name, as run_map.py")
     parser.add_argument("--year", type=int, default=2024, help="addresses: last year of the 5-year file")
     parser.add_argument("--warmup", type=int, default=300, help="latent, seeded, dual: iterations discarded")
@@ -138,6 +140,8 @@ def parse_args() -> argparse.Namespace:
         parser.error("addresses needs --name")
     if args.address_error is not None and (args.model != "dual" or args.settle):
         parser.error("--address-error is for the dual model without household sweeps")
+    if args.rate != 1 and (args.model != "dual" or args.settle):
+        parser.error("--rate is for the dual model without household sweeps")
     return args
 
 
@@ -171,7 +175,8 @@ def run_dual(args: argparse.Namespace) -> str:
         inputs, sizes = Addresses.load(args.inputs).apply(inputs, args.address_error)
         weights = np.hstack([weights, np.zeros((len(weights), 1))])
     model = IntegerModel.build(inputs, hierarchy=hierarchy, **options)
-    post = DualPosterior(inputs, Hierarchy.build(inputs, hierarchy, **options), sizes=sizes,
+    tempered = inputs.tempered(args.rate)
+    post = DualPosterior(tempered, Hierarchy.build(tempered, hierarchy, **options), sizes=sizes,
                          **options)
     result = sample_dual(post, chains=args.chains, warmup=args.warmup, iterations=args.sweeps,
                          seed=1000 * args.seed)
@@ -184,7 +189,7 @@ def run_dual(args: argparse.Namespace) -> str:
             quadratic=quadratic, accepted=result.accepted, seconds=result.seconds / args.chains,
             thin=args.thin, settle=args.settle, n_free=model.n_free, scale=np.nan,
             concentration=np.nan,
-            address_error=np.nan if sizes is None else args.address_error,
+            address_error=np.nan if sizes is None else args.address_error, rate=args.rate,
             map_quadratic=model.quadratic(model.errors(weights.ravel())))
     return f"dual: {args.chains} chains, {result.seconds / 60:.1f} min, accepted {result.accepted:.2f}"
 
