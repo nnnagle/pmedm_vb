@@ -13,7 +13,10 @@ households, and each sample is fitted as a real PUMA is::
 state's records are tilted to the PUMA's published totals; ``--pool`` of them,
 drawn in proportion to those weights, are fitted to the PUMA's published tract
 and block group tables (the mode, with the run's ``alpha`` and prior), and the
-population is one multinomial draw from that fit.
+population is one multinomial draw from that fit. With ``--match all`` the truth
+is fitted to the held-out tables as well, so that they too look like the PUMA's
+real ones; every published line is then its own row with its published variance
+(``alpha = 1``, no roll-up). The fits to the samples never see those tables.
 
 **A sample** sorts the population by tract and block group, at random within a
 block group, and takes every ``--interval``-th unit from a random start. Weights
@@ -79,6 +82,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--puma", help="state and PUMA code")
     parser.add_argument("--inputs", type=Path, help="the PUMA's assembled inputs")
     parser.add_argument("--pool", type=int, default=40000, help="state records open to the truth")
+    parser.add_argument("--match", choices=("fitted", "all"), default="fitted",
+                        help="the real tables the truth is fitted to")
     parser.add_argument("--interval", type=int, default=12)
     parser.add_argument("--samples", type=int, default=1)
     parser.add_argument("--repeats", type=int, default=200, help="samples of the design step")
@@ -163,6 +168,22 @@ def tilt_to_totals(X: sp.csr_matrix, weight: np.ndarray, inputs: PMEDMInputs) ->
     raise RuntimeError("the tilt to the PUMA's totals did not converge")
 
 
+def with_heldout(inputs: PMEDMInputs, heldout: HeldOut) -> PMEDMInputs:
+    """The problem with the held-out tables as further constraints, no covariances."""
+    split = inputs.Y_T.size
+    t, b = heldout.names["tract"], heldout.names["block group"]
+    return dataclasses.replace(
+        inputs, X_T=sp.hstack([inputs.X_T, heldout.X["tract"]], format="csr"),
+        X_B=sp.hstack([inputs.X_B, heldout.X["block group"]], format="csr"),
+        Y_T=np.hstack([inputs.Y_T, heldout.Y["tract"]]),
+        Y_B=np.hstack([inputs.Y_B, heldout.Y["block group"]]),
+        sigma_v=np.concatenate([
+            inputs.sigma_v[:split], heldout.v["tract"].ravel(order="F"),
+            inputs.sigma_v[split:], heldout.v["block group"].ravel(order="F")]),
+        sigma_l=None, tract_constraints=[*inputs.tract_constraints, *t],
+        bg_constraints=[*inputs.bg_constraints, *b])
+
+
 def draw_pool(p: np.ndarray, size: int, rng) -> tuple[np.ndarray, np.ndarray]:
     """About ``size`` records, each kept with a chance in proportion to ``p`` up to 1,
     and the shares that make up for the chances."""
@@ -184,20 +205,26 @@ def make_truth(args) -> None:
     inputs, heldout = PMEDMInputs.load(args.inputs), HeldOut.load(args.inputs)
     frame, X = state_records(args, inputs, heldout)
     logger.info("truth: %d state records, %.0f s", len(frame), time.perf_counter() - clock)
-    p = tilt_to_totals(X["fitted", "tract"].astype(float), frame["weight"].to_numpy(float), inputs)
+    level, alpha = f"{args.rollup}+prior{args.prior_sd:g}", args.alpha
+    XT, XB = X["fitted", "tract"], X["fitted", "block group"]
+    if args.match == "all":
+        level, alpha = f"tract+prior{args.prior_sd:g}", 1.0
+        inputs = with_heldout(inputs, heldout)
+        XT = sp.hstack([XT, X["heldout", "tract"]], format="csr")
+        XB = sp.hstack([XB, X["heldout", "block group"]], format="csr")
+    p = tilt_to_totals(XT.astype(float), frame["weight"].to_numpy(float), inputs)
     pool, share = draw_pool(p, args.pool, rng)
     logger.info("truth: tilted to the PUMA's totals (as many as %.0f equal records), "
                 "%d in the pool, %.0f s", 1 / np.square(p).sum(), pool.size,
                 time.perf_counter() - clock)
     pooled = dataclasses.replace(
-        inputs, X_T=X["fitted", "tract"][pool].astype(float),
-        X_B=X["fitted", "block group"][pool].astype(float),
+        inputs, X_T=XT[pool].astype(float), X_B=XB[pool].astype(float),
         q=np.outer(np.full(inputs.n_zones, 1 / inputs.n_zones), share),
         units=frame.iloc[pool].reset_index(drop=True))
     from pmedm_vb.assemble.hierarchy import Hierarchy
 
-    h = Hierarchy.build(pooled, f"{args.rollup}+prior{args.prior_sd:g}", alpha=args.alpha)
-    post = DualPosterior(pooled, h, alpha=args.alpha)
+    h = Hierarchy.build(pooled, level, alpha=alpha)
+    post = DualPosterior(pooled, h, alpha=alpha)
     W = post.weights(find_mode(post))
     logger.info("truth: fitted to the PUMA's tables, %.0f s", time.perf_counter() - clock)
     N = int(round(inputs.N))
