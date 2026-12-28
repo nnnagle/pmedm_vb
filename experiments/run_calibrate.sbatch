@@ -13,14 +13,16 @@
 #SBATCH --mail-user=nnagle@utk.edu
 
 # Fits for the learning rate's calibration (repeat_acs.py). One array task is one
-# simulated survey of one PUMA, fitted at every alpha and rate in turn:
+# simulated survey of one PUMA under one model, fitted at every rate in turn:
 #
-#   sbatch --array=0-23 --export=ALL,TRUTHS=<folder>,FIRST=1 experiments/run_calibrate.sbatch
+#   sbatch --array=0-95 --export=ALL,TRUTHS=<folder>,FIRST=1 experiments/run_calibrate.sbatch
 #
-# TRUTHS holds one folder per PUMA, each with its dimensions.npz. Task k takes PUMA
-# k mod 6 and survey FIRST + k / 6. ALPHAS, RATES and DIMS (0 for the plain base
-# weights) have the defaults below; RATES_ADDRESSES adds fits with known address counts
-# at those rates. Fits that exist are skipped, so a task can be run again.
+# TRUTHS holds one folder per PUMA, each with its dimensions.npz. A model is
+# alpha:dims, dims 0 being the plain base weights. With P PUMAs and M models, task k
+# takes PUMA k mod P, model k / P mod M and survey FIRST + k / (P M), so with the
+# defaults (6 PUMAs, 4 models) every 24 tasks are one survey of every PUMA under every
+# model. RATES_ADDRESSES adds fits with known address counts at those rates. Fits that
+# exist are skipped, so a task can be run again.
 
 set -eo pipefail
 REPO=/lustre/isaac24/proj/UTK0496/pmedm_vb
@@ -42,19 +44,21 @@ esac
 
 cd "$REPO"
 PUMAS=("${TRUTHS:?set TRUTHS to the folder of truths}"/*/truth.json)
+read -ra MODELS <<< "${MODELS:-1:3 0.1:3 1:0 0.1:0}"
 TASK=${SLURM_ARRAY_TASK_ID:?submit as an array}
-FOLDER=$(dirname "${PUMAS[TASK % ${#PUMAS[@]}]}")
-SURVEY=$(( ${FIRST:-1} + TASK / ${#PUMAS[@]} ))
+P=${#PUMAS[@]} M=${#MODELS[@]}
+FOLDER=$(dirname "${PUMAS[TASK % P]}")
+MODEL=${MODELS[TASK / P % M]}
+ALPHA=${MODEL%:*} DIMS=${MODEL#*:}
+SURVEY=$(( ${FIRST:-1} + TASK / (P * M) ))
 RATES=${RATES:-1 0.7 0.5 1.4}
-ALPHAS=${ALPHAS:-1 0.1}
-echo "node $(hostname), commit $(git rev-parse --short HEAD), $FOLDER survey $SURVEY, $(date)"
+echo "node $(hostname), commit $(git rev-parse --short HEAD), $FOLDER survey $SURVEY," \
+     "alpha $ALPHA, $DIMS dimensions, $(date)"
 
 fit() {
     $PY -u -W ignore experiments/repeat_acs.py fit --survey followup --out "$FOLDER" \
-        --first "$SURVEY" --samples "$SURVEY" --dims "${DIMS:-3}" "$@"
+        --first "$SURVEY" --samples "$SURVEY" --alpha "$ALPHA" --dims "$DIMS" "$@"
 }
-for alpha in $ALPHAS; do
-    for rate in $RATES; do fit --alpha "$alpha" --rate "$rate"; done
-    for rate in ${RATES_ADDRESSES:-}; do fit --alpha "$alpha" --rate "$rate" --addresses; done
-done
+for rate in $RATES; do fit --rate "$rate"; done
+for rate in ${RATES_ADDRESSES:-}; do fit --rate "$rate" --addresses; done
 echo "done $(date)"
