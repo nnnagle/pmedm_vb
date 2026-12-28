@@ -63,7 +63,7 @@ step first learns them from the state's published block groups outside the PUMA:
 
     python experiments/repeat_acs.py dimensions --name plainfield --state 34 --puma 3401903 --out OUT
 
-``fit --density`` replaces the dual loss by the primal one, with the same prior or with
+``fit --density`` replaces the dual loss by the primal one, with the same prior, alone or with
 the surface's volume element (:mod:`pmedm_vb.solvers.primal_hmc`).
 
 ``fit --rate`` weighs the loss by a learning rate (:meth:`PMEDMInputs.tempered`).
@@ -118,8 +118,6 @@ LEVELS = ("tract", "block group")
 DONORS = 3
 #: Row pairs before the replicate assignment repeats.
 ROW_PAIRS = 780
-#: Prior sd that only holds multipliers no weight depends on.
-WIDE = 30.0
 #: Household income cells of $100,000 and over.
 HIGH_INCOME = ("100000_125000", "125000_150000", "150000_200000", "ge_200000")
 #: The follow-up survey: chance that a sampled household answers by itself, and
@@ -160,7 +158,7 @@ def parse_args() -> argparse.Namespace:
                         help="fit: neighbourhood dimensions of the base weights, 0 for none")
     parser.add_argument("--density", choices=("dual", "primal", "jacobian"), default="dual",
                         help="fit: the posterior's loss; jacobian is the primal with the "
-                             "surface's volume element and a wide prior")
+                             "surface's volume element")
     parser.add_argument("--first", type=int, default=1, help="fit: the first sample")
     parser.add_argument("--samples", type=int, default=1,
                         help="fit: the last sample; calibrate: the last one the rate is chosen on")
@@ -811,10 +809,7 @@ def fit(args) -> None:
                 level: sp.vstack([X, empty[level]], format="csr") for level, X in heldout.X.items()})
         model = problem(inputs, args, inputs.n)[1]
         tempered = inputs.tempered(args.rate)
-        options = argparse.Namespace(**vars(args))
-        if args.density == "jacobian":
-            options.prior_sd = WIDE
-        h = problem(tempered, options, tempered.n)[0]
+        h = problem(tempered, args, tempered.n)[0]
         if args.density == "dual":
             post, sample = DualPosterior(tempered, h, alpha=args.alpha, sizes=sizes), sample_dual
         else:

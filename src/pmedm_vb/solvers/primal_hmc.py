@@ -21,8 +21,8 @@ neither has a prior, and rise from it at different rates. Two measures on the su
   as well. The root of that determinant is the surface's own volume element under the
   multinomial's (Fisher) metric; to first order it also gives the totals ``X'w`` the
   density they have when ``w`` ranges over every allocation. Redundant multipliers
-  move no weight, so the determinant is over the tilts, and only a wide prior should
-  be left to hold those multipliers (``+prior30``).
+  move no weight, so the determinant is over the tilts. The Gaussian prior stays: it
+  holds those multipliers and bounds the tails of cells whose weight goes to zero.
 
 Needs ``alpha = 1``, a diagonal ``Sigma``.
 
