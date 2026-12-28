@@ -81,6 +81,14 @@ the surface's volume element (:mod:`pmedm_vb.solvers.primal_hmc`).
 
 ``fit --rate`` weighs the loss by a learning rate (:meth:`PMEDMInputs.tempered`).
 
+**cases** compares, for one fit made with ``--keep-states``, the fractional populations
+``w(lambda)``, whole-number ones drawn from them (a multinomial, as every other step uses,
+and the nearest rounding), and the rounded ones after short runs of household swaps under
+the primal misfit (:mod:`pmedm_vb.solvers.refine`). All start from the same ``--populations``
+draws of the multipliers per chain. It takes the options that made the fit::
+
+    python experiments/repeat_acs.py cases --out OUT --survey weighted --alpha 1 --dims 3
+
 **calibrate** chooses that rate. ``--out`` holds one folder per PUMA, each with fits
 at several rates. The rate minimizes the mean interval score of the 90% intervals
 (Gneiting and Raftery, 2007): an interval's width, plus ``2 / 0.1`` times the distance by
@@ -127,6 +135,7 @@ from pmedm_vb.progress import logger, record_run  # noqa: E402
 from pmedm_vb.solvers.dual_hmc import (DualPosterior, draw_populations, find_mode,  # noqa: E402
                                        sample_dual)
 from pmedm_vb.solvers.primal_hmc import PrimalPosterior, sample_primal  # noqa: E402
+from pmedm_vb.solvers.refine import record_order, round_near, swap_path  # noqa: E402
 from run_integer import cell_sets, tabulate  # noqa: E402
 
 LEVELS = ("tract", "block group")
@@ -148,7 +157,7 @@ PUBLISHED = (0, 10, 20, 30, 40, 60, 80, 120, 160, 240, 320, 640, np.inf)
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("step", choices=("truth", "vacant", "scale", "tune", "dimensions", "design", "fit", "report",
+    parser.add_argument("step", choices=("truth", "vacant", "scale", "tune", "dimensions", "design", "fit", "cases", "report",
                                          "calibrate"))
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--name", help="study area name, as run_map.py")
@@ -177,6 +186,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--density", choices=("dual", "primal", "jacobian"), default="dual",
                         help="fit: the posterior's loss; jacobian is the primal with the "
                              "surface's volume element")
+    parser.add_argument("--keep-states", action="store_true",
+                        help="fit: also save the draws of the multipliers, for the cases step")
+    parser.add_argument("--populations", type=int, default=20,
+                        help="cases: draws of the multipliers from each chain")
+    parser.add_argument("--sweeps", type=int, nargs="+", default=[1, 5, 20, 100],
+                        help="cases: household swaps after which to score, per household")
     parser.add_argument("--first", type=int, default=1, help="fit: the first sample")
     parser.add_argument("--samples", type=int, default=1,
                         help="fit: the last sample; calibrate: the last one the rate is chosen on")
@@ -917,10 +932,93 @@ def fit(args) -> None:
                     .ravel().astype(float))) for d in draws]
             quadratic.append(np.asarray(e) / published.n_free)
             distinct.append(literal)
+        if args.keep_states:
+            np.save(folder / f"states{file.removeprefix('fit').removesuffix('.npz')}.npy",
+                    result.xi.astype(np.float32))
         np.savez_compressed(folder / file, quadratic=quadratic, distinct=distinct,
                             seconds=result.seconds, accepted=result.accepted,
                             **{f"counts_{name}": np.stack(x) for name, x in counts.items()})
         logger.info("sample %d: %.1f min, accepted %.2f", i, result.seconds / 60, result.accepted)
+
+
+def table_counts(w: np.ndarray, inputs: PMEDMInputs, sets: dict) -> dict[str, np.ndarray]:
+    """Each scored set's counts in one ``(zones, units)`` population, whole or fractional."""
+    A, out = sp.csr_matrix(inputs.A_T), {}
+    for name, s in sets.items():
+        table = np.asarray((s["X"].T @ w.T).T)
+        out[name] = (A @ table if s["level"] == "tract" else table).ravel()
+    return out
+
+
+def cases(args) -> None:
+    """Score fractional, rounded and swapped populations from one fit's multipliers."""
+    if args.density != "dual" or args.addresses:
+        raise SystemExit("the cases step is for dual fits without address counts")
+    stem, file = names(args)
+    tag = file.removeprefix("fit").removesuffix(".npz")
+    true = truth_leaves(Truth(args.out))
+    for i in range(args.first, args.samples + 1):
+        folder = args.out / f"{stem}{i}"
+        states = folder / f"states{tag}.npy"
+        if not states.exists():
+            raise SystemExit(f"{states} is missing; fit with --keep-states")
+        inputs, heldout = PMEDMInputs.load(folder), HeldOut.load(folder)
+        if args.dims:
+            inputs = dataclasses.replace(
+                inputs, q=np.load(folder / f"base_a{args.alpha:g}_d{args.dims}.npy"))
+        tempered = inputs.tempered(args.rate)
+        h, model = problem(tempered, args, tempered.n)
+        post, sets = DualPosterior(tempered, h, alpha=args.alpha), cell_sets(inputs, heldout)
+        order, shape, N = record_order(inputs), inputs.q.shape, model.N
+        housing = ~inputs.units["is_group_quarters"].to_numpy(bool)
+        xi = np.load(states, mmap_mode="r")
+        kept = np.unique(np.linspace(0, xi.shape[0] - 1, args.populations).astype(int))
+        labels = ["w(lambda)", "multinomial", "rounded", *(f"{k} sweeps" for k in args.sweeps)]
+        counts = {label: {name: [] for name in sets} for label in labels}
+        misfit, distinct = ({label: [] for label in labels} for _ in range(2))
+        clock = time.perf_counter()
+        for c in range(xi.shape[1]):
+            for k in kept:
+                rng = np.random.default_rng([args.seed, 7, i, c, k])
+                p = post.weights(np.asarray(xi[k, c], dtype=float)).reshape(shape)
+                near = round_near(p, N, order, rng)
+                whole = [np.repeat(np.arange(p.size), rng.multinomial(N, p.ravel() / p.sum())), near,
+                         *swap_path(model, near, args.sweeps, seed=int(rng.integers(2**31)))]
+                populations = [p * N / p.sum(), *(np.bincount(x, minlength=p.size).reshape(shape)
+                                                  .astype(float) for x in whole)]
+                for label, w in zip(labels, populations, strict=True):
+                    for name, table in table_counts(w, inputs, sets).items():
+                        counts[label][name].append(table.astype(np.float32))
+                    misfit[label].append(model.quadratic(model.errors(w.ravel())) / model.n_free)
+                    own = w[:, housing]  # fractional weights have no distinct households
+                    distinct[label].append(np.nan if label == "w(lambda)" else np.median(
+                        (own > 0).sum(axis=1) / np.maximum(own.sum(axis=1), 1)))
+            logger.info("cases: chain %d of %d, %.0f s", c + 1, xi.shape[1], time.perf_counter() - clock)
+        rows, saved = [], {}
+        for label in labels:
+            for name in sets:
+                x = np.stack(counts[label][name])
+                saved[f"{label}|{name}"] = x
+                low, high = np.quantile(x, [0.05, 0.95], axis=0)
+                t = true[name]
+                rows.append({"case": label, "set": name, "interval_score": interval_score(low, high, t).mean(),
+                             "coverage": 100 * np.mean((low <= t) & (t <= high)),
+                             "coverage_80": 100 * np.mean(((low <= t) & (t <= high))[s_big(sets[name])]),
+                             "width": np.mean(high - low),
+                             "rmse": np.sqrt(np.square(x.mean(axis=0) - t).mean())})
+        table = pd.DataFrame(rows)
+        for column, values in (("misfit", misfit), ("distinct", distinct)):
+            table[column] = table["case"].map({label: np.median(v) for label, v in values.items()})
+        table.to_csv(folder / f"cases{tag}.csv", index=False)
+        np.savez_compressed(folder / f"cases{tag}.npz", **saved)
+        mean = table.drop(columns="set").groupby("case", sort=False).mean()
+        print(f"\n{args.out.name} {stem} {i}, averages over the four table sets, "
+              f"{len(kept) * xi.shape[1]} populations\n{mean.round(3).to_string()}")
+
+
+def s_big(s: dict) -> np.ndarray:
+    """The cells of a scored set with a published count of 80 or more."""
+    return s["Y"].ravel() >= 80
 
 
 def report(args) -> None:
@@ -1142,4 +1240,4 @@ if __name__ == "__main__":
         arguments.out.mkdir(parents=True, exist_ok=True)
         record_run(arguments.out, arguments)
     {"truth": make_truth, "vacant": make_vacant, "scale": make_scale, "tune": survey_design, "dimensions": make_dimensions,
-     "design": design, "fit": fit, "report": report, "calibrate": calibrate}[arguments.step](arguments)
+     "design": design, "fit": fit, "cases": cases, "report": report, "calibrate": calibrate}[arguments.step](arguments)

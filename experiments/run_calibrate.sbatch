@@ -23,7 +23,9 @@
 # takes PUMA k mod P, model k / P mod M and survey FIRST + k / (P M), so with the
 # defaults (6 PUMAs, 4 models) every 24 tasks are one survey of every PUMA under every
 # model. RATES_ADDRESSES adds fits with known address counts at those rates (followup
-# only). Fits that exist are skipped, so a task can be run again. Then, for each model,
+# only). CASES=1 also keeps each fit's multipliers and compares fractional, rounded and
+# swapped populations from them (the cases step); it cannot use a fit made without it.
+# Fits that exist are skipped, so a task can be run again. Then, for each model,
 #
 #   python experiments/repeat_acs.py calibrate --survey weighted --out <folder> --alpha 1 --dims 3
 #
@@ -62,10 +64,14 @@ RATES=${RATES:-1 0.7 0.5 1.4}
 echo "node $(hostname), commit $(git rev-parse --short HEAD), $FOLDER $DESIGN survey $SURVEY," \
      "alpha $ALPHA, $DIMS dimensions, $(date)"
 
-fit() {
-    $PY -u -W ignore experiments/repeat_acs.py fit --survey "$DESIGN" --out "$FOLDER" \
+run() {
+    local step=$1; shift
+    $PY -u -W ignore experiments/repeat_acs.py "$step" --survey "$DESIGN" --out "$FOLDER" \
         --first "$SURVEY" --samples "$SURVEY" --alpha "$ALPHA" --dims "$DIMS" "$@"
 }
-for rate in $RATES; do fit --rate "$rate"; done
-for rate in ${RATES_ADDRESSES:-}; do fit --rate "$rate" --addresses; done
+for rate in $RATES; do
+    run fit --rate "$rate" ${CASES:+--keep-states}
+    if [ -n "${CASES:-}" ]; then run cases --rate "$rate"; fi
+done
+for rate in ${RATES_ADDRESSES:-}; do run fit --rate "$rate" --addresses; done
 echo "done $(date)"
