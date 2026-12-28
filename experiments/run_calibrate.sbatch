@@ -17,30 +17,37 @@
 #
 #   sbatch --array=0-95 --export=ALL,TRUTHS=<folder>,FIRST=1 experiments/run_calibrate.sbatch
 #
-# TRUTHS holds one folder per PUMA, each with its dimensions.npz. A model is
+# TRUTHS holds one folder per PUMA, made by prepare_truths.sbatch. DESIGN is the simulated
+# survey: weighted, the paper's, or followup, with a model of nonresponse. A model is
 # alpha:dims, dims 0 being the plain base weights. With P PUMAs and M models, task k
 # takes PUMA k mod P, model k / P mod M and survey FIRST + k / (P M), so with the
 # defaults (6 PUMAs, 4 models) every 24 tasks are one survey of every PUMA under every
-# model. RATES_ADDRESSES adds fits with known address counts at those rates. Fits that
-# exist are skipped, so a task can be run again.
+# model. RATES_ADDRESSES adds fits with known address counts at those rates (followup
+# only). Fits that exist are skipped, so a task can be run again. Then, for each model,
+#
+#   python experiments/repeat_acs.py calibrate --survey weighted --out <folder> --alpha 1 --dims 3
+#
+# chooses the rate on survey 1. To test it, fit later surveys at that rate (MODELS=1:3,
+# FIRST=2, RATES=<rate>) and run calibrate again.
 
 set -eo pipefail
-REPO=/lustre/isaac24/proj/UTK0496/pmedm_vb
+REPO=${REPO:-/lustre/isaac24/proj/UTK0496/pmedm_vb}
+DESIGN=${DESIGN:-weighted}
 
-module purge
-source /sw/isaac/applications/anaconda3/2024.06/rhel8_cascadelake_binary/anaconda3-2024.06/etc/profile.d/conda.sh
-conda activate /lustre/isaac24/proj/UTK0496/envs/pmedm_vb
+if [ -z "${PY:-}" ]; then
+    module purge
+    source /sw/isaac/applications/anaconda3/2024.06/rhel8_cascadelake_binary/anaconda3-2024.06/etc/profile.d/conda.sh
+    conda activate /lustre/isaac24/proj/UTK0496/envs/pmedm_vb
+    PY=$CONDA_PREFIX/bin/python
+    case "$($PY -c 'import sys; print(sys.executable)')" in
+        "$CONDA_PREFIX"/*) ;;
+        *) echo "ERROR: python is not the pmedm_vb environment's" >&2; exit 1 ;;
+    esac
+fi
 set -u
 export PMEDM_VB_OFFLINE=1
-export OMP_NUM_THREADS=${SLURM_CPUS_PER_TASK}
-export OPENBLAS_NUM_THREADS=${SLURM_CPUS_PER_TASK}
-export MKL_NUM_THREADS=${SLURM_CPUS_PER_TASK}
-
-PY=$CONDA_PREFIX/bin/python
-case "$($PY -c 'import sys; print(sys.executable)')" in
-    "$CONDA_PREFIX"/*) ;;
-    *) echo "ERROR: python is not the pmedm_vb environment's" >&2; exit 1 ;;
-esac
+export OMP_NUM_THREADS=${SLURM_CPUS_PER_TASK:-1}
+export OPENBLAS_NUM_THREADS=$OMP_NUM_THREADS MKL_NUM_THREADS=$OMP_NUM_THREADS
 
 cd "$REPO"
 PUMAS=("${TRUTHS:?set TRUTHS to the folder of truths}"/*/truth.json)
@@ -52,11 +59,11 @@ MODEL=${MODELS[TASK / P % M]}
 ALPHA=${MODEL%:*} DIMS=${MODEL#*:}
 SURVEY=$(( ${FIRST:-1} + TASK / (P * M) ))
 RATES=${RATES:-1 0.7 0.5 1.4}
-echo "node $(hostname), commit $(git rev-parse --short HEAD), $FOLDER survey $SURVEY," \
+echo "node $(hostname), commit $(git rev-parse --short HEAD), $FOLDER $DESIGN survey $SURVEY," \
      "alpha $ALPHA, $DIMS dimensions, $(date)"
 
 fit() {
-    $PY -u -W ignore experiments/repeat_acs.py fit --survey followup --out "$FOLDER" \
+    $PY -u -W ignore experiments/repeat_acs.py fit --survey "$DESIGN" --out "$FOLDER" \
         --first "$SURVEY" --samples "$SURVEY" --alpha "$ALPHA" --dims "$DIMS" "$@"
 }
 for rate in $RATES; do fit --rate "$rate"; done

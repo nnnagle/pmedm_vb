@@ -19,6 +19,7 @@ from pathlib import Path
 
 from pmedm_vb.config import StudyArea
 from pmedm_vb.data import geography
+from pmedm_vb.data.interviews import download_interviews
 from pmedm_vb.data.pums import data_dictionary, download_pums
 from pmedm_vb.data.variance import (
     POPULATION_TABLE,
@@ -53,6 +54,7 @@ def prefetch(area: StudyArea, tables: Sequence, national: Sequence[str] = ()) ->
         # Small reference files, fetched through their readers.
         data_dictionary(area)
         average_weight(area)
+        download_interviews(area)
         geography._tract_to_puma()
 
         paths = [download_pums(area, record_type=kind) for kind in ("housing", "person")]
@@ -61,6 +63,8 @@ def prefetch(area: StudyArea, tables: Sequence, national: Sequence[str] = ()) ->
         # block group for the PUMA crosswalk.
         wanted = {(POPULATION_TABLE, level) for level in SUMMARY_LEVELS}
         wanted |= {(table.table, table.geography) for table in tables}
+        # Occupied and vacant units, for the simulated truths' vacancy.
+        wanted.add(("B25002", "block group"))
         for table, level in sorted(wanted):
             paths.append(download_replicates(area, table, geography=level))
         for table in sorted(set(national)):

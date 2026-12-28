@@ -53,6 +53,19 @@ weights, and the interval is set so that published variances match the PUMA's.
 Housing unit weights are controlled to the PUMA's housing units, replicate by
 replicate. The survey records are a simple random part of the interviews.
 
+**The paper's sample** (``--survey weighted``) has unequal weights but no model of
+nonresponse. It needs the ``vacant`` step and then ``scale``, which finds from published
+interview counts how many interviews lie behind the PUMA's PUMS records
+(:mod:`pmedm_vb.data.interviews`). Every housing unit and group quarters resident is given
+a weight from the PUMA's own PUMS records, a weight's chance in proportion to its records'
+total weight, scaled to that number of interviews. Units are sorted by block group and
+sampled systematically with probability one over their weight. The weights, replicate by
+replicate, are then controlled to each tract's housing units, vacant ones included, as the
+ACS controls its 5-year weights to its address list. The survey records are a systematic
+sample of the interviews at the interval of the state's PUMS file::
+
+    python experiments/repeat_acs.py scale --name plainfield --state 34 --puma 3401903 --out OUT
+
 ``fit --addresses`` also gives the fit an address list, the true housing units with
 independent errors of ``--address-error``, and fixes the block groups' sizes from it
 (:mod:`pmedm_vb.assemble.addresses`).
@@ -135,7 +148,7 @@ PUBLISHED = (0, 10, 20, 30, 40, 60, 80, 120, 160, 240, 320, 640, np.inf)
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("step", choices=("truth", "vacant", "tune", "dimensions", "design", "fit", "report",
+    parser.add_argument("step", choices=("truth", "vacant", "scale", "tune", "dimensions", "design", "fit", "report",
                                          "calibrate"))
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--name", help="study area name, as run_map.py")
@@ -151,7 +164,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--sizes", type=Path,
                         help="truth from donors: the model truth that gives group quarters' sizes")
     parser.add_argument("--interval", type=int, default=12)
-    parser.add_argument("--survey", choices=("plain", "followup"), default="plain",
+    parser.add_argument("--survey", choices=("plain", "followup", "weighted"), default="plain",
                         help="fit, report: the kind of sample")
     parser.add_argument("--addresses", action="store_true",
                         help="fit, report: with known address counts")
@@ -178,6 +191,8 @@ def parse_args() -> argparse.Namespace:
     args = parser.parse_args()
     if args.addresses and args.survey != "followup":
         parser.error("--addresses needs --survey followup")
+    if args.step == "scale" and not (args.state and args.puma):
+        parser.error("the scale step needs --state and --puma")
     if args.step == "vacant" and not args.state:
         parser.error("the vacant step needs --state")
     if args.step == "truth" and not (args.state and args.puma and args.inputs):
@@ -581,6 +596,54 @@ class Truth:
         return {"zone": zone[kept], "record": record[kept], "resident": resident[kept],
                 "weight": weight[kept], "deviation": (replicates - weight[:, None])[kept]}
 
+    def weighted(self, mean: float, rng) -> dict:
+        """One survey with the PUMA's own unequal weights, as :meth:`interview` gives it.
+        ``mean`` is the average weight of the units sampled."""
+        own = self.inputs.units
+        group, weights = own["is_group_quarters"].to_numpy(bool), own["weight"].to_numpy(float)
+        vacant = np.repeat(np.arange(self.vacant.size), self.vacant)
+        zone = np.concatenate([self.zone, vacant])
+        record = np.concatenate([self.record, np.full(vacant.size, -1)])
+        resident = np.concatenate([self.resident, np.zeros(vacant.size, bool)])
+        weight = np.empty(zone.size)
+        for units, x in ((~resident, weights[~group]),
+                         (resident, weights[group] if group.any() else weights)):
+            if units.any():
+                weight[units] = rng.choice(x, units.sum(), p=x / x.sum())
+                weight[units] *= mean * (1 / weight[units]).mean()
+        weight = np.maximum(weight, 1.0)
+        order = np.lexsort((rng.random(zone.size), zone))
+        reached = np.cumsum(1 / weight[order])
+        taken = order[np.searchsorted(reached, np.arange(rng.random(), reached[-1], 1.0))]
+        w, housing = weight[taken], ~resident[taken]
+        replicates = w[:, None] * (1 + np.sqrt(1 - 1 / w)[:, None]
+                                   * self.factors[np.arange(taken.size) % ROW_PAIRS])
+        # The estimates and every replicate meet each tract's housing units.
+        tract, tracts = self.zone_tract[zone], self.areas["tract"]
+        known = np.bincount(tract[~resident], minlength=tracts).astype(float)
+        at = tract[taken][housing]
+        w[housing] *= (known / np.maximum(np.bincount(at, w[housing], tracts), 1e-9))[at]
+        totals = np.zeros((tracts, replicates.shape[1]))
+        np.add.at(totals, at, replicates[housing])
+        replicates[housing] *= (known[:, None] / np.maximum(totals, 1e-9))[at]
+        return {"zone": zone[taken], "record": record[taken], "resident": resident[taken],
+                "weight": w, "deviation": replicates - w[:, None]}
+
+    def weighted_problem(self, interval: float, mean: float, rng) -> tuple[PMEDMInputs, HeldOut]:
+        """One weighted survey as a PUMA's inputs and held-out tables; the survey records
+        are every ``interval``-th interview, their weights raised to the full totals."""
+        s = self.weighted(mean, rng)
+        y, L, v = self.tabulate(s)
+        real = s["record"] >= 0
+        record, full, resident = s["record"][real], s["weight"][real], s["resident"][real]
+        picked = np.arange(rng.random() * interval, record.size, interval).astype(int)
+        weight = full[picked]
+        for kind in (True, False):
+            chosen = resident[picked] == kind
+            if chosen.any():
+                weight[chosen] *= full[resident == kind].sum() / weight[chosen].sum()
+        return self._problem(record[picked], weight, y, L, v)
+
     def tabulate(self, s: dict) -> tuple[dict, dict, dict]:
         """Per table set the estimates, their replicate deviations and variances."""
         real = s["record"] >= 0
@@ -744,7 +807,7 @@ def design(args) -> None:
 
 def names(args) -> tuple[str, str]:
     """The stem of a sample's folder and its fit's file."""
-    return ("sample" if args.survey == "plain" else "followup",
+    return ("sample" if args.survey == "plain" else args.survey,
             f"fit{fit_tag(args)}{rate_tag(args.rate)}.npz")
 
 
@@ -767,6 +830,18 @@ def survey_design(args, truth: "Truth | None" = None) -> dict:
         interval, noise = (truth or Truth(args.out)).tune()
         path.write_text(json.dumps({"interval": interval, "noise": noise}) + "\n")
     return json.loads(path.read_text())
+
+
+def make_scale(args) -> None:
+    """Write ``scale.json``: the weighted survey's PUMS interval and average weight."""
+    from pmedm_vb.config import StudyArea
+    from pmedm_vb.data.interviews import interview_scale
+
+    area = StudyArea(name=args.name or args.puma, state=args.state, year=args.year)
+    scale = interview_scale(area, args.puma)
+    (args.out / "scale.json").write_text(json.dumps(scale) + "\n")
+    logger.info("scale: one PUMS record to %.3f interviews, average weight %.1f",
+                scale["interval"], scale["mean"])
 
 
 def make_dimensions(args) -> None:
@@ -792,6 +867,10 @@ def fit(args) -> None:
                 np.random.default_rng([args.seed, 4, i]))
             folder.mkdir(parents=True, exist_ok=True)
             addresses.save(folder)
+        elif args.survey == "weighted":
+            scale = json.loads((args.out / "scale.json").read_text())
+            inputs, heldout = truth.weighted_problem(
+                scale["interval"], scale["mean"], np.random.default_rng([args.seed, 6, i]))
         else:
             inputs, heldout = truth.problem(args.interval, np.random.default_rng([args.seed, 2, i]))
         inputs.save(folder)
@@ -1062,5 +1141,5 @@ if __name__ == "__main__":
     if arguments.step in ("truth", "fit"):
         arguments.out.mkdir(parents=True, exist_ok=True)
         record_run(arguments.out, arguments)
-    {"truth": make_truth, "vacant": make_vacant, "tune": survey_design, "dimensions": make_dimensions,
+    {"truth": make_truth, "vacant": make_vacant, "scale": make_scale, "tune": survey_design, "dimensions": make_dimensions,
      "design": design, "fit": fit, "report": report, "calibrate": calibrate}[arguments.step](arguments)
