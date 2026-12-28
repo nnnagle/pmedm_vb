@@ -70,7 +70,8 @@ at several rates. Coverage is averaged over the four table sets and then the PUM
 over leaf cells the survey did not estimate as zero: a wider posterior does little
 for the others. The rate is where that average crosses 90%, linear in the rate's
 logarithm, using samples up to ``--samples``. Later samples, fitted at the chosen
-rate, test it.
+rate, test it. It reads the fits of one ``--alpha`` and ``--dims``, and also shows how
+well each rate covers shares, diversity and segregation, which do not enter the choice.
 
 **design** draws ``--repeats`` samples without fitting any, and compares the
 estimates' actual errors with their replicate variances.
@@ -101,7 +102,8 @@ from pmedm_vb.assemble.heldout import HeldOut  # noqa: E402
 from pmedm_vb.assemble.inputs import PMEDMInputs  # noqa: E402
 from pmedm_vb.compare import import_arviz  # noqa: E402
 from pmedm_vb.data.variance import N_REPLICATES, SDR_FACTOR, k_value  # noqa: E402
-from pmedm_vb.neighborhoods import Dimensions, build_dimensions, neighborhood_weights  # noqa: E402
+from pmedm_vb.neighborhoods import (MIN_HOUSEHOLDS, Dimensions, build_dimensions,  # noqa: E402
+                                    neighborhood_weights)
 from pmedm_vb.progress import logger, record_run  # noqa: E402
 from pmedm_vb.solvers.dual_hmc import (DualPosterior, draw_populations, find_mode,  # noqa: E402
                                        sample_dual)
@@ -112,6 +114,8 @@ LEVELS = ("tract", "block group")
 DONORS = 3
 #: Row pairs before the replicate assignment repeats.
 ROW_PAIRS = 780
+#: Household income cells of $100,000 and over.
+HIGH_INCOME = ("100000_125000", "125000_150000", "150000_200000", "ge_200000")
 #: The follow-up survey: chance that a sampled household answers by itself, and
 #: one in how many of the other addresses is visited (the ACS visits a third in
 #: tracts where more than half answer).
@@ -733,7 +737,10 @@ def names(args) -> tuple[str, str]:
 
 
 def fit_tag(args) -> str:
-    return "_addresses" * args.addresses + (f"_d{args.dims}" if args.dims else "")
+    """What sets a fit apart from others of its survey, but for the learning rate. Fits at
+    the first runs' ``alpha`` of 0.01 are not marked."""
+    return ("_addresses" * args.addresses + (f"_a{args.alpha:g}" if args.alpha != 0.01 else "")
+            + (f"_d{args.dims}" if args.dims else ""))
 
 
 def rate_tag(rate: float) -> str:
@@ -778,8 +785,14 @@ def fit(args) -> None:
         heldout.save(folder)
         h, published = problem(inputs, args, inputs.n)
         if args.dims:
-            inputs = neighborhood_weights(inputs, Dimensions.load(args.out), h, count=args.dims,
-                                          alpha=args.alpha)
+            # The same at every learning rate, with or without address counts.
+            base = folder / f"base_a{args.alpha:g}_d{args.dims}.npy"
+            if base.exists():
+                inputs = dataclasses.replace(inputs, q=np.load(base))
+            else:
+                inputs = neighborhood_weights(inputs, Dimensions.load(args.out), h,
+                                              count=args.dims, alpha=args.alpha)
+                np.save(base, inputs.q)
         sizes = None
         if args.addresses:
             inputs, sizes = addresses.apply(inputs, args.address_error)
@@ -868,12 +881,48 @@ def report(args) -> None:
         print(f"\n{title}\n{table.to_string(float_format=lambda x: f'{x:.2f}')}")
 
 
+def neighborhood_statistics(counts: np.ndarray, cells, use: np.ndarray) -> dict[str, np.ndarray]:
+    """Shares, diversity and segregation of populations' block group cells ``counts``,
+    ``(populations, zones, cells)``. Block group statistics are ``(populations, zones in
+    use)`` and the PUMA's are ``(populations, 1)``."""
+    def table(prefix):
+        return counts[:, :, [k for k, c in enumerate(cells) if c.startswith(prefix)]].astype(float)
+
+    def entropy(x):
+        p = x / np.maximum(x.sum(axis=-1, keepdims=True), 1e-9)
+        return -(p * np.log(np.where(p > 0, p, 1.0))).sum(axis=-1)
+
+    def segregation(x):   # Theil's H
+        total = x.sum(axis=2)
+        whole = entropy(x.sum(axis=1))
+        return 1 - (total * entropy(x)).sum(axis=1) / (total.sum(axis=1) * whole)
+
+    race, income = table("B03002"), table("B19001")
+    owners, renters = table("B25003.owner").sum(axis=2), table("B25003.renter").sum(axis=2)
+    white, people = table("B03002.not_hispanic_white").sum(axis=2), race.sum(axis=2)
+    high = sum(table(f"B19001.{c}").sum(axis=2) for c in HIGH_INCOME)
+    other = people - white
+    share = lambda a, b: (a / np.maximum(b, 1e-9))[:, use]  # noqa: E731
+    return {
+        "owner share": share(owners, owners + renters),
+        "white share": share(white, people),
+        "$100k+ share": share(high, income.sum(axis=2)),
+        "racial diversity": entropy(race)[:, use],
+        "income diversity": entropy(income)[:, use],
+        "white/other dissimilarity": 0.5 * np.abs(
+            white / white.sum(axis=1, keepdims=True)
+            - other / other.sum(axis=1, keepdims=True)).sum(axis=1)[:, None],
+        "racial segregation": segregation(race)[:, None],
+        "income segregation": segregation(income)[:, None],
+    }
+
+
 def calibrate(args) -> None:
     """Choose the learning rate from the PUMAs' fits and test it on later samples."""
     stem, base = names(argparse.Namespace(survey=args.survey, addresses=args.addresses,
-                                            dims=args.dims, rate=1.0))
+                                            alpha=args.alpha, dims=args.dims, rate=1.0))
     base = base.removesuffix(".npz")
-    rows = []
+    rows, extra = [], []
     for home in sorted(p.parent for p in args.out.glob("*/truth.json")):
         true = truth_leaves(Truth(home))
         for folder in sorted(p for p in home.glob(f"{stem}*") if p.is_dir()):
@@ -892,7 +941,22 @@ def calibrate(args) -> None:
                         missed = ~found & (true[name] > 0)
                         rows.append({"puma": home.name, "sample": i, "rate": rate, "set": name,
                                      "found": covers[found].mean(),
-                                     "missed": covers[missed].mean()})
+                                     "missed": covers[missed].mean(),
+                                     "rmse": np.sqrt(np.square(
+                                         x.mean(axis=(0, 1)) - true[name])[true[name] > 0].mean())})
+                    s, shape = sets["fitted_block_group"], sets["fitted_block_group"]["Y"].shape
+                    cells = s["names"]
+                    truth = true["fitted_block_group"].reshape(1, *shape)
+                    tenure = [k for k, c in enumerate(cells) if c.startswith("B25003")]
+                    use = truth[0][:, tenure].sum(axis=1) > MIN_HOUSEHOLDS
+                    of_truth = neighborhood_statistics(truth, cells, use)
+                    x = saved["counts_fitted_block_group"].reshape(-1, *shape)
+                    for name, value in neighborhood_statistics(x, cells, use).items():
+                        low, high = np.quantile(value, [0.05, 0.95], axis=0)
+                        t = of_truth[name][0]
+                        extra.append({"puma": home.name, "sample": i, "rate": rate, "statistic": name,
+                                      "covers": np.mean((low <= t) & (t <= high)),
+                                      "bias": np.mean(value.mean(axis=0) - t), "truth": t.mean()})
     if not rows:
         raise SystemExit(f"no fits under {args.out}")
     f = pd.DataFrame(rows)
@@ -915,6 +979,15 @@ def calibrate(args) -> None:
           f"{(100 * table).to_string(float_format=lambda x: f'{x:.1f}')}")
     print(f"\nby PUMA, where the survey found someone\n"
           f"{(100 * part.pivot_table(index='puma', columns='rate', values='found')).round(1).to_string()}")
+    errors = pd.DataFrame({rate: average(g, "rmse") for rate, g in part.groupby("rate")})
+    print(f"\nrms error of the average population, true counts above 0\n{errors.round(1).to_string()}")
+    e = pd.DataFrame(extra).set_index(["puma", "sample"])
+    e = e.loc[e.index.isin(full)].groupby(["statistic", "rate"], sort=False).mean(numeric_only=True)
+    e["covers"] *= 100
+    print("\nshares, diversity and segregation: coverage of 90% intervals, then average error and "
+          "truth\n" + e["covers"].unstack().sort_index(axis=1).round(0).to_string() + "\n\n"
+          + e["bias"].unstack().sort_index(axis=1).assign(truth=e["truth"].groupby("statistic").first())
+          .round(3).to_string())
     rates, c = cover.index.to_numpy(), cover.to_numpy()
     if not (c.min() <= 0.9 <= c.max() and len(c) > 1):
         raise SystemExit(f"\naverage coverage runs from {c.min():.3f} to {c.max():.3f}: "

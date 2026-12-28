@@ -13,15 +13,14 @@
 #SBATCH --mail-user=nnagle@utk.edu
 
 # Fits for the learning rate's calibration (repeat_acs.py). One array task is one
-# simulated survey of one PUMA, fitted at every rate in turn, without and then with
-# known address counts:
+# simulated survey of one PUMA, fitted at every alpha and rate in turn:
 #
-#   sbatch --array=0-23 --export=ALL,TRUTHS=<folder>,FIRST=1,RATES="1 0.7 0.5" \
-#       experiments/run_calibrate.sbatch
+#   sbatch --array=0-23 --export=ALL,TRUTHS=<folder>,FIRST=1 experiments/run_calibrate.sbatch
 #
-# TRUTHS holds one folder per PUMA. Task k takes PUMA k mod 6 and survey
-# FIRST + k / 6. RATES are for both models; RATES_ADDRESSES overrides them for the
-# one with address counts. Fits that exist are skipped, so a task can be run again.
+# TRUTHS holds one folder per PUMA, each with its dimensions.npz. Task k takes PUMA
+# k mod 6 and survey FIRST + k / 6. ALPHAS, RATES and DIMS (0 for the plain base
+# weights) have the defaults below; RATES_ADDRESSES adds fits with known address counts
+# at those rates. Fits that exist are skipped, so a task can be run again.
 
 set -eo pipefail
 REPO=/lustre/isaac24/proj/UTK0496/pmedm_vb
@@ -46,13 +45,16 @@ PUMAS=("${TRUTHS:?set TRUTHS to the folder of truths}"/*/truth.json)
 TASK=${SLURM_ARRAY_TASK_ID:?submit as an array}
 FOLDER=$(dirname "${PUMAS[TASK % ${#PUMAS[@]}]}")
 SURVEY=$(( ${FIRST:-1} + TASK / ${#PUMAS[@]} ))
-RATES=${RATES:-1 0.7 0.5}
+RATES=${RATES:-1 0.7 0.5 1.4}
+ALPHAS=${ALPHAS:-1 0.1}
 echo "node $(hostname), commit $(git rev-parse --short HEAD), $FOLDER survey $SURVEY, $(date)"
 
 fit() {
     $PY -u -W ignore experiments/repeat_acs.py fit --survey followup --out "$FOLDER" \
-        --first "$SURVEY" --samples "$SURVEY" "$@"
+        --first "$SURVEY" --samples "$SURVEY" --dims "${DIMS:-3}" "$@"
 }
-for rate in $RATES; do fit --rate "$rate"; done
-for rate in ${RATES_ADDRESSES:-$RATES}; do fit --rate "$rate" --addresses; done
+for alpha in $ALPHAS; do
+    for rate in $RATES; do fit --alpha "$alpha" --rate "$rate"; done
+    for rate in ${RATES_ADDRESSES:-}; do fit --alpha "$alpha" --rate "$rate" --addresses; done
+done
 echo "done $(date)"
