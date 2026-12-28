@@ -83,8 +83,6 @@ class DualPosterior:
         self.d = sigma.d
         self.b = np.zeros((h.size, 0)) if sigma.b is None else sigma.b
         self.size = h.size
-        with np.errstate(divide="ignore"):
-            self.log_q = np.log(inputs.q)
 
         # Loadings through an orthonormal basis, since categories overlap heavily:
         # X = basis @ C over the categories some record carries.
@@ -96,9 +94,9 @@ class DualPosterior:
         self.rows = category_rows(inputs, h).tocsr()   # (zones * categories, rows)
         self.rows_T = self.rows.T.tocsr()
         self._basis32 = self.basis.T.astype(np.float32)
-        self._log_q32 = self.log_q.astype(np.float32)
         self.sizes = sizes
-        self.strata = [] if sizes is None else self._strata(sizes)
+        self.strata = []
+        self.set_base(inputs.q)
 
         # The part of xi no weight depends on: each sum-to-zero group's mean.
         group = np.full(h.size, -1)
@@ -115,6 +113,14 @@ class DualPosterior:
                 raise ValueError(f"first_stage is {first_stage.shape}, expected {inputs.q.shape}")
             self.sample = SampleCorrelations(self, first_stage / first_stage.sum(), sigma.v, alpha)
             self.d = self.d - self.sample.variance
+
+    def set_base(self, q: np.ndarray) -> None:
+        """Use the base weights ``q``, ``(zones, units)``."""
+        with np.errstate(divide="ignore"):
+            self.log_q = np.log(q)
+        self._log_q32 = self.log_q.astype(np.float32)
+        if self.sizes is not None:
+            self.strata = self._strata(self.sizes)
 
     def _strata(self, sizes) -> list[tuple]:
         """The housing units, a stratum per block group, then the group quarters

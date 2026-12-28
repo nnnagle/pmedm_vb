@@ -34,6 +34,14 @@ downloads the address counts and writes ``addresses.npz`` beside the inputs::
     python experiments/run_integer.py addresses --inputs INPUTS --name NAME --out OUT
     python experiments/run_integer.py run --model dual --address-error 0.08 ...
 
+With ``--dims`` the block groups' base weights follow their positions on that many
+neighbourhood dimensions (:mod:`pmedm_vb.neighborhoods`). The **dimensions** step first
+learns them from the state's other block groups and writes ``dimensions.npz`` beside the
+inputs::
+
+    python experiments/run_integer.py dimensions --inputs INPUTS --name NAME --out OUT
+    python experiments/run_integer.py run --model dual --dims 3 ...
+
 **report** drops the first half of each chain (none of a dual one) and writes ``<out>/report.csv``,
 one row per scale or model:
 
@@ -74,6 +82,7 @@ from pmedm_vb.assemble.hierarchy import Hierarchy
 from pmedm_vb.assemble.inputs import PMEDMInputs
 from pmedm_vb.config import StudyArea
 from pmedm_vb.compare import import_arviz
+from pmedm_vb.neighborhoods import Dimensions, build_dimensions, neighborhood_weights
 from pmedm_vb.progress import logger, record_run
 from pmedm_vb.solvers.dual_hmc import DualPosterior, draw_populations, sample_dual
 from pmedm_vb.solvers.integer import IntegerModel, default_concentration, sample_integer
@@ -97,7 +106,7 @@ def true_count_interval(mean, sd, *, tau: float, missing_var: float):
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("step", choices=["addresses", "run", "report"])
+    parser.add_argument("step", choices=["addresses", "dimensions", "run", "report"])
     parser.add_argument("--inputs", type=Path, required=True, help="one PUMA's assembled inputs")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--map", type=Path, help="run: the PUMA's saved MAP fit")
@@ -106,10 +115,12 @@ def parse_args() -> argparse.Namespace:
                              "sampled exactly or in two steps; or the paper's posterior")
     parser.add_argument("--address-error", type=float,
                         help="run, dual: fix the block groups' addresses, with this relative error")
+    parser.add_argument("--dims", type=int, default=0,
+                        help="run, dual: neighbourhood dimensions of the base weights, 0 for none")
     parser.add_argument("--rate", type=float, default=1.0,
                         help="run, dual: learning rate, the loss's weight in the posterior")
-    parser.add_argument("--name", help="addresses: study area name, as run_map.py")
-    parser.add_argument("--year", type=int, default=2024, help="addresses: last year of the 5-year file")
+    parser.add_argument("--name", help="addresses, dimensions: study area name, as run_map.py")
+    parser.add_argument("--year", type=int, default=2024, help="addresses, dimensions: last year of the 5-year file")
     parser.add_argument("--warmup", type=int, default=300, help="latent, seeded, dual: iterations discarded")
     parser.add_argument("--settle", type=int,
                         help="household sweeps per population (default: seeded 20, dual 0)")
@@ -136,8 +147,10 @@ def parse_args() -> argparse.Namespace:
         args.settle = 0 if args.model == "dual" else 20
     if args.step == "run" and args.map is None:
         parser.error("run needs --map")
-    if args.step == "addresses" and not args.name:
-        parser.error("addresses needs --name")
+    if args.step in ("addresses", "dimensions") and not args.name:
+        parser.error(f"{args.step} needs --name")
+    if args.dims and args.model != "dual":
+        parser.error("--dims is for the dual model")
     if args.address_error is not None and (args.model != "dual" or args.settle):
         parser.error("--address-error is for the dual model without household sweeps")
     if args.rate != 1 and (args.model != "dual" or args.settle):
@@ -167,9 +180,19 @@ def write_addresses(args: argparse.Namespace) -> None:
     build_addresses(area, inputs).save(args.inputs)
 
 
+def write_dimensions(args: argparse.Namespace) -> None:
+    puma = PMEDMInputs.load(args.inputs).puma
+    area = StudyArea(name=args.name, state=puma[:2], year=args.year)
+    build_dimensions(area, puma).save(args.inputs)
+
+
 def run_dual(args: argparse.Namespace) -> str:
     """Every chain of the dual sampler, saved to ``dual_c<chain>.npz``."""
     inputs, weights, hierarchy, options = load_problem(args)
+    if args.dims:
+        inputs = neighborhood_weights(inputs, Dimensions.load(args.inputs),
+                                      Hierarchy.build(inputs, hierarchy, **options),
+                                      count=args.dims, **options)
     sizes = None
     if args.address_error is not None:
         inputs, sizes = Addresses.load(args.inputs).apply(inputs, args.address_error)
@@ -190,6 +213,7 @@ def run_dual(args: argparse.Namespace) -> str:
             thin=args.thin, settle=args.settle, n_free=model.n_free, scale=np.nan,
             concentration=np.nan,
             address_error=np.nan if sizes is None else args.address_error, rate=args.rate,
+            dims=args.dims,
             map_quadratic=model.quadratic(model.errors(weights.ravel())))
     return f"dual: {args.chains} chains, {result.seconds / 60:.1f} min, accepted {result.accepted:.2f}"
 
@@ -396,4 +420,5 @@ def report(args: argparse.Namespace) -> None:
 
 if __name__ == "__main__":
     arguments = parse_args()
-    {"addresses": write_addresses, "run": run, "report": report}[arguments.step](arguments)
+    {"addresses": write_addresses, "dimensions": write_dimensions, "run": run,
+     "report": report}[arguments.step](arguments)

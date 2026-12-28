@@ -57,6 +57,12 @@ replicate. The survey records are a simple random part of the interviews.
 independent errors of ``--address-error``, and fixes the block groups' sizes from it
 (:mod:`pmedm_vb.assemble.addresses`).
 
+``fit --dims`` gives the fit base weights that follow each block group's position on
+that many neighbourhood dimensions (:mod:`pmedm_vb.neighborhoods`). The **dimensions**
+step first learns them from the state's published block groups outside the PUMA::
+
+    python experiments/repeat_acs.py dimensions --name plainfield --state 34 --puma 3401903 --out OUT
+
 ``fit --rate`` weighs the loss by a learning rate (:meth:`PMEDMInputs.tempered`).
 
 **calibrate** chooses that rate. ``--out`` holds one folder per PUMA, each with fits
@@ -95,6 +101,7 @@ from pmedm_vb.assemble.heldout import HeldOut  # noqa: E402
 from pmedm_vb.assemble.inputs import PMEDMInputs  # noqa: E402
 from pmedm_vb.compare import import_arviz  # noqa: E402
 from pmedm_vb.data.variance import N_REPLICATES, SDR_FACTOR, k_value  # noqa: E402
+from pmedm_vb.neighborhoods import Dimensions, build_dimensions, neighborhood_weights  # noqa: E402
 from pmedm_vb.progress import logger, record_run  # noqa: E402
 from pmedm_vb.solvers.dual_hmc import (DualPosterior, draw_populations, find_mode,  # noqa: E402
                                        sample_dual)
@@ -115,7 +122,7 @@ Z90 = 1.6448536269514722
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("step", choices=("truth", "vacant", "tune", "design", "fit", "report",
+    parser.add_argument("step", choices=("truth", "vacant", "tune", "dimensions", "design", "fit", "report",
                                          "calibrate"))
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--name", help="study area name, as run_map.py")
@@ -139,6 +146,8 @@ def parse_args() -> argparse.Namespace:
                         help="relative error of the address list")
     parser.add_argument("--rate", type=float, default=1.0,
                         help="fit, report: learning rate, the loss's weight in the posterior")
+    parser.add_argument("--dims", type=int, default=0,
+                        help="fit: neighbourhood dimensions of the base weights, 0 for none")
     parser.add_argument("--first", type=int, default=1, help="fit: the first sample")
     parser.add_argument("--samples", type=int, default=1,
                         help="fit: the last sample; calibrate: the last one the rate is chosen on")
@@ -720,7 +729,11 @@ def design(args) -> None:
 def names(args) -> tuple[str, str]:
     """The stem of a sample's folder and its fit's file."""
     return ("sample" if args.survey == "plain" else "followup",
-            f"fit{'_addresses' * args.addresses}{rate_tag(args.rate)}.npz")
+            f"fit{fit_tag(args)}{rate_tag(args.rate)}.npz")
+
+
+def fit_tag(args) -> str:
+    return "_addresses" * args.addresses + (f"_d{args.dims}" if args.dims else "")
 
 
 def rate_tag(rate: float) -> str:
@@ -734,6 +747,13 @@ def survey_design(args, truth: "Truth | None" = None) -> dict:
         interval, noise = (truth or Truth(args.out)).tune()
         path.write_text(json.dumps({"interval": interval, "noise": noise}) + "\n")
     return json.loads(path.read_text())
+
+
+def make_dimensions(args) -> None:
+    from pmedm_vb.config import StudyArea
+
+    area = StudyArea(name=args.name or args.puma, state=args.state, year=args.year)
+    build_dimensions(area, args.puma).save(args.out)
 
 
 def fit(args) -> None:
@@ -756,7 +776,11 @@ def fit(args) -> None:
             inputs, heldout = truth.problem(args.interval, np.random.default_rng([args.seed, 2, i]))
         inputs.save(folder)
         heldout.save(folder)
-        sizes, published = None, problem(inputs, args, inputs.n)[1]
+        h, published = problem(inputs, args, inputs.n)
+        if args.dims:
+            inputs = neighborhood_weights(inputs, Dimensions.load(args.out), h, count=args.dims,
+                                          alpha=args.alpha)
+        sizes = None
         if args.addresses:
             inputs, sizes = addresses.apply(inputs, args.address_error)
             empty = {level: sp.csr_matrix((1, X.shape[1])) for level, X in heldout.X.items()}
@@ -796,7 +820,7 @@ def report(args) -> None:
     cells, mixing = [], []
     stem, file = names(args)
     tag = ("" if (stem, file) == ("sample", "fit.npz")
-           else f"_{stem}{'_addresses' * args.addresses}{rate_tag(args.rate)}")
+           else f"_{stem}{fit_tag(args)}{rate_tag(args.rate)}")
     for path in sorted(args.out.glob(f"{stem}*/{file}")):
         i = int(path.parent.name.removeprefix(stem))
         sets = cell_sets(PMEDMInputs.load(path.parent), HeldOut.load(path.parent))
@@ -846,7 +870,8 @@ def report(args) -> None:
 
 def calibrate(args) -> None:
     """Choose the learning rate from the PUMAs' fits and test it on later samples."""
-    stem, base = names(argparse.Namespace(survey=args.survey, addresses=args.addresses, rate=1.0))
+    stem, base = names(argparse.Namespace(survey=args.survey, addresses=args.addresses,
+                                            dims=args.dims, rate=1.0))
     base = base.removesuffix(".npz")
     rows = []
     for home in sorted(p.parent for p in args.out.glob("*/truth.json")):
@@ -896,7 +921,7 @@ def calibrate(args) -> None:
                          "90% is outside the rates fitted")
     order = np.argsort(c)
     rate = round(float(np.exp(np.interp(0.9, c[order], np.log(rates[order])))), 2)
-    out = args.out / f"calibration_{stem}{'_addresses' * args.addresses}.json"
+    out = args.out / f"calibration_{stem}{fit_tag(args)}.json"
     out.write_text(json.dumps({"rate": rate, "surveys": len(full), "coverage": {
         f"{r:g}": round(float(v), 4) for r, v in cover.items()}}, indent=1) + "\n")
     print(f"\nchosen learning rate {rate:g} (saved to {out})")
@@ -912,5 +937,5 @@ if __name__ == "__main__":
     if arguments.step in ("truth", "fit"):
         arguments.out.mkdir(parents=True, exist_ok=True)
         record_run(arguments.out, arguments)
-    {"truth": make_truth, "vacant": make_vacant, "tune": survey_design,
+    {"truth": make_truth, "vacant": make_vacant, "tune": survey_design, "dimensions": make_dimensions,
      "design": design, "fit": fit, "report": report, "calibrate": calibrate}[arguments.step](arguments)
