@@ -63,6 +63,9 @@ step first learns them from the state's published block groups outside the PUMA:
 
     python experiments/repeat_acs.py dimensions --name plainfield --state 34 --puma 3401903 --out OUT
 
+``fit --density`` replaces the dual loss by the primal one, with the same prior or with
+the surface's volume element (:mod:`pmedm_vb.solvers.primal_hmc`).
+
 ``fit --rate`` weighs the loss by a learning rate (:meth:`PMEDMInputs.tempered`).
 
 **calibrate** chooses that rate. ``--out`` holds one folder per PUMA, each with fits
@@ -107,6 +110,7 @@ from pmedm_vb.neighborhoods import (MIN_HOUSEHOLDS, Dimensions, build_dimensions
 from pmedm_vb.progress import logger, record_run  # noqa: E402
 from pmedm_vb.solvers.dual_hmc import (DualPosterior, draw_populations, find_mode,  # noqa: E402
                                        sample_dual)
+from pmedm_vb.solvers.primal_hmc import PrimalPosterior, sample_primal  # noqa: E402
 from run_integer import cell_sets, tabulate  # noqa: E402
 
 LEVELS = ("tract", "block group")
@@ -114,6 +118,8 @@ LEVELS = ("tract", "block group")
 DONORS = 3
 #: Row pairs before the replicate assignment repeats.
 ROW_PAIRS = 780
+#: Prior sd that only holds multipliers no weight depends on.
+WIDE = 30.0
 #: Household income cells of $100,000 and over.
 HIGH_INCOME = ("100000_125000", "125000_150000", "150000_200000", "ge_200000")
 #: The follow-up survey: chance that a sampled household answers by itself, and
@@ -152,6 +158,9 @@ def parse_args() -> argparse.Namespace:
                         help="fit, report: learning rate, the loss's weight in the posterior")
     parser.add_argument("--dims", type=int, default=0,
                         help="fit: neighbourhood dimensions of the base weights, 0 for none")
+    parser.add_argument("--density", choices=("dual", "primal", "jacobian"), default="dual",
+                        help="fit: the posterior's loss; jacobian is the primal with the "
+                             "surface's volume element and a wide prior")
     parser.add_argument("--first", type=int, default=1, help="fit: the first sample")
     parser.add_argument("--samples", type=int, default=1,
                         help="fit: the last sample; calibrate: the last one the rate is chosen on")
@@ -740,7 +749,8 @@ def fit_tag(args) -> str:
     """What sets a fit apart from others of its survey, but for the learning rate. Fits at
     the first runs' ``alpha`` of 0.01 are not marked."""
     return ("_addresses" * args.addresses + (f"_a{args.alpha:g}" if args.alpha != 0.01 else "")
-            + (f"_d{args.dims}" if args.dims else ""))
+            + (f"_d{args.dims}" if args.dims else "")
+            + (f"_{args.density}" if args.density != "dual" else ""))
 
 
 def rate_tag(rate: float) -> str:
@@ -801,10 +811,18 @@ def fit(args) -> None:
                 level: sp.vstack([X, empty[level]], format="csr") for level, X in heldout.X.items()})
         model = problem(inputs, args, inputs.n)[1]
         tempered = inputs.tempered(args.rate)
-        h = problem(tempered, args, tempered.n)[0]
-        post = DualPosterior(tempered, h, alpha=args.alpha, sizes=sizes)
-        result = sample_dual(post, chains=args.chains, warmup=args.warmup,
-                             iterations=args.iterations, seed=1000 * args.seed + i)
+        options = argparse.Namespace(**vars(args))
+        if args.density == "jacobian":
+            options.prior_sd = WIDE
+        h = problem(tempered, options, tempered.n)[0]
+        if args.density == "dual":
+            post, sample = DualPosterior(tempered, h, alpha=args.alpha, sizes=sizes), sample_dual
+        else:
+            post = PrimalPosterior(tempered, h, alpha=args.alpha, sizes=sizes,
+                                   jacobian=args.density == "jacobian")
+            sample = sample_primal
+        result = sample(post, chains=args.chains, warmup=args.warmup,
+                        iterations=args.iterations, seed=1000 * args.seed + i)
         sets = cell_sets(inputs, heldout)
         counts, quadratic, distinct = {name: [] for name in sets}, [], []
         for c in range(args.chains):
@@ -920,7 +938,8 @@ def neighborhood_statistics(counts: np.ndarray, cells, use: np.ndarray) -> dict[
 def calibrate(args) -> None:
     """Choose the learning rate from the PUMAs' fits and test it on later samples."""
     stem, base = names(argparse.Namespace(survey=args.survey, addresses=args.addresses,
-                                            alpha=args.alpha, dims=args.dims, rate=1.0))
+                                            alpha=args.alpha, dims=args.dims,
+                                            density=args.density, rate=1.0))
     base = base.removesuffix(".npz")
     rows, extra = [], []
     for home in sorted(p.parent for p in args.out.glob("*/truth.json")):
