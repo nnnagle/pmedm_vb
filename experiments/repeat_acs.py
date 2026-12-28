@@ -69,12 +69,15 @@ the surface's volume element (:mod:`pmedm_vb.solvers.primal_hmc`).
 ``fit --rate`` weighs the loss by a learning rate (:meth:`PMEDMInputs.tempered`).
 
 **calibrate** chooses that rate. ``--out`` holds one folder per PUMA, each with fits
-at several rates. Coverage is averaged over the four table sets and then the PUMAs,
-over leaf cells the survey did not estimate as zero: a wider posterior does little
-for the others. The rate is where that average crosses 90%, linear in the rate's
-logarithm, using samples up to ``--samples``. Later samples, fitted at the chosen
-rate, test it. It reads the fits of one ``--alpha`` and ``--dims``, and also shows how
-well each rate covers shares, diversity and segregation, which do not enter the choice.
+at several rates. The rate minimizes the mean interval score of the 90% intervals
+(Gneiting and Raftery, 2007): an interval's width, plus ``2 / 0.1`` times the distance by
+which it misses the truth. Every leaf cell counts, those the survey did not find
+included; scores are averaged over the four table sets and then the PUMAs, using samples
+up to ``--samples``, and the minimum is that of a parabola in the rate's logarithm
+through the best rate and its neighbours. Coverage is shown by published count. Later
+samples, fitted at the chosen rate, test it. It reads the fits of one ``--alpha`` and
+``--dims``, and also shows how well each rate covers shares, diversity and segregation,
+which do not enter the choice.
 
 **design** draws ``--repeats`` samples without fitting any, and compares the
 estimates' actual errors with their replicate variances.
@@ -125,6 +128,8 @@ HIGH_INCOME = ("100000_125000", "125000_150000", "150000_200000", "ge_200000")
 #: tracts where more than half answer).
 RESPONSE, FOLLOWUP = 0.6, 3
 Z90 = 1.6448536269514722
+#: Published counts by which the calibration shows coverage: upper ends of the groups.
+PUBLISHED = (0, 10, 20, 30, 40, 60, 80, 120, 160, 240, 320, 640, np.inf)
 
 
 def parse_args() -> argparse.Namespace:
@@ -930,13 +935,29 @@ def neighborhood_statistics(counts: np.ndarray, cells, use: np.ndarray) -> dict[
     }
 
 
+def interval_score(low, high, true, level: float = 0.9) -> np.ndarray:
+    """Width plus ``2 / (1 - level)`` times the distance by which an interval misses."""
+    return high - low + 2 / (1 - level) * (np.maximum(low - true, 0) + np.maximum(true - high, 0))
+
+
+def lowest(rates: np.ndarray, score: np.ndarray) -> float:
+    """The rate of the lowest score, from a parabola in the rate's logarithm through the
+    best of the increasing ``rates`` and its neighbours."""
+    k = int(np.argmin(score))
+    if not 0 < k < len(rates) - 1:
+        raise SystemExit(f"\nthe interval score is lowest at {rates[k]:g}, an end of the rates "
+                         "fitted; fit a rate beyond it")
+    a, b, _ = np.polyfit(np.log(rates[k - 1:k + 2]), score[k - 1:k + 2], 2)
+    return float(np.exp(-b / (2 * a)))
+
+
 def calibrate(args) -> None:
     """Choose the learning rate from the PUMAs' fits and test it on later samples."""
     stem, base = names(argparse.Namespace(survey=args.survey, addresses=args.addresses,
                                             alpha=args.alpha, dims=args.dims,
                                             density=args.density, rate=1.0))
     base = base.removesuffix(".npz")
-    rows, extra = [], []
+    rows, extra, strata = [], [], []
     for home in sorted(p.parent for p in args.out.glob("*/truth.json")):
         true = truth_leaves(Truth(home))
         for folder in sorted(p for p in home.glob(f"{stem}*") if p.is_dir()):
@@ -953,7 +974,14 @@ def calibrate(args) -> None:
                         covers = (low <= true[name]) & (true[name] <= high)
                         found = s["Y"].ravel() > 0
                         missed = ~found & (true[name] > 0)
+                        group = np.searchsorted(PUBLISHED, s["Y"].ravel())
+                        strata.append(pd.DataFrame({
+                            "puma": home.name, "sample": i, "rate": rate, "set": name,
+                            "published": np.arange(len(PUBLISHED)),
+                            "cells": np.bincount(group, minlength=len(PUBLISHED)),
+                            "covered": np.bincount(group, covers, len(PUBLISHED))}))
                         rows.append({"puma": home.name, "sample": i, "rate": rate, "set": name,
+                                     "score": interval_score(low, high, true[name]).mean(),
                                      "found": covers[found].mean(),
                                      "missed": covers[missed].mean(),
                                      "rmse": np.sqrt(np.square(
@@ -993,6 +1021,17 @@ def calibrate(args) -> None:
           f"{(100 * table).to_string(float_format=lambda x: f'{x:.1f}')}")
     print(f"\nby PUMA, where the survey found someone\n"
           f"{(100 * part.pivot_table(index='puma', columns='rate', values='found')).round(1).to_string()}")
+    b = pd.concat(strata).set_index(["puma", "sample"])
+    b = b.loc[b.index.isin(full)].groupby(["set", "published", "rate"])[["cells", "covered"]].sum()
+    ends = [f"{x:g}" for x in PUBLISHED]
+    labels = {k: "0" if k == 0 else f"over {ends[k - 1]}" if k == len(ends) - 1
+              else f"{ends[k - 1]}-{ends[k]}" for k in range(len(ends))}
+    b = (100 * b["covered"] / b["cells"]).unstack().join(
+        b["cells"].groupby(level=[0, 1]).first()).rename(index=labels, level=1)
+    print(f"\ncoverage by published count\n{b.round(1).to_string()}")
+    scores = pd.DataFrame({rate: average(g, "score") for rate, g in part.groupby("rate")})
+    print(f"\ninterval score, lower is better\n{scores.round(2).to_string()}\n"
+          f"average {scores.mean().round(2).to_dict()}")
     errors = pd.DataFrame({rate: average(g, "rmse") for rate, g in part.groupby("rate")})
     print(f"\nrms error of the average population, true counts above 0\n{errors.round(1).to_string()}")
     e = pd.DataFrame(extra).set_index(["puma", "sample"])
@@ -1002,21 +1041,20 @@ def calibrate(args) -> None:
           "truth\n" + e["covers"].unstack().sort_index(axis=1).round(0).to_string() + "\n\n"
           + e["bias"].unstack().sort_index(axis=1).assign(truth=e["truth"].groupby("statistic").first())
           .round(3).to_string())
-    rates, c = cover.index.to_numpy(), cover.to_numpy()
-    if not (c.min() <= 0.9 <= c.max() and len(c) > 1):
-        raise SystemExit(f"\naverage coverage runs from {c.min():.3f} to {c.max():.3f}: "
-                         "90% is outside the rates fitted")
-    order = np.argsort(c)
-    rate = round(float(np.exp(np.interp(0.9, c[order], np.log(rates[order])))), 2)
+    total = scores.mean().sort_index()
+    rate = round(lowest(total.index.to_numpy(), total.to_numpy()), 2)
     out = args.out / f"calibration_{stem}{fit_tag(args)}.json"
     out.write_text(json.dumps({"rate": rate, "surveys": len(full), "coverage": {
-        f"{r:g}": round(float(v), 4) for r, v in cover.items()}}, indent=1) + "\n")
+        f"{r:g}": round(float(v), 4) for r, v in cover.items()}, "interval_score": {
+        f"{r:g}": round(float(v), 3) for r, v in total.items()}}, indent=1) + "\n")
     print(f"\nchosen learning rate {rate:g} (saved to {out})")
     later = f[(f["sample"] > args.samples) & (f["rate"] == rate)]
     if len(later):
         test = pd.DataFrame({column: average(later, column) for column in ("found", "missed")})
+        s = average(later, "score")
         print(f"\ntest at {rate:g}: {len(later) // len(test)} later surveys\n"
-              f"{(100 * test).round(1).to_string()}\naverage {100 * test['found'].mean():.1f}")
+              f"{(100 * test).round(1).to_string()}\naverage {100 * test['found'].mean():.1f}, "
+              f"interval score {s.mean():.2f}")
 
 
 if __name__ == "__main__":
